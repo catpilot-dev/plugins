@@ -32,6 +32,31 @@ Everything below is applied automatically at every boot:
 + the comma three's panda (STM32F4) over USB, including its health reporting
 + the road and cabin cameras (AR0231 sensor) and video recording
 
+## SSD and recording status
+
+The comma three stores drives on an NVMe SSD (`/data/media`). Its PCIe link
+sometimes drops, most often a short while after a cold start. When that happens
+the drive's filesystem aborts and `loggerd` dies. Recovering the SSD needs a
+**reboot**: the kernel will not re-attach the device without one.
+
++ **Red SSD icon** (onroad, at the top right next to the experimental-mode
+  button) or a **red banner across the top** (parked): "SSD lost - reboot to
+  recover". Nothing is being recorded until you reboot.
++ **Grey icon** "Not recording" (onroad): the SSD is fine but a recording
+  process (`loggerd`, `encoderd`, `deleter` or `uploader`) has stopped.
++ Neither icon shows on a comma three without an SSD, or when all is well.
+
+Both are silent: no sound, no flashing.
+
+A logging failure no longer blocks or ends engagement. If only recording
+processes are down, openpilot stays engageable and an engaged drive is not
+disabled. If any process that drives the car is down (for example `modeld`,
+`camerad` or `controlsd`), even together with `loggerd`, openpilot behaves as
+upstream: no engagement, and an engaged drive soft-disables.
+
+> Release note: C3: a logging failure (loggerd / SSD) no longer blocks or ends
+> engagement; an icon shows instead.
+
 ## Updating to openpilot 0.11.2
 
 openpilot 0.11.2 removed the comma three's camera sensor and panda USB code, so

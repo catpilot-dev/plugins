@@ -100,6 +100,28 @@ def log_startup_info():
 
 _health_sm = None
 _startup_logged = False
+_ssd_monitor = None
+_ssd_last: tuple[str, str] | None = None
+
+
+def _check_ssd(result):
+  """Add the NVMe SSD state to the health result; one c3_ssd_state cloudlog event per change."""
+  global _ssd_monitor, _ssd_last
+  try:
+    if _ssd_monitor is None:
+      import ssd_health
+      _ssd_monitor = ssd_health.SsdMonitor()
+    state, reason = _ssd_monitor.state()
+  except Exception as e:
+    cloudlog.warning(f"C3 compat: SSD check failed: {e}")
+    return
+  result["ssd"] = state
+  result["ssd_reason"] = reason
+  if state == "down":
+    result["warnings"].append(f"SSD lost ({reason}) - reboot to recover")
+  if (state, reason) != _ssd_last:
+    _ssd_last = (state, reason)
+    cloudlog.event("c3_ssd_state", state=state, reason=reason, error=state == "down")
 
 
 def on_health_check(acc, **kwargs):
@@ -143,6 +165,8 @@ def on_health_check(acc, **kwargs):
         )
   except Exception as e:
     result["warnings"].append(f"Could not read pandaStates: {e}")
+
+  _check_ssd(result)
 
   if result["warnings"]:
     result["status"] = "warning"

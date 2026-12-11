@@ -1,9 +1,14 @@
 """Tests for c3_compat plugin — AGNOS version, device type, version description, health check."""
 import pytest
 from unittest.mock import patch, mock_open, MagicMock
+import os
 import sys
 import types
 import importlib
+
+_PLUGIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+if _PLUGIN_DIR not in sys.path:
+  sys.path.insert(0, _PLUGIN_DIR)
 
 
 @pytest.fixture(autouse=True)
@@ -136,3 +141,57 @@ class TestStartupInfo:
          patch.object(compat, 'get_agnos_version', return_value='12.8.1'):
       compat.log_startup_info()
     compat.cloudlog.info.assert_any_call("C3 compat: AGNOS 12.8.1, device tici")
+
+
+class _FakeSsd:
+  def __init__(self, state="ok", reason=""):
+    self.s = (state, reason)
+
+  def state(self):
+    return self.s
+
+
+class TestSsdHealth:
+  def _check(self, compat, ssd):
+    compat._ssd_monitor = ssd
+    with patch.object(compat, 'get_device_type', return_value='tici'), \
+         patch.object(compat, 'get_agnos_version', return_value='12.8.1'), \
+         patch.object(compat, 'log_startup_info'):
+      return compat.on_health_check({})['c3-compat']
+
+  def test_health_reports_ssd_ok(self, compat):
+    entry = self._check(compat, _FakeSsd("ok"))
+    assert entry['ssd'] == 'ok'
+    assert entry['ssd_reason'] == ''
+    assert not any('SSD' in w for w in entry['warnings'])
+
+  def test_health_reports_ssd_absent_without_warning(self, compat):
+    entry = self._check(compat, _FakeSsd("absent"))
+    assert entry['ssd'] == 'absent'
+    assert not any('SSD' in w for w in entry['warnings'])
+
+  def test_health_warns_when_ssd_down(self, compat):
+    entry = self._check(compat, _FakeSsd("down", "ext4 errors"))
+    assert entry['ssd'] == 'down'
+    assert entry['ssd_reason'] == 'ext4 errors'
+    assert entry['status'] == 'warning'
+    assert "SSD lost (ext4 errors) - reboot to recover" in entry['warnings']
+
+  def test_ssd_state_logged_once_per_change(self, compat):
+    compat.cloudlog.event.reset_mock()
+    ssd = _FakeSsd()
+    for state, reason in [("ok", ""), ("ok", ""), ("down", "mounted ro"), ("down", "mounted ro"), ("ok", "")]:
+      ssd.s = (state, reason)
+      self._check(compat, ssd)
+    events = [c for c in compat.cloudlog.event.call_args_list if c.args[0] == "c3_ssd_state"]
+    assert len(events) == 3
+    assert [(c.kwargs['state'], c.kwargs['reason']) for c in events] == [
+      ("ok", ""), ("down", "mounted ro"), ("ok", "")]
+
+  def test_ssd_check_failure_does_not_break_health(self, compat):
+    class Boom:
+      def state(self):
+        raise RuntimeError("boom")
+    entry = self._check(compat, Boom())
+    assert entry['device_type'] == 'tici'
+    assert 'ssd' not in entry

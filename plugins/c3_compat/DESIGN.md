@@ -10,11 +10,14 @@ health hook — no maintained fork, no source overlays of the affected files.
 `plugin.json`: `id = c3-compat`, `type = hook`, `device_filter = ["tici"]`,
 `min_openpilot 0.11.2` / `max_openpilot 0.11.99`, `params = {}` (no user params).
 The boot patcher is written against the openpilot 0.11.2 tree; it carries no
-paths for older releases. The single registered hook is:
+paths for older releases. The registered hooks are:
 
 | hook | module.fn | priority |
 |---|---|---|
 | `device.health_check` | `compat.on_health_check` | 50 |
+| `selfdrived.not_running_filter` | `recording_filter.on_not_running_filter` | 50 |
+| `ui.render_overlay` | `ssd_overlay.on_render_overlay` | 70 |
+| `ui.pre_end_drawing` | `ssd_overlay.on_pre_end_drawing` | 70 |
 
 Everything else runs from `boot_patch.sh`, which is **not** invoked by plugind —
 it is sourced by catpilot's `launch_chffrplus.sh` early in boot: after the
@@ -299,7 +302,8 @@ plugin bus (captured into rlogs by bus_logger). It:
 - reads AGNOS version (`/VERSION`) and device type
   (`/sys/firmware/devicetree/base/model` → tici / tizi / mici),
 - reads `pandaStates[0].pandaType` via a cached `SubMaster`, and warns if a tici
-  doesn't report a Dos (F4) panda (the plugin only loads on tici, see `device_filter`).
+  doesn't report a Dos (F4) panda (the plugin only loads on tici, see `device_filter`),
+- reports the NVMe SSD state (`ssd`, `ssd_reason`, see the SSD section below).
 
 On its first call (`log_startup_info`, once per plugind run) it also logs
 AGNOS/device through `cloudlog`, warns if AGNOS major > 13 on a tici, and — because
@@ -309,6 +313,62 @@ string (version from `openpilot/common/version.h`). The module does nothing at
 import time: every process that runs plugin hooks imports it, and only plugind
 dispatches `device.health_check`. This hook is diagnostic only; it does not gate
 anything.
+
+## SSD health and recording-only failures (`ssd_health.py`, `recording_filter.py`, `ssd_overlay.py`)
+
+Why: the NVMe SSD (`/data/media`) sometimes drops off the PCIe link after a cold
+start. ext4 aborts, loggerd dies, and upstream selfdrived raises
+`processNotRunning` (NO_ENTRY when disengaged, SOFT_DISABLE when engaged). A
+logging failure must not take the driver's engagement away, and the driver
+should see that the SSD is gone. Always on for every C3, no toggle.
+
+**Detection (`ssd_health.SsdMonitor`, passive only).** It reads
+`/sys/fs/ext4/nvme0n1/errors_count`, the existence of `/sys/block/nvme0n1`, and
+`/proc/mounts`. It never touches a file under `/data/media` (a read on a dead
+filesystem can hang in D state) and never reads PCI config space. Each process
+(UI, plugind) holds its own monitor, cached for 1 s. `seen` latches once the
+block device exists and `/dev/nvme0n1` is mounted rw on `/data/media`; the
+`errors_count` of the first read is the baseline. Rules in order:
+
+1. `/tmp/c3_ssd_force_down` exists: `down` ("forced", an on-device test switch,
+   cleared by a reboot; honoured by the UI and plugind, not by the filter)
+2. `/dev/nvme0n1` mounted `ro` on `/data/media`: `down` ("mounted ro"); needs no
+   `seen`, so a UI restart after the dropout still shows red
+3. seen and `/sys/block/nvme0n1` gone: `down` ("nvme0n1 missing")
+4. `errors_count` above the baseline: `down` ("ext4 errors")
+5. seen and the mount gone: `down` ("not mounted")
+6. never seen: `absent` (a C3 without an NVMe gets no icon, no banner)
+7. otherwise `ok`
+
+The failed-state signature (journal abort, then `errors_count` and the ro
+remount) is kernel-code reasoning, not yet observed; the first real dropout's
+`c3_ssd_state` reason is the evidence. There is no recovery in userspace: the
+SMMU never releases the device, so a reboot is the only fix.
+
+**Filter (`selfdrived.not_running_filter`, catpilot hook).** selfdrived calls it
+right after computing `not_running` and logging `process_not_running` (which keeps
+the full set), before adding `processNotRunning`. The callback
+`on_not_running_filter(current)` returns `current - RECORDING_PROCS`, with
+`RECORDING_PROCS = {loggerd, encoderd, deleter, uploader}` (a closed list:
+nothing is added without the user's approval). When the filtered set is empty
+the upstream `else` branch (camera checks) and the comm catch-all run as
+upstream. A driving process down together with loggerd keeps the full event.
+Fail-safe rules: the catpilot call site accepts the result only if it is a
+`set`/`frozenset` and a subset of the original, otherwise it uses the original;
+any exception in the chain returns the unfiltered set (`hooks.run` default); the
+callback also catches internally and returns its input. It logs
+`c3_recording_filter` (suppressed set) once per change.
+
+**UI (`ssd_overlay.py`).** Silent, no flashing. Red `down` -> "SSD lost - reboot
+to recover"; grey (`ssd` not down, a RECORDING_PROC `shouldBeRunning` and not
+`running` in `managerState`, onroad only) -> "Not recording". Onroad the icon is
+a pill to the left of the experimental-mode button (`ui.render_overlay`);
+offroad, red only, a 48 px banner across the top margin right of the sidebar
+(`ui.pre_end_drawing`). All UI imports are lazy.
+
+**Health check.** `on_health_check` adds `ssd` and `ssd_reason` to the result,
+warns `SSD lost (<reason>) - reboot to recover` (status `warning`) when down, and
+logs a `c3_ssd_state` cloudlog event on every state change.
 
 ## watchdog.sh (standalone diagnostic)
 
@@ -327,7 +387,10 @@ c3_compat/
   plugin.json      # manifest: type=hook, device_filter=[tici], device.health_check
   boot_patch.sh    # all boot-time patches (sourced by launch_chffrplus.sh)
   venv_sync.py     # uv.lock → AGNOS 12.8 venv synchronizer
-  compat.py        # device.health_check hook + startup logging
+  compat.py        # device.health_check hook + startup logging + SSD state
+  ssd_health.py    # SsdMonitor: SSD ok/down/absent from sysfs/procfs
+  recording_filter.py  # selfdrived.not_running_filter callback
+  ssd_overlay.py   # onroad icon + offroad banner
   watchdog.sh      # on-demand vitals/dmesg snapshotter → /data/crash_diag/
   raylib_drm/      # comma-<wheel version>/: Adreno-relinked raylib 6 comma backend (Git LFS)
   src/camerad/     # AR0231 sensor driver (ar0231.cc, ar0231_registers.h) -> system/camerad/sensors/
@@ -335,6 +398,7 @@ c3_compat/
   src/linux_include/  # comma three kernel UAPI headers (media/*.h, linux/{ion,msm_ion,v4l2-controls}.h) -> /usr/local/include
   __init__.py      # package marker (empty; the tests import plugins.c3_compat.*)
   tests/test_compat.py
+  tests/test_ssd_health.py, test_recording_filter.py, test_ssd_overlay.py
   tests/test_venv_sync.py
   tests/test_health_f4.py   # host-compiles src/pandad/health_f4.h
 ```
