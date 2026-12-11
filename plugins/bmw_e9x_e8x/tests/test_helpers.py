@@ -294,3 +294,80 @@ def make_stalk_carcontrol(accel, v_target, enabled=True):
               actuators=_Bag(speed=v_target, accel=accel,
                              as_builder=lambda: _Bag(speed=0.0, torque=0.0,
                                                      torqueOutputCan=0.0)))
+
+
+# ============================================================
+# CarState scaffolding
+# ============================================================
+# bmw.carstate.update() is stepped for real in the stalk tests, so the pieces it
+# builds on need real stand-ins (a MagicMock base class would turn CarState
+# itself into a MagicMock): the base class, a ButtonEvent/CarState struct, and
+# opendbc's create_button_events (verbatim logic, bool/int states only).
+
+class CarStateBase:
+  def __init__(self, CP):
+    self.CP = CP
+    self.out = _Bag(cruiseState=_Bag(enabled=False), vEgo=0.0)
+
+  def update_speed_kf(self, v_ego_raw):
+    return v_ego_raw, 0.0
+
+  def parse_gear_shifter(self, gear):
+    return gear
+
+
+class _ButtonType:
+  accelCruise = 'accelCruise'
+  decelCruise = 'decelCruise'
+  cancel = 'cancel'
+  altButton2 = 'altButton2'
+  resumeCruise = 'resumeCruise'
+  gapAdjustCruise = 'gapAdjustCruise'
+  unknown = 'unknown'
+
+
+@dataclass
+class ButtonEvent:
+  pressed: bool = False
+  type: str = 'unknown'
+  Type = _ButtonType
+
+
+def _car_state_struct():
+  return _Bag(cruiseState=_Bag(enabled=False, speed=0.0, speedCluster=0.0, available=False,
+                               nonAdaptive=False), buttonEvents=[])
+
+
+def create_button_events(cur_btn, prev_btn, buttons_dict, unpressed_btn=0):
+  """opendbc.car.create_button_events: a release for the previous button, then a press for the new one."""
+  events = []
+  if cur_btn == prev_btn:
+    return events
+  if prev_btn != unpressed_btn:
+    events.append(ButtonEvent(pressed=False, type=buttons_dict.get(prev_btn, 'unknown')))
+  if cur_btn != unpressed_btn:
+    events.append(ButtonEvent(pressed=True, type=buttons_dict.get(cur_btn, 'unknown')))
+  return events
+
+
+def make_carstate_mocks() -> dict:
+  mods = make_carcontroller_mocks()
+  mods['opendbc.car.interfaces'].CarStateBase = CarStateBase
+  mods['opendbc.car'].create_button_events = create_button_events
+  structs = mods['opendbc.car'].structs = mods['opendbc.car.structs']
+  structs.CarState = _car_state_struct
+  structs.CarState.ButtonEvent = ButtonEvent
+  mods['opendbc.car.common.conversions'].Conversions.DEG_TO_RAD = 0.017453292519943295
+  return mods
+
+
+class FakeVL(dict):
+  """parser.vl: any message/signal reads 0 until set."""
+  def __missing__(self, msg):
+    self[msg] = _ZeroSignals()
+    return self[msg]
+
+
+class _ZeroSignals(dict):
+  def __missing__(self, sig):
+    return 0

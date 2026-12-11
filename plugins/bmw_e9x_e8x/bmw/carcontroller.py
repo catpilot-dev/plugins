@@ -332,6 +332,10 @@ class CarController(CarControllerBase):
 
   def update(self, CC, CS, now_nanos):
 
+    # carstate withholds speed-stalk events for a press that re-engages DCC
+    # while openpilot is already enabled (LKA); it needs openpilot's state.
+    CS.op_enabled = bool(CC.enabled)
+
     actuators = CC.actuators
     can_sends = []
 

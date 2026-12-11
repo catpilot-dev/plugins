@@ -163,6 +163,12 @@ class CarState(CarStateBase):
     self.prev_other_buttons = False
     self.prev_gas_pressed = False
     self.cruise_state_enabled = False
+    # openpilot's own enabled state (carControl.enabled), written by
+    # CarController.update each frame (one frame stale here).
+    self.op_enabled = False
+    # The speed-stalk press in progress began with openpilot enabled and DCC
+    # off: it re-engages DCC (LKA mode) and must not step MAX.
+    self.speed_press_reengage = False
     self.dtc_mode = False
 
     # bmw_temps publisher (plugin bus), built on first use; 0.2 Hz.
@@ -316,9 +322,22 @@ class CarState(CarStateBase):
           type=ButtonType.resumeCruise
         ))
 
-    ret.buttonEvents = [
+    # Speed stalk: a press that begins in LKA (openpilot enabled, DCC off) is
+    # the driver bringing DCC back up. Stock VCruiseHelper steps MAX on every
+    # accelCruise/decelCruise release (and on its long-press timers) while
+    # enabled, so that press is withheld from openpilot entirely, press and
+    # release. MAX changes only on presses that begin with DCC engaged.
+    if self.cruise_stalk_speed != 0 and self.prev_cruise_stalk_speed == 0:
+      self.speed_press_reengage = self.op_enabled and not self.cruise_state_enabled
+    speed_buttons = [] if self.speed_press_reengage else [
       *create_button_events(self.cruise_stalk_speed > 0, self.prev_cruise_stalk_speed > 0, {1: ButtonType.accelCruise}),
       *create_button_events(self.cruise_stalk_speed < 0, self.prev_cruise_stalk_speed < 0, {1: ButtonType.decelCruise}),
+    ]
+    if self.cruise_stalk_speed == 0:
+      self.speed_press_reengage = False   # the release frame was the last one withheld
+
+    ret.buttonEvents = [
+      *speed_buttons,
       *create_button_events(self.cruise_stalk_cancel, self.prev_cruise_stalk_cancel, {1: ButtonType.cancel}),
       *create_button_events(self.other_buttons, self.prev_other_buttons, {1: ButtonType.altButton2}),
       *resume_button_events
