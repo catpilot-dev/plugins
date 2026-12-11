@@ -38,7 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       DRY_RUN: ${{ inputs.dry_run }}
       TOOL: plugins/speedlimitd/tools/publish_hw_tiles.py
@@ -53,6 +52,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: dev
+          # No token left in .git/config: pip-installed code (osmium, pycapnp)
+          # and the generator run in this job and must never find one. The
+          # token (contents: write) is given only to the steps that call `gh`.
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -83,6 +86,8 @@ jobs:
       # ONLY first-build case: any other `gh` error, or a failed manifest
       # fetch, fails the job (it must never silently look like a first build).
       - name: Previous manifest and rerun decision
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           view_state() {  # $1 = tag; prints exists|absent, fails on any other error
@@ -154,6 +159,8 @@ jobs:
 
       - name: Publish dated release, then the rolling manifest
         if: env.SKIP != 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$ACTION" = recreate ]; then
@@ -191,6 +198,8 @@ jobs:
       # job and leaves the new build live.
       - name: Verify live manifest, then prune old builds
         if: env.SKIP != 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           gh release download osm-hw-latest --pattern manifest.json --output "$T/live.json" --clobber
