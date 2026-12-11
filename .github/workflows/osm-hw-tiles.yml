@@ -1,0 +1,215 @@
+name: OSM offline_hw tiles
+
+# Monthly build of catpilot's own OSM tiles for China, published as GitHub
+# release assets that Connect-on-Device downloads:
+#   osm-hw-YYYY.MM.DD  dated pre-release: one <lat2>_<lon2>.tar.gz per 2x2 deg
+#                      cell + manifest.json. Only the newest one is kept.
+#   osm-hw-latest      rolling pre-release holding ONLY manifest.json, uploaded
+#                      LAST so clients never see a manifest pointing at missing
+#                      assets.
+# Packaging, gates and the rerun/prune decisions live in
+# plugins/speedlimitd/tools/publish_hw_tiles.py (unit-tested); this file only
+# wires them together. Design: docs/superpowers/specs/2026-12-11-osm-hw-tiles-publish-design.md
+#
+# Unattended: once scheduled it publishes and prunes without a per-run go, but
+# ONLY if every gate passes. `dry_run` runs everything up to and including the
+# gates, then stops without touching any release.
+
+on:
+  schedule:
+    - cron: '0 3 1 * *'   # 03:00 UTC on the 1st
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build, package and run the gates, but publish and prune nothing'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+# One build at a time; never cancel a run that is mid-publish.
+concurrency:
+  group: osm-hw-tiles
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_REPO: ${{ github.repository }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      TOOL: plugins/speedlimitd/tools/publish_hw_tiles.py
+      GEOFABRIK_URL: https://download.geofabrik.de/asia/china-latest.osm.pbf
+    steps:
+      # GitHub fires `schedule` only from the DEFAULT branch, so the copy of
+      # this file that actually runs lives there — development happens on dev.
+      # Pin the checkout to dev regardless of which branch hosts the trigger:
+      # the generator and publish tool must be the ones we develop against,
+      # not a release branch's frozen copy. Keep the two copies of this file
+      # identical.
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          # No token left in .git/config: pip-installed code (osmium, pycapnp)
+          # and the generator run in this job and must never find one. The
+          # token (contents: write) is given only to the steps that call `gh`.
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install generator dependencies
+        run: pip install osmium==4.3.1 pycapnp==2.2.4
+
+      - name: Init build variables
+        run: |
+          set -euo pipefail
+          T="$RUNNER_TEMP/osm-hw"
+          mkdir -p "$T"
+          BUILD="$(date -u +%Y.%m.%d)"
+          {
+            echo "T=$T"
+            echo "BUILD=$BUILD"
+            echo "TAG=osm-hw-$BUILD"
+            # The commit of the checked-out dev tree (NOT github.sha, which on a
+            # scheduled run is the default branch's head): it is the generator
+            # that actually produced these tiles.
+            echo "GEN_COMMIT=$(git rev-parse HEAD)"
+            echo "BASE_URL=https://github.com/$GH_REPO/releases/download/osm-hw-$BUILD/"
+            echo "LATEST_URL=https://github.com/$GH_REPO/releases/download/osm-hw-latest/manifest.json"
+          } >> "$GITHUB_ENV"
+
+      # The previous manifest feeds the gates. "No osm-hw-latest release" is the
+      # ONLY first-build case: any other `gh` error, or a failed manifest
+      # fetch, fails the job (it must never silently look like a first build).
+      - name: Previous manifest and rerun decision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          view_state() {  # $1 = tag; prints exists|absent, fails on any other error
+            local rc=0
+            gh release view "$1" > /dev/null 2> "$T/view_err.txt" || rc=$?
+            python "$TOOL" release-state --returncode "$rc" --stderr-file "$T/view_err.txt"
+          }
+          LATEST_STATE="$(view_state osm-hw-latest)"
+          python "$TOOL" previous \
+            --release-exists "$([ "$LATEST_STATE" = exists ] && echo true || echo false)" \
+            --url "$LATEST_URL" --out "$T/previous.json"
+          TAG_STATE="$(view_state "$TAG")"
+          ACTION="$(python "$TOOL" rerun --build "$BUILD" --tag-state "$TAG_STATE" --previous "$T/previous.json")"
+          echo "latest release: $LATEST_STATE; $TAG: $TAG_STATE; rerun action: $ACTION"
+          # Rerun rule: the dated tag exists and is the live build -> already
+          # published, stop with success and change nothing. (A dry run still
+          # builds and gates, so it never skips.)
+          SKIP=false
+          if [ "$ACTION" = stop ] && [ "$DRY_RUN" != true ]; then
+            SKIP=true
+            echo "::notice::$TAG is already live; nothing to do"
+          fi
+          {
+            echo "LATEST_STATE=$LATEST_STATE"
+            echo "TAG_STATE=$TAG_STATE"
+            echo "ACTION=$ACTION"
+            echo "SKIP=$SKIP"
+          } >> "$GITHUB_ENV"
+
+      - name: Download the China extract and verify its md5
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          cd "$T"
+          curl -fSL --retry 5 --retry-delay 15 -D extract_headers.txt \
+            -o china-latest.osm.pbf "$GEOFABRIK_URL"
+          curl -fSL --retry 5 --retry-delay 15 -o china-latest.osm.pbf.md5 "$GEOFABRIK_URL.md5"
+          md5sum -c china-latest.osm.pbf.md5
+          # osm_replication = the extract's Last-Modified response header, which
+          # Geofabrik sets to the data timestamp of the extract.
+          echo "OSM_REPLICATION=$(python "$GITHUB_WORKSPACE/$TOOL" replication --headers extract_headers.txt)" >> "$GITHUB_ENV"
+          ls -l china-latest.osm.pbf
+
+      - name: Generate tiles
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          python plugins/speedlimitd/tools/generate_hw_tiles.py \
+            --pbf "$T/china-latest.osm.pbf" --out "$T/offline_hw" --work-dir "$T/work"
+          rm -rf "$T/china-latest.osm.pbf" "$T/work"   # free disk for packaging
+          df -h "$T" | tail -1
+
+      - name: Package cells and write the manifest
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          python "$TOOL" package --tile-dir "$T/offline_hw" --out-dir "$T/cells" --cells-json "$T/cells.json"
+          python "$TOOL" manifest --cells-json "$T/cells.json" --build "$BUILD" \
+            --osm-replication "$OSM_REPLICATION" --generator-commit "$GEN_COMMIT" \
+            --base-url "$BASE_URL" --out "$T/manifest.json"
+
+      # Fails the job on any reason; nothing below runs and nothing is published.
+      - name: Sanity gates
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          python "$TOOL" gate --manifest "$T/manifest.json" --previous "$T/previous.json" \
+            --tile-dir "$T/offline_hw" --archive-dir "$T/cells"
+
+      - name: Publish dated release, then the rolling manifest
+        if: env.SKIP != 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$ACTION" = recreate ]; then
+            echo "::warning::$TAG exists but is not live (partial earlier run); deleting and recreating"
+            gh release delete "$TAG" --yes --cleanup-tag
+          fi
+          NOTES="catpilot offline_hw OSM tiles, build $BUILD. Extract timestamp $OSM_REPLICATION, generator commit $GEN_COMMIT."
+          gh release create "$TAG" --prerelease --latest=false --target "$GEN_COMMIT" \
+            --title "OSM tiles $BUILD" --notes "$NOTES" \
+            "$T"/cells/*.tar.gz "$T/manifest.json"
+
+          # Rolling pointer, uploaded LAST. --clobber deletes before it uploads,
+          # so retry; if it still fails, fail loudly (the new build is on the
+          # dated release but not yet live).
+          if [ "$LATEST_STATE" = absent ]; then
+            gh release create osm-hw-latest --prerelease --latest=false --target "$GEN_COMMIT" \
+              --title "OSM tiles (latest manifest)" \
+              --notes "Rolling pointer: holds only manifest.json for the newest osm-hw-* build." \
+              "$T/manifest.json"
+          else
+            ok=false
+            for i in 1 2 3; do
+              if gh release upload osm-hw-latest "$T/manifest.json" --clobber; then ok=true; break; fi
+              echo "::warning::manifest upload attempt $i failed"
+              sleep $((i * 15))
+            done
+            if [ "$ok" != true ]; then
+              echo "::error::could not upload manifest.json to osm-hw-latest after 3 attempts; $TAG is published but NOT live"
+              exit 1
+            fi
+          fi
+
+      # Prune only after the live manifest is proven to be the new build with
+      # every asset present. A failed verification skips pruning, fails the
+      # job and leaves the new build live.
+      - name: Verify live manifest, then prune old builds
+        if: env.SKIP != 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download osm-hw-latest --pattern manifest.json --output "$T/live.json" --clobber
+          REL_ID="$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .id)"
+          gh api --paginate "repos/$GH_REPO/releases/$REL_ID/assets?per_page=100" --jq '.[].name' > "$T/assets.txt"
+          python "$TOOL" verify-live --manifest "$T/live.json" --assets-file "$T/assets.txt" --new-build "$BUILD"
+          gh release list --limit 200 --json tagName --jq '.[].tagName' > "$T/tags.txt"
+          python "$TOOL" prunable --tags-file "$T/tags.txt" --new-tag "$TAG" --live-manifest "$T/live.json" > "$T/prune.txt"
+          echo "pruning: $(tr '\n' ' ' < "$T/prune.txt")"
+          while IFS= read -r old; do
+            [ -n "$old" ] || continue
+            gh release delete "$old" --yes --cleanup-tag
+          done < "$T/prune.txt"
