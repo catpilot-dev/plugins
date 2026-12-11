@@ -73,7 +73,11 @@ class FakeMonitor:
 def env(monkeypatch):
   rl = FakeRl()
   ui_state = SimpleNamespace(started=True, sm=FakeSm([proc("loggerd"), proc("modeld")]))
-  app = SimpleNamespace(width=SCREEN_W, height=SCREEN_H, mouse_events=[], push_widget=MagicMock(name="push_widget"))
+  app = SimpleNamespace(width=SCREEN_W, height=SCREEN_H, mouse_events=[], _nav_stack=["main"])
+  app.push_widget = MagicMock(name="push_widget", side_effect=lambda w: app._nav_stack.append(w))
+  app.pop_widget = MagicMock(name="pop_widget", side_effect=lambda idx=None: app._nav_stack.pop(-1 if idx is None else idx))
+  app.widget_in_stack = lambda w: w in app._nav_stack
+  cloudlog = MagicMock(name="cloudlog")
   zones = SimpleNamespace(register_rect_zone=MagicMock(name="register_rect_zone"))
   params_inst = MagicMock(name="params")
   dialog_cls = MagicMock(name="ConfirmDialog")
@@ -88,7 +92,7 @@ def env(monkeypatch):
     'fonts': fonts,
     'openpilot': MagicMock(),
     'openpilot.common': MagicMock(),
-    'openpilot.common.swaglog': MagicMock(),
+    'openpilot.common.swaglog': SimpleNamespace(cloudlog=cloudlog),
     'openpilot.system': MagicMock(),
     'openpilot.system.ui': MagicMock(),
     'openpilot.system.ui.lib': MagicMock(),
@@ -108,7 +112,7 @@ def env(monkeypatch):
   importlib.reload(ssd_overlay)
   ssd_overlay._monitor = FakeMonitor()
   return SimpleNamespace(rl=rl, ui=ui_state, mod=ssd_overlay, fonts=fonts, app=app, zones=zones,
-                         params=params_inst, dialog=dialog_cls, result=dialog_result)
+                         params=params_inst, dialog=dialog_cls, result=dialog_result, cloudlog=cloudlog)
 
 
 def content_rect():
@@ -461,6 +465,101 @@ def test_tap_handler_never_raises(env):
   assert env.mod.on_render_overlay("d", content_rect()) == "d"
   env.zones.register_rect_zone.side_effect = RuntimeError("zones")
   assert env.mod.on_render_overlay("d", content_rect()) == "d"
+
+
+# --- reboot dialog guards ----------------------------------------------------
+
+@pytest.fixture
+def clock(monkeypatch):
+  import time
+  t = [1000.0]
+  monkeypatch.setattr(time, "monotonic", lambda: t[0])
+  return t
+
+
+def test_engaged_prompt_text(env):
+  env.ui.engaged = True
+  _open(env)
+  assert env.dialog.call_args.args[:2] == (
+    "openpilot will disengage immediately - hold the wheel. Reboot the C3 now?", "Reboot")
+
+
+def test_not_engaged_prompt_text(env):
+  env.ui.engaged = False
+  _open(env)
+  assert env.dialog.call_args.args[0] == "SSD lost. Reboot the C3 now?"
+
+
+def test_dialog_auto_cancels_after_timeout_when_started(env, clock):
+  _open(env)
+  dlg = env.dialog.return_value
+  assert dlg in env.app._nav_stack
+  clock[0] += 9.9
+  env.mod.on_pre_end_drawing("d")
+  assert dlg in env.app._nav_stack and env.mod._dialog_open
+  clock[0] += 0.2   # 10.1 s
+  assert env.mod.on_pre_end_drawing("d") == "d"
+  assert dlg not in env.app._nav_stack          # dismissed
+  assert env.mod._dialog_open is False
+  assert env.mod._closed_at == clock[0]
+  env.params.put_bool.assert_not_called()       # like Cancel: no reboot
+  env.cloudlog.event.assert_not_called()
+
+
+def test_dialog_timeout_pops_dialog_that_is_not_on_top(env, clock):
+  _open(env)
+  dlg = env.dialog.return_value
+  env.app._nav_stack.append("something else")
+  clock[0] += 10.5
+  env.mod.on_pre_end_drawing("d")
+  assert env.app._nav_stack == ["main", "something else"]
+
+
+def test_dialog_no_timeout_offroad(env, clock):
+  env.ui.started = False
+  env.mod._monitor = FakeMonitor("down", "x")
+  tap(env, 1000, 20)
+  env.mod.on_pre_end_drawing("d")
+  dlg = env.dialog.return_value
+  assert dlg in env.app._nav_stack
+  env.app.mouse_events[:] = []
+  clock[0] += 3600
+  env.mod.on_pre_end_drawing("d")
+  assert dlg in env.app._nav_stack and env.mod._dialog_open
+
+
+def test_dialog_timeout_never_raises(env, clock):
+  _open(env)
+  clock[0] += 11
+  env.app.pop_widget.side_effect = RuntimeError("ui")
+  assert env.mod.on_pre_end_drawing("d") == "d"
+  assert env.mod._dialog_open is False
+
+
+def test_reboot_logs_event_before_do_reboot(env):
+  order = []
+  env.cloudlog.event.side_effect = lambda *a, **k: order.append(("event", a, k))
+  env.params.put_bool.side_effect = lambda *a, **k: order.append(("put_bool", a))
+  env.ui.engaged = True
+  cb = _open(env)
+  cb(env.result.CONFIRM)
+  assert [o[0] for o in order] == ["event", "put_bool"]
+  assert order[0][1] == ("c3_ssd_reboot",)
+  assert order[0][2] == {"engaged": True, "started": True}
+  assert order[1][1] == ("DoReboot", True)
+
+
+def test_reboot_still_happens_if_logging_fails(env):
+  env.cloudlog.event.side_effect = RuntimeError("log")
+  cb = _open(env)
+  cb(env.result.CONFIRM)
+  env.params.put_bool.assert_called_once_with("DoReboot", True)
+
+
+def test_cancel_logs_nothing(env):
+  cb = _open(env)
+  cb(env.result.CANCEL)
+  env.cloudlog.event.assert_not_called()
 
 
 # --- import hygiene and registration --------------------------------------

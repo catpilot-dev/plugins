@@ -12,6 +12,10 @@ ConfirmDialog "SSD lost. Reboot the C3 now?"; on Reboot it sets the stock `DoReb
 manager handles. It works at any time, including while engaged (the user's decision; stock Settings
 > Device refuses while engaged). The reboot never happens without the confirm. The onroad pill is
 registered as an overlay zone every frame, so the tap does not toggle the sidebar.
+Guards: while engaged the prompt says openpilot will disengage; while the UI is started the dialog
+(which hides the road view and alerts, only the top widget is rendered) closes itself after 10 s
+like Cancel; the confirmed reboot is logged to swaglog (on /data, it survives the SSD loss) as
+`c3_ssd_reboot` just before DoReboot is set.
 
 ALL UI imports (pyray, openpilot.system.ui.*, ui_state, fonts) stay inside functions: every
 process that runs plugin hooks imports this module. Both callbacks return `default` and never raise.
@@ -50,11 +54,15 @@ BANNER_H = 48
 BANNER_FONT = 30
 
 REBOOT_PROMPT = "SSD lost. Reboot the C3 now?"
+REBOOT_PROMPT_ENGAGED = "openpilot will disengage immediately - hold the wheel. Reboot the C3 now?"
 REBOOT_LABEL = "Reboot"
+DIALOG_TIMEOUT_S = 10.0   # while started: the dialog hides the road view, so it cancels itself
 TAP_COOLDOWN_S = 0.5   # ignore taps this long after the dialog closes (its own release event)
 
 _monitor = None
 _dialog_open = False
+_dialog = None
+_opened_at = 0.0
 _closed_at = -1e9
 
 
@@ -108,32 +116,68 @@ def _tapped(gui_app, x, y, w, h) -> bool:
   return False
 
 
-def _on_reboot_dialog_result(result):
-  global _dialog_open, _closed_at
+def _mark_closed():
+  global _dialog_open, _dialog, _closed_at
   import time
   _dialog_open = False
+  _dialog = None
   _closed_at = time.monotonic()
+
+
+def _on_reboot_dialog_result(result):
+  _mark_closed()
   try:
     from openpilot.system.ui.widgets import DialogResult
-    if result == DialogResult.CONFIRM:
-      from openpilot.common.params import Params
-      Params().put_bool("DoReboot", True)
+    if result != DialogResult.CONFIRM:
+      return
+    try:
+      from openpilot.common.swaglog import cloudlog
+      from openpilot.selfdrive.ui.ui_state import ui_state
+      cloudlog.event("c3_ssd_reboot", engaged=bool(getattr(ui_state, "engaged", False)),
+                     started=bool(getattr(ui_state, "started", False)))
+    except Exception:
+      pass   # a logging failure must not stop a confirmed reboot
+    from openpilot.common.params import Params
+    Params().put_bool("DoReboot", True)
   except Exception:
     pass
 
 
 def _open_reboot_dialog(gui_app):
   """Push the confirm dialog unless one is already up (or just closed)."""
-  global _dialog_open
+  global _dialog_open, _dialog, _opened_at
   import time
   if _dialog_open or time.monotonic() - _closed_at < TAP_COOLDOWN_S:
     return
   from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  text = REBOOT_PROMPT_ENGAGED if getattr(ui_state, "engaged", False) else REBOOT_PROMPT
   _dialog_open = True
   try:
-    gui_app.push_widget(ConfirmDialog(REBOOT_PROMPT, REBOOT_LABEL, callback=_on_reboot_dialog_result))
+    dialog = ConfirmDialog(text, REBOOT_LABEL, callback=_on_reboot_dialog_result)
+    gui_app.push_widget(dialog)
+    _dialog = dialog
+    _opened_at = time.monotonic()
   except Exception:
     _dialog_open = False
+    _dialog = None
+
+
+def _check_dialog_timeout(gui_app, ui_state):
+  """While started, an open dialog that has sat for DIALOG_TIMEOUT_S is dismissed like Cancel.
+
+  Runs from ui.pre_end_drawing, which fires every frame even while the dialog is the only
+  widget rendered (the onroad render_overlay does not run then).
+  """
+  import time
+  if not _dialog_open or not ui_state.started or time.monotonic() - _opened_at < DIALOG_TIMEOUT_S:
+    return
+  dialog = _dialog
+  try:
+    if dialog is not None and gui_app.widget_in_stack(dialog):
+      gui_app.pop_widget(gui_app._nav_stack.index(dialog))
+  finally:
+    _mark_closed()
 
 
 def _draw_glyph(rl, x, y, color):
@@ -207,6 +251,7 @@ def on_pre_end_drawing(default):
     import pyray as rl
     from openpilot.selfdrive.ui.ui_state import ui_state
     from openpilot.system.ui.lib.application import gui_app
+    _check_dialog_timeout(gui_app, ui_state)
     kind, started = _current(ui_state)
     if kind == "red" and not started:
       _draw_banner(rl, gui_app)

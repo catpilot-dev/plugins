@@ -333,12 +333,20 @@ block device exists and `/dev/nvme0n1` is mounted rw on `/data/media`; the
 1. `/tmp/c3_ssd_force_down` exists: `down` ("forced", an on-device test switch,
    cleared by a reboot; honoured by the UI and plugind, not by the filter)
 2. `/dev/nvme0n1` mounted `ro` on `/data/media`: `down` ("mounted ro"); needs no
-   `seen`, so a UI restart after the dropout still shows red
+   `seen`, in case a dropout ever ends in a ro remount
 3. seen and `/sys/block/nvme0n1` gone: `down` ("nvme0n1 missing")
 4. `errors_count` above the baseline: `down` ("ext4 errors")
 5. seen and the mount gone: `down` ("not mounted")
 6. never seen: `absent` (a C3 without an NVMe gets no icon, no banner)
 7. otherwise `ok`
+
+**Limitation: a process that starts after the dropout reports `absent`.** The
+dropout evidence shows an umount and no ro remount, so there is no `seen` latch to
+lose and nothing left to read: a UI or plugind started after the SSD is gone sees
+no block device and no mount, and reports `absent`. Only the UI/plugind that were
+running at the dropout show red (and tap-to-reboot). After a UI restart the only
+indicator is the grey "Not recording" (loggerd down), onroad only; there is no
+red icon or banner until the next reboot restores the SSD.
 
 The failed-state signature (journal abort, then `errors_count` and the ro
 remount) is kernel-code reasoning, not yet observed; the first real dropout's
@@ -365,11 +373,16 @@ to recover"; grey (`ssd` not down, a RECORDING_PROC `shouldBeRunning` and not
 a pill to the left of the experimental-mode button (`ui.render_overlay`);
 offroad, red only, a 48 px banner across the top margin right of the sidebar
 (`ui.pre_end_drawing`). Red only is tappable: the stock `ConfirmDialog`
-("SSD lost. Reboot the C3 now?") and, on confirm, `Params().put_bool("DoReboot", True)`;
+("SSD lost. Reboot the C3 now?"; while engaged: "openpilot will disengage
+immediately - hold the wheel. Reboot the C3 now?") and, on confirm, `Params().put_bool("DoReboot", True)`;
 allowed while engaged (user decision, unlike stock Settings), never without the
 confirm. The onroad pill is registered every frame as an overlay zone so the tap
-does not toggle the sidebar; a module flag blocks a second dialog. All UI imports
-are lazy.
+does not toggle the sidebar; a module flag blocks a second dialog. While the UI is
+started the dialog closes itself after 10 s like Cancel (only the top widget is
+rendered, so an open dialog hides the road view and alerts); offroad it stays.
+A confirmed reboot logs `c3_ssd_reboot` (engaged, started) to swaglog, which
+lives on /data and survives the SSD loss, just before `DoReboot` is set. All UI
+imports are lazy.
 
 **Health check.** `on_health_check` adds `ssd` and `ssd_reason` to the result,
 warns `SSD lost (<reason>) - reboot to recover` (status `warning`) when down, and
