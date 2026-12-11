@@ -15,6 +15,11 @@
       "module": "compat",
       "function": "on_health_check",
       "priority": 50
+    },
+    "selfdrived.not_running_filter": {
+      "module": "recording_filter",
+      "function": "on_not_running_filter",
+      "priority": 50
     }
   },
   "params": {}
