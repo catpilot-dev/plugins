@@ -21,7 +21,7 @@ release. pfeifer tiles are removed from COD and from speedlimitd.
 - **Release names:**
   - dated `osm-hw-YYYY.MM.DD`;
   - rolling `osm-hw-latest`, which holds only `manifest.json` and is uploaded LAST;
-  - both are pre-releases, and the newest 2 dated releases are kept.
+  - both are pre-releases, and only the newest dated release is kept (user, 2026-12-11).
 - **Cell archives:** `<lat2>_<lon2>.tar.gz`, where lat2 and lon2 are even integers (`floor(x/2)*2`). Entries
   are `offline_hw/<lat2>/<lon2>/<tile>` with relative paths only.
 - **Manifest fields:** `schema` (1), `build`, `osm_replication`, `generator_commit`, `base_url`, and `cells[]`
@@ -29,7 +29,7 @@ release. pfeifer tiles are removed from COD and from speedlimitd.
 - **COD:**
   - manifest URL `https://github.com/catpilot-dev/plugins/releases/download/osm-hw-latest/manifest.json`,
     cached for 600 s;
-  - 2 retries on connection or DNS errors;
+  - 2 retries on connection or DNS errors; on HTTP 404, force-refresh the manifest once and retry;
   - writes only under `/data/media/0/osm/`.
 - **Deletion and publishing:** nothing is deleted on any device, and no release is published, without the
   user's go.
@@ -124,6 +124,7 @@ and `frontend/src/lib/pages/TileManager.svelte` + `frontend/src/lib/api.js`.
   - `test_unsafe_path_rejected`
   - `test_swap_is_atomic_and_tmp_cleaned`
   - `test_retry_on_dns_error`
+  - `test_404_refetches_manifest_once`
   - `test_update_available_flag`
   - `test_delete_updates_installed_json`
 
@@ -147,7 +148,7 @@ user's go.
   5. fetch the previous manifest from `osm-hw-latest` (if any), then `gate`, failing the job on any reason;
   6. unless `dry_run`: create the dated pre-release with all assets, then upload the manifest to
      `osm-hw-latest` with clobber, creating that pre-release if missing;
-  7. delete dated `osm-hw-*` releases older than the newest 2.
+  7. after the manifest is live, delete every dated `osm-hw-*` release except the new one.
 - [ ] Verification: the PM triggers a `dry_run` dispatch (with the user's go: it uses CI minutes, no publish),
   then a real one (with the user's go: it publishes).
 
@@ -163,5 +164,5 @@ user's go.
 - **Free-runner limits** (Task 1 decides). Fallbacks: a disk-backed index, or splitting the build by bbox
   across jobs.
 - **CI minutes:** about one long job per month (public repo: free).
-- **Release asset churn:** about 2 builds kept, each the size of all of China; measured in Task 1.
+- **Release asset churn:** 1 build kept, the size of all of China; measured in Task 1.
 - **Fleet users outside China lose OSM tiles.** The user accepted this.

@@ -37,7 +37,7 @@ The aim is one tile set (`offline_hw`), one source (our CI build), and one refre
 - **A broken or empty build replaces good tiles on devices.** CI must refuse to publish when sanity checks fail,
   and COD must verify each archive's sha256 before swapping it in.
 - **A refresh leaves a cell missing or half-extracted** while speedlimitd runs.
-- **Old releases pile up without bound.** Keep the newest 2 builds.
+- **Old releases pile up without bound.** Keep only the newest build (user, 2026-12-11).
 - **The user's own data is touched outside `osm/`, or anything is deleted without an explicit go.**
 
 ## Constraints and facts (verified 2026-12-11)
@@ -77,7 +77,8 @@ The aim is one tile set (`offline_hw`), one source (our CI build), and one refre
     - `manifest.json`.
   - A rolling release `osm-hw-latest` carries only `manifest.json`, which is copied from the dated release as
     the LAST publish step, so clients never see a manifest that points at missing assets.
-  - The newest 2 dated releases are kept and older ones deleted.
+  - Only the newest dated release is kept (user). The previous one is deleted after `osm-hw-latest` points at the
+    new build. A COD holding a cached old manifest gets a 404, so it re-fetches the manifest once and retries.
   - Releases are marked pre-release, so they never become the repo's "Latest" release, which the app release
     chain uses.
 - **Manifest:**
@@ -104,7 +105,8 @@ The aim is one tile set (`offline_hw`), one source (our CI build), and one refre
   - Download or refresh a cell: download to `osm/tmp`, then verify the sha256 and the archive's path safety,
     then extract to `osm/tmp/<cell>`, then rename the live cell dir aside, rename the new one in, and delete the
     old one. Record the installed cell build in `offline_hw/installed.json`.
-  - Retry a download twice on connection or DNS errors.
+  - Retry a download twice on connection or DNS errors. On HTTP 404, force-refresh the manifest once and retry
+    (the previous build was pruned).
   - Delete removes the cell from `offline_hw/`.
   - The pfeifer code and URL are removed.
   - The onroad guard is unchanged.
