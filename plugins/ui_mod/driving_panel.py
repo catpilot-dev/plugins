@@ -40,19 +40,18 @@ def _osm_tiles_missing():
 
   Precise: speedlimitd's persisted OsmTilesMissing status (written from live
   tile queries). Coarse fallback when the daemon has never written it: do the
-  tile dirs contain any files at all?
+  offline_hw tile dir contain any files at all? (pfeifer's offline/ dir is
+  no longer read by speedlimitd, so it does not count.)
   """
   v = read_plugin_param('speedlimitd', 'OsmTilesMissing', '')
   if v != '':
     return v == '1'
-  for d in (os.path.join(MEDIA_DIR, '0/osm/offline_hw'),
-            os.path.join(MEDIA_DIR, '0/osm/offline')):
-    try:
-      for _root, _dirs, files in os.walk(d):
-        if files:
-          return False
-    except OSError:
-      pass
+  try:
+    for _root, _dirs, files in os.walk(os.path.join(MEDIA_DIR, '0/osm/offline_hw')):
+      if files:
+        return False
+  except OSError:
+    pass
   return True
 
 

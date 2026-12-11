@@ -319,8 +319,8 @@ safety cap — an OSM-posted 100 km/h limit still yields to a 60 km/h curve cap.
 ### `OsmTilesMissing` mechanism
 
 `osm_query.OsmTileReader.tile_missing` is set True when a query finds
-**neither** the `offline_hw` nor `offline` tile file on disk for the current
-position (distinct from "tile exists but is still loading in the background",
+no `offline_hw` tile file on disk for the current
+position (pfeifer's `offline/` tiles were dropped on 2026-12-11 and are never read) (distinct from "tile exists but is still loading in the background",
 which is *not* missing). On every OSM query cycle (1 Hz, gated on GPS
 validity — independent of the toggle), the daemon reads that flag and writes
 it to the `OsmTilesMissing` param (`'1'`/`'0'`) **only on the first query or
@@ -687,7 +687,7 @@ with an older subset; the live dict is the authoritative payload:
 | `reactCap` | reactive cap value (km/h, 0 = off) |
 | `reactLatAccel` | filtered measured `|a_y|` (m/s²) |
 | `osmSpeedLimit` | held OSM maxspeed (km/h, 0 = none/expired) |
-| `osmTilesMissing` | no offline tile file for the current area |
+| `osmTilesMissing` | no offline_hw tile file for the current area |
 | `osmTrusted` | `_osm_gate` verdict — whether `osmSpeedLimit` is driving the base inference |
 | `osmRejectReason` | `''｜disabled｜no_data｜stale｜not_gs｜low_value` — why the gate rejected it, when it did |
 
