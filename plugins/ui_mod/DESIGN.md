@@ -61,8 +61,8 @@ decides whether to insert an extra warning `ListItem` directly under it.
 Precise signal first: speedlimitd's persisted `OsmTilesMissing` param
 (`'1'`/`'0'`, written live by the daemon's OSM tile queries). If that param
 has never been written (`''`), it falls back to a coarse offroad check —
-walking `/data/media/0/osm/offline_hw` and `/data/media/0/osm/offline` for
-any file at all, treating an empty/missing tree as missing. The row (title
+walking `/data/media/0/osm/offline_hw` for
+any file at all (the legacy pfeifer `offline/` dir no longer counts), treating an empty/missing tree as missing. The row (title
 `⚠ Offline Map Tiles`, amber `TextAction` reading `Missing`) is only ever
 built while the toggle is on; it never appears when the toggle is off,
 regardless of tile state.

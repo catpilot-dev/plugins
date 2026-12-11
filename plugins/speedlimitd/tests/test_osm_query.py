@@ -56,7 +56,7 @@ class TestHighwayType:
 
   def _make_reader_with_tile(self, osm_query, ways):
     reader = osm_query.OsmTileReader()
-    path = osm_query._tile_path(self.LAT, self.LON)
+    path = osm_query._hw_tile_path(self.LAT, self.LON)
     _write_tile(reader.schema, path, ways)
     return reader
 
@@ -81,7 +81,7 @@ class TestHighwayType:
     assert result['highwayType'] == 'tertiary'
 
   def test_old_tile_without_field_reads_empty(self, osm_query):
-    # Simulates a pfeifer tile written before highwayType existed
+    # Simulates a tile written before highwayType existed
     reader = self._make_reader_with_tile(osm_query, [{
       'name': '白城路',
       'nodes': [(31.3136, 121.5394), (31.3202, 121.5394)],
@@ -91,39 +91,47 @@ class TestHighwayType:
     assert result['highwayType'] == ''
 
 
-class TestHwTileDirPreference:
+class TestHwTileDir:
+  """offline_hw is the only tile source; pfeifer's offline/ dir is ignored."""
   LAT, LON = 31.3137, 121.5395
+  WAY = {'nodes': [(31.3136, 121.5394), (31.3202, 121.5394)]}
 
-  def test_hw_tile_preferred_over_pfeifer_tile(self, osm_query):
-    reader = osm_query.OsmTileReader()
-    ways_kwargs = {'nodes': [(31.3136, 121.5394), (31.3202, 121.5394)]}
-    # pfeifer tile: no highwayType
-    _write_tile(reader.schema, osm_query._tile_path(self.LAT, self.LON),
-                [{'name': 'old', **ways_kwargs}])
-    # hw tile: same tile coords in the offline_hw dir
-    _write_tile(reader.schema, osm_query._hw_tile_path(self.LAT, self.LON),
-                [{'name': 'new', 'highwayType': 'tertiary', **ways_kwargs}])
+  def _poll(self, reader):
+    result = None
     for _ in range(100):
       result = reader.query(self.LAT, self.LON)
       if result is not None:
         break
       time.sleep(0.02)
+    return result
+
+  def test_hw_tile_used(self, osm_query):
+    reader = osm_query.OsmTileReader()
+    _write_tile(reader.schema, osm_query._hw_tile_path(self.LAT, self.LON),
+                [{'name': 'new', 'highwayType': 'tertiary', **self.WAY}])
+    result = self._poll(reader)
     assert result is not None
     assert result['roadName'] == 'new'
     assert result['highwayType'] == 'tertiary'
+    assert reader.tile_missing is False
 
-  def test_falls_back_to_pfeifer_tile_when_no_hw_tile(self, osm_query):
+  def test_pfeifer_only_is_missing(self, osm_query, tmp_path):
     reader = osm_query.OsmTileReader()
-    _write_tile(reader.schema, osm_query._tile_path(self.LAT, self.LON),
-                [{'name': 'old', 'nodes': [(31.3136, 121.5394), (31.3202, 121.5394)]}])
-    for _ in range(100):
-      result = reader.query(self.LAT, self.LON)
-      if result is not None:
-        break
-      time.sleep(0.02)
-    assert result is not None
-    assert result['roadName'] == 'old'
-    assert result['highwayType'] == ''
+    # A tile exists only in the legacy pfeifer dir (<media>/0/osm/offline).
+    legacy = os.path.join(str(tmp_path), '0/osm/offline',
+                          os.path.relpath(osm_query._hw_tile_path(self.LAT, self.LON),
+                                          osm_query.HW_TILE_DIR))
+    _write_tile(reader.schema, legacy, [{'name': 'old', **self.WAY}])
+    assert os.path.exists(legacy)
+    assert reader.query(self.LAT, self.LON) is None
+    assert reader.tile_missing is True
+    time.sleep(0.2)  # nothing may have been queued to load from offline/
+    assert reader.query(self.LAT, self.LON) is None
+    assert reader.tile_missing is True
+
+  def test_pfeifer_helpers_removed(self, osm_query):
+    assert not hasattr(osm_query, 'TILE_DIR')
+    assert not hasattr(osm_query, '_tile_path')
 
 
 class TestRefDistances:
@@ -135,7 +143,7 @@ class TestRefDistances:
 
   def _reader(self, osm_query, ways):
     reader = osm_query.OsmTileReader()
-    _write_tile(reader.schema, osm_query._tile_path(self.LAT, self.LON), ways)
+    _write_tile(reader.schema, osm_query._hw_tile_path(self.LAT, self.LON), ways)
     return reader
 
   def _query_loaded(self, reader, lat, lon):
@@ -193,7 +201,7 @@ class TestTileMissing:
 
   def test_present_tile_clears_flag_even_while_loading(self, osm_query):
     reader = osm_query.OsmTileReader()
-    path = osm_query._tile_path(31.0, 121.0)
+    path = osm_query._hw_tile_path(31.0, 121.0)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     _write_tile(reader.schema, path, [
       {'name': 'Test Rd', 'maxSpeed': 22.2,
@@ -208,7 +216,7 @@ class TestTileMissing:
     reader = osm_query.OsmTileReader()
     reader.query(31.0, 121.0)
     assert reader.tile_missing is True
-    path = osm_query._tile_path(31.0, 121.0)
+    path = osm_query._hw_tile_path(31.0, 121.0)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     _write_tile(reader.schema, path, [
       {'name': 'Test Rd', 'maxSpeed': 22.2,
