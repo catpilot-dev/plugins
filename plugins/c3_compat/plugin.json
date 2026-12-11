@@ -16,6 +16,16 @@
       "function": "on_health_check",
       "priority": 50
     },
+    "ui.render_overlay": {
+      "module": "ssd_overlay",
+      "function": "on_render_overlay",
+      "priority": 70
+    },
+    "ui.pre_end_drawing": {
+      "module": "ssd_overlay",
+      "function": "on_pre_end_drawing",
+      "priority": 70
+    },
     "selfdrived.not_running_filter": {
       "module": "recording_filter",
       "function": "on_not_running_filter",

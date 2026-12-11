@@ -1,0 +1,333 @@
+"""ssd_overlay: onroad SSD / recording icon and offroad banner (pyray and UI state mocked)."""
+import ast
+import importlib
+import json
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+_PLUGIN_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+if _PLUGIN_DIR not in sys.path:
+  sys.path.insert(0, _PLUGIN_DIR)
+
+SCREEN_W, SCREEN_H = 2160, 1080
+RED = (201, 34, 49)
+GREY = (150, 150, 150)
+
+
+class Rect:
+  def __init__(self, x, y, w, h):
+    self.x, self.y, self.width, self.height = x, y, w, h
+
+
+class FakeRl:
+  """Just enough of pyray: real-valued Rectangle/Vector2/Color, mock draw calls."""
+  Rectangle = Rect
+
+  def __init__(self):
+    self._m = {}
+
+  @staticmethod
+  def Vector2(x, y):
+    return SimpleNamespace(x=x, y=y)
+
+  @staticmethod
+  def Color(r, g, b, a=255):
+    return SimpleNamespace(r=r, g=g, b=b, a=a)
+
+  def __getattr__(self, name):
+    if name.startswith('_'):
+      raise AttributeError(name)
+    return self._m.setdefault(name, MagicMock(name=name))
+
+  def drawn(self):
+    return [n for n, m in self._m.items() if n.startswith('draw_') and m.called]
+
+
+class FakeSm:
+  def __init__(self, procs, alive=True):
+    self._procs = procs
+    self.alive = {"managerState": alive}
+
+  def __getitem__(self, key):
+    assert key == "managerState"
+    return SimpleNamespace(processes=self._procs)
+
+
+def proc(name, running=True, should=True):
+  return SimpleNamespace(name=name, running=running, shouldBeRunning=should)
+
+
+class FakeMonitor:
+  def __init__(self, state="ok", reason=""):
+    self.s = (state, reason)
+
+  def state(self):
+    return self.s
+
+
+@pytest.fixture
+def env(monkeypatch):
+  rl = FakeRl()
+  ui_state = SimpleNamespace(started=True, sm=FakeSm([proc("loggerd"), proc("modeld")]))
+  app = SimpleNamespace(width=SCREEN_W, height=SCREEN_H)
+  fonts = SimpleNamespace(
+    get_font=MagicMock(return_value=object()),
+    # 0.55 em per char: the red label at 36 px is ~535 px wide
+    measure=lambda font, text, size: SimpleNamespace(x=len(text) * size * 0.55, y=size),
+  )
+  mods = {
+    'pyray': rl,
+    'fonts': fonts,
+    'openpilot': MagicMock(),
+    'openpilot.common': MagicMock(),
+    'openpilot.common.swaglog': MagicMock(),
+    'openpilot.system': MagicMock(),
+    'openpilot.system.ui': MagicMock(),
+    'openpilot.system.ui.lib': MagicMock(),
+    'openpilot.system.ui.lib.application': SimpleNamespace(gui_app=app, FontWeight=SimpleNamespace(SEMI_BOLD='SB')),
+    'openpilot.selfdrive': MagicMock(),
+    'openpilot.selfdrive.ui': MagicMock(),
+    'openpilot.selfdrive.ui.ui_state': SimpleNamespace(ui_state=ui_state),
+  }
+  for k, v in mods.items():
+    monkeypatch.setitem(sys.modules, k, v)
+  import ssd_overlay
+  importlib.reload(ssd_overlay)
+  ssd_overlay._monitor = FakeMonitor()
+  return SimpleNamespace(rl=rl, ui=ui_state, mod=ssd_overlay, fonts=fonts)
+
+
+def content_rect():
+  # AugmentedRoadView: screen inset by UI_BORDER_SIZE (30)
+  return Rect(30, 30, SCREEN_W - 60, SCREEN_H - 60)
+
+
+def overlaps(a, b):
+  return not (a.x + a.width <= b.x or b.x + b.width <= a.x or a.y + a.height <= b.y or b.y + b.height <= a.y)
+
+
+# --- pure logic -----------------------------------------------------------
+
+def test_indicator_red_onroad(env):
+  assert env.mod.indicator("down", False, True) == "red"
+  assert env.mod.indicator("down", True, True) == "red"
+
+
+def test_indicator_red_offroad(env):
+  assert env.mod.indicator("down", False, False) == "red"
+
+
+def test_indicator_grey_onroad(env):
+  assert env.mod.indicator("ok", True, True) == "grey"
+  assert env.mod.indicator("absent", True, True) == "grey"
+
+
+def test_indicator_none_offroad_grey(env):
+  assert env.mod.indicator("ok", True, False) is None
+
+
+def test_indicator_absent_is_none(env):
+  assert env.mod.indicator("absent", False, True) is None
+  assert env.mod.indicator("absent", False, False) is None
+  assert env.mod.indicator("ok", False, True) is None
+
+
+def test_recording_down_any_proc(env):
+  r = env.mod.recording_down
+  assert not r([proc("loggerd"), proc("uploader"), proc("modeld", running=False)])  # driving proc: not our business
+  for name in ("loggerd", "encoderd", "deleter", "uploader"):
+    assert r([proc("modeld"), proc(name, running=False)])
+  assert not r([proc("loggerd", running=False, should=False)])   # not supposed to run
+  assert not r([])
+
+
+# --- draw path ------------------------------------------------------------
+
+def texts(env):
+  return [c.args[1] for c in env.rl.draw_text_ex.call_args_list]
+
+
+def test_draw_red(env):
+  env.mod._monitor = FakeMonitor("down", "ext4 errors")
+  assert env.mod.on_render_overlay("dflt", content_rect()) == "dflt"
+  assert texts(env) == ["SSD lost - reboot to recover"]
+  assert env.rl.draw_text_ex.call_args.args[5].r == 255   # white text on the dark pill
+  # the glyph is drawn in the red state colour
+  colours = [(c.args[-1].r, c.args[-1].g, c.args[-1].b) for m in env.rl._m.values() if m.called for c in m.call_args_list
+             if c.args and hasattr(c.args[-1], 'r')]
+  assert RED in colours
+
+
+def test_draw_grey(env):
+  env.ui.sm = FakeSm([proc("loggerd", running=False), proc("modeld")])
+  env.mod.on_render_overlay("dflt", content_rect())
+  assert texts(env) == ["Not recording"]
+  colours = [(c.args[-1].r, c.args[-1].g, c.args[-1].b) for m in env.rl._m.values() if m.called for c in m.call_args_list
+             if c.args and hasattr(c.args[-1], 'r')]
+  assert GREY in colours and RED not in colours
+
+
+def test_draw_nothing(env):
+  assert env.mod.on_render_overlay("dflt", content_rect()) == "dflt"
+  assert env.rl.drawn() == []
+
+
+def test_draw_nothing_when_ssd_absent_and_logging(env):
+  env.mod._monitor = FakeMonitor("absent")
+  env.mod.on_render_overlay("dflt", content_rect())
+  env.mod.on_pre_end_drawing("dflt")
+  assert env.rl.drawn() == []
+
+
+def test_no_grey_with_stale_manager_state(env):
+  env.ui.sm = FakeSm([proc("loggerd", running=False)], alive=False)
+  env.mod.on_render_overlay("dflt", content_rect())
+  assert env.rl.drawn() == []
+
+
+def test_red_beats_grey_onroad(env):
+  env.mod._monitor = FakeMonitor("down", "mounted ro")
+  env.ui.sm = FakeSm([proc("loggerd", running=False)])
+  env.mod.on_render_overlay("dflt", content_rect())
+  assert texts(env) == ["SSD lost - reboot to recover"]
+
+
+def test_banner_offroad_only_when_red(env):
+  env.ui.started = False
+  env.mod._monitor = FakeMonitor("down", "mounted ro")
+  assert env.mod.on_pre_end_drawing("dflt") == "dflt"
+  assert texts(env) == ["SSD lost - reboot to recover"]
+  # offroad: the onroad icon path draws nothing (banner only)
+  env.rl.draw_text_ex.reset_mock()
+  env.mod.on_render_overlay("dflt", content_rect())
+  assert texts(env) == []
+
+
+def test_no_banner_onroad(env):
+  env.mod._monitor = FakeMonitor("down", "mounted ro")
+  env.mod.on_pre_end_drawing("dflt")
+  assert env.rl.drawn() == []
+
+
+def test_no_banner_offroad_when_only_recording_down(env):
+  env.ui.started = False
+  env.ui.sm = FakeSm([proc("loggerd", running=False)])
+  env.mod.on_pre_end_drawing("dflt")
+  assert env.rl.drawn() == []
+
+
+def test_banner_bounded(env):
+  env.ui.started = False
+  env.mod._monitor = FakeMonitor("down", "mounted ro")
+  env.mod.on_pre_end_drawing("dflt")
+  assert env.rl.draw_rectangle_rec.call_count + env.rl.draw_rectangle.call_count == 1   # once per frame
+  rect = env.rl.draw_rectangle_rec.call_args.args[0]
+  assert 0 < rect.height <= 120
+  assert rect.x >= 300 and rect.x + rect.width <= SCREEN_W      # clear of the sidebar
+  assert rect.y == 0                                              # top margin: over no header content
+
+
+def test_overlay_never_raises(env):
+  env.rl.draw_rectangle_rounded.side_effect = RuntimeError("gl")
+  env.rl.draw_text_ex.side_effect = RuntimeError("gl")
+  env.mod._monitor = FakeMonitor("down", "x")
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
+  env.ui.started = False
+  env.rl.draw_rectangle_rec.side_effect = RuntimeError("gl")
+  assert env.mod.on_pre_end_drawing("d") == "d"
+  env.mod._monitor = None
+  env.ui.sm = None
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
+  assert env.mod.on_pre_end_drawing("d") == "d"
+
+
+def test_monitor_failure_is_quiet(env):
+  class Boom:
+    def state(self):
+      raise RuntimeError("boom")
+  env.mod._monitor = Boom()
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
+  assert env.rl.drawn() == []
+
+
+def test_font_not_ready_draws_nothing(env):
+  env.fonts.get_font.return_value = None
+  env.mod._monitor = FakeMonitor("down", "x")
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
+  assert env.rl.drawn() == []
+
+
+# --- placement ------------------------------------------------------------
+
+def _pill(env):
+  """The background rect of the first rounded rectangle drawn (the pill)."""
+  return env.rl.draw_rectangle_rounded.call_args_list[0].args[0]
+
+
+@pytest.mark.parametrize("scenario", ["red", "grey"])
+def test_icon_rect_avoids_other_hud(env, scenario):
+  cr = content_rect()
+  if scenario == "red":
+    env.mod._monitor = FakeMonitor("down", "x")
+  else:
+    env.ui.sm = FakeSm([proc("loggerd", running=False)])
+  env.mod.on_render_overlay("d", cr)
+  r = _pill(env)
+  # ExpButton: 192 square, border_size 30 in from the content's top-right
+  exp = Rect(cr.x + cr.width - 30 - 192, cr.y + 30, 192, 192)
+  # MAX/set-speed block + speed-limit sign column (top-left), generous bounds
+  left_col = Rect(cr.x, cr.y, 60 + 200 + 40, 700)
+  # current-speed text (centred) incl. a 3-digit value at 176 px, and its unit
+  speed = Rect(cr.x + cr.width / 2 - 200, cr.y, 400, 320)
+  # bottom band: driver monitoring icon, screen_capture, road info, BMW temps, alerts
+  bottom = Rect(cr.x, cr.y + cr.height - 300, cr.width, 300)
+  for other in (exp, left_col, speed, bottom):
+    assert not overlaps(r, other)
+  assert r.x >= cr.x and r.x + r.width <= cr.x + cr.width and r.y >= cr.y
+
+
+def test_long_label_shrinks_to_fit(env):
+  cr = content_rect()
+  env.fonts.measure = lambda font, text, size: SimpleNamespace(x=len(text) * size * 0.7, y=size)
+  env.mod._monitor = FakeMonitor("down", "x")
+  env.mod.on_render_overlay("d", cr)
+  assert env.rl.draw_text_ex.call_args.args[3] < env.mod.FONT_SIZE
+  assert _pill(env).x >= cr.x + cr.width / 2 + 200 - 1
+
+
+# --- import hygiene and registration --------------------------------------
+
+def test_module_import_has_no_ui_imports():
+  with open(os.path.join(_PLUGIN_DIR, 'ssd_overlay.py')) as f:
+    tree = ast.parse(f.read())
+  banned = ('pyray', 'fonts', 'openpilot.system.ui', 'openpilot.selfdrive.ui')
+  for node in tree.body:   # module level only
+    names = []
+    if isinstance(node, ast.Import):
+      names = [a.name for a in node.names]
+    elif isinstance(node, ast.ImportFrom):
+      names = [node.module or ""]
+    for n in names:
+      assert not n.startswith(banned), f"module-level UI import: {n}"
+
+
+def test_module_imports_without_ui_modules(monkeypatch):
+  for k in ('pyray', 'fonts', 'openpilot.system.ui.lib.application', 'openpilot.selfdrive.ui.ui_state'):
+    monkeypatch.setitem(sys.modules, k, None)   # import raises ImportError
+  for k in ('openpilot', 'openpilot.common', 'openpilot.common.swaglog'):
+    monkeypatch.setitem(sys.modules, k, MagicMock())
+  import ssd_overlay
+  importlib.reload(ssd_overlay)
+  assert ssd_overlay.on_render_overlay("d", content_rect()) == "d"
+  assert ssd_overlay.on_pre_end_drawing("d") == "d"
+
+
+def test_plugin_json_registers_ui_hooks():
+  with open(os.path.join(_PLUGIN_DIR, 'plugin.json')) as f:
+    hooks = json.load(f)["hooks"]
+  assert hooks["ui.render_overlay"] == {"module": "ssd_overlay", "function": "on_render_overlay", "priority": 70}
+  assert hooks["ui.pre_end_drawing"] == {"module": "ssd_overlay", "function": "on_pre_end_drawing", "priority": 70}
