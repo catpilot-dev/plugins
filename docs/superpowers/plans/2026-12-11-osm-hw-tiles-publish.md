@@ -146,6 +146,7 @@ and `frontend/src/lib/pages/TileManager.svelte` + `frontend/src/lib/api.js`.
   - uses the manifest entry and downloads with 2 retries;
   - checks the sha256 and path safety, then extracts to `osm/tmp/<lat>_<lon>/`;
   - **Swap:**
+    0. call `os.sync()` after extraction, before the first rename;
     1. rename the live `offline_hw/<lat>/<lon>` to the aside dir `offline_hw/<lat>/.<lon>.old` (same
        filesystem, NOT under `tmp`);
     2. rename the new dir to `offline_hw/<lat>/<lon>`;
@@ -174,7 +175,8 @@ and `frontend/src/lib/pages/TileManager.svelte` + `frontend/src/lib/api.js`.
   - `test_delete_updates_installed_json`
 
   Fake the HTTP with a local server or monkeypatched `urlopen`.
-- [ ] **Step 2: Implement.** Frontend: the grid shows only the cells the manifest offers, with a badge for
+- [ ] **Step 2: Implement.** Frontend: the grid shows the cells the manifest offers plus every on-disk cell (when the manifest is unreachable, the
+  on-disk cells stay visible), with a badge for
   "installed" or "update available (build date)" and a "Refresh all installed" button, using existing styles.
   Build the frontend with the repo's own build command and record it.
 - [ ] **Step 3: Run the COD suite, build the frontend, commit:**
@@ -196,7 +198,9 @@ user's go.
      - **If the dated tag already exists (a rerun):** if it is the build the live manifest points at, stop
        with success and change nothing. Otherwise delete that partial dated release and recreate it.
      - Create the dated pre-release with all assets.
-     - Upload the manifest to `osm-hw-latest` with clobber, creating that pre-release if missing.
+     - Upload the manifest to `osm-hw-latest` with clobber, creating that pre-release if missing. Retry the
+       upload up to 3 times, because `--clobber` deletes before it uploads; if it still fails, fail the job
+       loudly.
   7. Prune:
      - re-fetch the live manifest and list the new release's assets, then run `verify-live`; on any failure,
        skip pruning and fail the job, leaving the new build live;
@@ -209,6 +213,8 @@ user's go.
 - [ ] Deploy COD and plugins `dev` to the C3, then reboot.
 - [ ] In COD, download or refresh every cell covering the current box. Check that the C3's `offline_hw`
   matches the manifest's sha256 values, and that speedlimitd shows `osmTilesMissing` false on a short check.
+- [ ] After ship-order step 5 (the Task 3 merge): redeploy plugins to the C3 and check that `osmTilesMissing`
+  stays false and the `osmHwType` matches continue. This is evidence for gate 2.
 - [ ] Optional, only with the user's explicit go: delete `/data/media/0/osm/offline` and
   `/data/media/0/osm/offline_hw.bak` on the user's C3. COD itself never deletes them (user).
 - [ ] Release-note line from the spec, added to the plugins and COD release notes at promotion time (a
