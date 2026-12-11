@@ -73,7 +73,11 @@ class FakeMonitor:
 def env(monkeypatch):
   rl = FakeRl()
   ui_state = SimpleNamespace(started=True, sm=FakeSm([proc("loggerd"), proc("modeld")]))
-  app = SimpleNamespace(width=SCREEN_W, height=SCREEN_H)
+  app = SimpleNamespace(width=SCREEN_W, height=SCREEN_H, mouse_events=[], push_widget=MagicMock(name="push_widget"))
+  zones = SimpleNamespace(register_rect_zone=MagicMock(name="register_rect_zone"))
+  params_inst = MagicMock(name="params")
+  dialog_cls = MagicMock(name="ConfirmDialog")
+  dialog_result = SimpleNamespace(CONFIRM="CONFIRM", CANCEL="CANCEL")
   fonts = SimpleNamespace(
     get_font=MagicMock(return_value=object()),
     # 0.55 em per char: the red label at 36 px is ~535 px wide
@@ -92,13 +96,19 @@ def env(monkeypatch):
     'openpilot.selfdrive': MagicMock(),
     'openpilot.selfdrive.ui': MagicMock(),
     'openpilot.selfdrive.ui.ui_state': SimpleNamespace(ui_state=ui_state),
+    'openpilot.selfdrive.ui.onroad': MagicMock(),
+    'openpilot.selfdrive.ui.onroad.overlay_zones': zones,
+    'openpilot.system.ui.widgets': SimpleNamespace(DialogResult=dialog_result),
+    'openpilot.system.ui.widgets.confirm_dialog': SimpleNamespace(ConfirmDialog=dialog_cls),
+    'openpilot.common.params': SimpleNamespace(Params=MagicMock(return_value=params_inst)),
   }
   for k, v in mods.items():
     monkeypatch.setitem(sys.modules, k, v)
   import ssd_overlay
   importlib.reload(ssd_overlay)
   ssd_overlay._monitor = FakeMonitor()
-  return SimpleNamespace(rl=rl, ui=ui_state, mod=ssd_overlay, fonts=fonts)
+  return SimpleNamespace(rl=rl, ui=ui_state, mod=ssd_overlay, fonts=fonts, app=app, zones=zones,
+                         params=params_inst, dialog=dialog_cls, result=dialog_result)
 
 
 def content_rect():
@@ -297,6 +307,160 @@ def test_long_label_shrinks_to_fit(env):
   env.mod.on_render_overlay("d", cr)
   assert env.rl.draw_text_ex.call_args.args[3] < env.mod.FONT_SIZE
   assert _pill(env).x >= cr.x + cr.width / 2 + 200 - 1
+
+
+# --- tap to reboot (red only) ----------------------------------------------
+
+def tap(env, x, y, released=True):
+  env.app.mouse_events[:] = [SimpleNamespace(left_released=released, pos=SimpleNamespace(x=x, y=y))]
+
+
+def pill_center(env):
+  r = _pill(env)
+  return r.x + r.width / 2, r.y + r.height / 2
+
+
+def red_pill_center(env):
+  """Render once red (no tap) and return the pill centre."""
+  env.mod._monitor = FakeMonitor("down", "x")
+  env.app.mouse_events[:] = []
+  env.mod.on_render_overlay("d", content_rect())
+  c = pill_center(env)
+  env.rl.draw_rectangle_rounded.reset_mock()
+  return c
+
+
+def test_red_onroad_registers_zone(env):
+  env.mod._monitor = FakeMonitor("down", "x")
+  env.mod.on_render_overlay("d", content_rect())
+  r = _pill(env)
+  env.zones.register_rect_zone.assert_called_once_with(r.x, r.y, r.width, r.height)
+
+
+def test_grey_onroad_registers_no_zone(env):
+  env.ui.sm = FakeSm([proc("loggerd", running=False)])
+  env.mod.on_render_overlay("d", content_rect())
+  env.zones.register_rect_zone.assert_not_called()
+
+
+def test_tap_red_opens_confirm(env):
+  x, y = red_pill_center(env)
+  tap(env, x, y)
+  env.mod.on_render_overlay("d", content_rect())
+  env.dialog.assert_called_once()
+  assert env.dialog.call_args.args[:2] == ("SSD lost. Reboot the C3 now?", "Reboot")
+  env.app.push_widget.assert_called_once_with(env.dialog.return_value)
+  env.params.put_bool.assert_not_called()   # not before the confirm
+
+
+def test_tap_red_banner_opens_confirm(env):
+  env.ui.started = False
+  env.mod._monitor = FakeMonitor("down", "x")
+  tap(env, 1000, 20)
+  env.mod.on_pre_end_drawing("d")
+  env.dialog.assert_called_once()
+  tap(env, 100, 20)   # over the sidebar: not the banner
+  env.mod._dialog_open = False
+  env.dialog.reset_mock()
+  env.mod.on_pre_end_drawing("d")
+  env.dialog.assert_not_called()
+
+
+def test_tap_grey_does_nothing(env):
+  env.ui.sm = FakeSm([proc("loggerd", running=False)])
+  env.mod.on_render_overlay("d", content_rect())
+  x, y = pill_center(env)
+  tap(env, x, y)
+  env.mod.on_render_overlay("d", content_rect())
+  env.dialog.assert_not_called()
+  env.app.push_widget.assert_not_called()
+
+
+def test_tap_outside_does_nothing(env):
+  x, y = red_pill_center(env)
+  for px, py in [(x - 2000, y), (x, y + 400), (500, 500)]:
+    tap(env, px, py)
+    env.mod.on_render_overlay("d", content_rect())
+  tap(env, x, y, released=False)   # press, not release
+  env.mod.on_render_overlay("d", content_rect())
+  env.dialog.assert_not_called()
+
+
+def _open(env):
+  x, y = red_pill_center(env)
+  tap(env, x, y)
+  env.mod.on_render_overlay("d", content_rect())
+  return env.dialog.call_args.kwargs["callback"]
+
+
+def test_confirm_sets_do_reboot(env):
+  cb = _open(env)
+  cb(env.result.CONFIRM)
+  env.params.put_bool.assert_called_once_with("DoReboot", True)
+
+
+def test_confirm_reboots_even_when_engaged(env):
+  env.ui.engaged = True
+  cb = _open(env)
+  cb(env.result.CONFIRM)
+  env.params.put_bool.assert_called_once_with("DoReboot", True)
+
+
+def test_cancel_does_not_reboot(env):
+  cb = _open(env)
+  cb(env.result.CANCEL)
+  env.params.put_bool.assert_not_called()
+
+
+def test_no_second_dialog_while_open(env):
+  cb = _open(env)
+  x, y = pill_center(env)
+  for _ in range(3):
+    tap(env, x, y)
+    env.mod.on_render_overlay("d", content_rect())
+  assert env.dialog.call_count == 1
+  cb(env.result.CANCEL)
+  env.mod._closed_at = -1e9   # past the short post-close cooldown
+  tap(env, x, y)
+  env.mod.on_render_overlay("d", content_rect())
+  assert env.dialog.call_count == 2
+
+
+def test_tap_right_after_close_is_ignored(env):
+  cb = _open(env)
+  cb(env.result.CANCEL)
+  x, y = pill_center(env)
+  tap(env, x, y)
+  env.mod.on_render_overlay("d", content_rect())
+  assert env.dialog.call_count == 1
+
+
+def test_push_failure_clears_flag(env):
+  x, y = red_pill_center(env)
+  env.app.push_widget.side_effect = RuntimeError("ui")
+  tap(env, x, y)
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
+  assert env.mod._dialog_open is False
+
+
+def test_callback_never_raises(env):
+  cb = _open(env)
+  env.params.put_bool.side_effect = RuntimeError("params")
+  cb(env.result.CONFIRM)   # must not raise
+  assert env.mod._dialog_open is False
+
+
+def test_tap_handler_never_raises(env):
+  x, y = red_pill_center(env)
+  env.app.mouse_events = None
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
+  env.app.mouse_events = [SimpleNamespace()]   # malformed event
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
+  env.dialog.side_effect = RuntimeError("dialog")
+  env.app.mouse_events = [SimpleNamespace(left_released=True, pos=SimpleNamespace(x=x, y=y))]
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
+  env.zones.register_rect_zone.side_effect = RuntimeError("zones")
+  assert env.mod.on_render_overlay("d", content_rect()) == "d"
 
 
 # --- import hygiene and registration --------------------------------------

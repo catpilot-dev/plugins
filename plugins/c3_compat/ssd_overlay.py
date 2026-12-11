@@ -7,6 +7,12 @@
 
 Silent and static: no sound, no flashing.
 
+Tap (red state only, never grey): the onroad pill and the offroad banner open the stock
+ConfirmDialog "SSD lost. Reboot the C3 now?"; on Reboot it sets the stock `DoReboot` param, which
+manager handles. It works at any time, including while engaged (the user's decision; stock Settings
+> Device refuses while engaged). The reboot never happens without the confirm. The onroad pill is
+registered as an overlay zone every frame, so the tap does not toggle the sidebar.
+
 ALL UI imports (pyray, openpilot.system.ui.*, ui_state, fonts) stay inside functions: every
 process that runs plugin hooks imports this module. Both callbacks return `default` and never raise.
 
@@ -43,7 +49,13 @@ SIDEBAR_W = 300
 BANNER_H = 48
 BANNER_FONT = 30
 
+REBOOT_PROMPT = "SSD lost. Reboot the C3 now?"
+REBOOT_LABEL = "Reboot"
+TAP_COOLDOWN_S = 0.5   # ignore taps this long after the dialog closes (its own release event)
+
 _monitor = None
+_dialog_open = False
+_closed_at = -1e9
 
 
 def recording_down(procs) -> bool:
@@ -88,6 +100,42 @@ def icon_rect(content_rect, text_w):
   return right - w, cy - PILL_H / 2, w, PILL_H
 
 
+def _tapped(gui_app, x, y, w, h) -> bool:
+  """A left-button release inside the rect, same as speedlimitd's _handle_tap."""
+  for ev in gui_app.mouse_events:
+    if ev.left_released and x <= ev.pos.x <= x + w and y <= ev.pos.y <= y + h:
+      return True
+  return False
+
+
+def _on_reboot_dialog_result(result):
+  global _dialog_open, _closed_at
+  import time
+  _dialog_open = False
+  _closed_at = time.monotonic()
+  try:
+    from openpilot.system.ui.widgets import DialogResult
+    if result == DialogResult.CONFIRM:
+      from openpilot.common.params import Params
+      Params().put_bool("DoReboot", True)
+  except Exception:
+    pass
+
+
+def _open_reboot_dialog(gui_app):
+  """Push the confirm dialog unless one is already up (or just closed)."""
+  global _dialog_open
+  import time
+  if _dialog_open or time.monotonic() - _closed_at < TAP_COOLDOWN_S:
+    return
+  from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
+  _dialog_open = True
+  try:
+    gui_app.push_widget(ConfirmDialog(REBOOT_PROMPT, REBOOT_LABEL, callback=_on_reboot_dialog_result))
+  except Exception:
+    _dialog_open = False
+
+
 def _draw_glyph(rl, x, y, color):
   """A small SSD card: body, dark label area, connector teeth."""
   body = rl.Rectangle(x, y, GLYPH_W, GLYPH_H)
@@ -97,7 +145,7 @@ def _draw_glyph(rl, x, y, color):
     rl.draw_rectangle_rec(rl.Rectangle(x + GLYPH_W - 12, y + 8 + i * 11, 6, 7), rl.Color(0, 0, 0, 170))
 
 
-def _draw_icon(rl, content_rect, kind):
+def _draw_icon(rl, content_rect, kind, gui_app):
   from openpilot.system.ui.lib.application import FontWeight
   from fonts import get_font, measure
   font = get_font(FontWeight.SEMI_BOLD)
@@ -116,6 +164,11 @@ def _draw_icon(rl, content_rect, kind):
   _draw_glyph(rl, x + PAD, y + (h - GLYPH_H) / 2, rl.Color(color[0], color[1], color[2], 255))
   rl.draw_text_ex(font, label, rl.Vector2(x + PAD + GLYPH_W + PAD // 2, y + (h - text_size.y) / 2),
                   size, 0, rl.Color(255, 255, 255, 255))
+  if kind == "red":
+    from openpilot.selfdrive.ui.onroad.overlay_zones import register_rect_zone
+    register_rect_zone(x, y, w, h)
+    if _tapped(gui_app, x, y, w, h):
+      _open_reboot_dialog(gui_app)
 
 
 def _draw_banner(rl, gui_app):
@@ -130,6 +183,8 @@ def _draw_banner(rl, gui_app):
   rl.draw_text_ex(font, LABEL_RED,
                   rl.Vector2(rect.x + (rect.width - size.x) / 2, (BANNER_H - size.y) / 2),
                   BANNER_FONT, 0, rl.Color(255, 255, 255, 255))
+  if _tapped(gui_app, rect.x, rect.y, rect.width, rect.height):
+    _open_reboot_dialog(gui_app)
 
 
 def on_render_overlay(default, content_rect):
@@ -137,9 +192,10 @@ def on_render_overlay(default, content_rect):
   try:
     import pyray as rl
     from openpilot.selfdrive.ui.ui_state import ui_state
+    from openpilot.system.ui.lib.application import gui_app
     kind, started = _current(ui_state)
     if kind is not None and started:
-      _draw_icon(rl, content_rect, kind)
+      _draw_icon(rl, content_rect, kind, gui_app)
   except Exception:
     pass
   return default

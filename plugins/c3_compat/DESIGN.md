@@ -364,7 +364,12 @@ to recover"; grey (`ssd` not down, a RECORDING_PROC `shouldBeRunning` and not
 `running` in `managerState`, onroad only) -> "Not recording". Onroad the icon is
 a pill to the left of the experimental-mode button (`ui.render_overlay`);
 offroad, red only, a 48 px banner across the top margin right of the sidebar
-(`ui.pre_end_drawing`). All UI imports are lazy.
+(`ui.pre_end_drawing`). Red only is tappable: the stock `ConfirmDialog`
+("SSD lost. Reboot the C3 now?") and, on confirm, `Params().put_bool("DoReboot", True)`;
+allowed while engaged (user decision, unlike stock Settings), never without the
+confirm. The onroad pill is registered every frame as an overlay zone so the tap
+does not toggle the sidebar; a module flag blocks a second dialog. All UI imports
+are lazy.
 
 **Health check.** `on_health_check` adds `ssd` and `ssd_reason` to the result,
 warns `SSD lost (<reason>) - reboot to recover` (status `warning`) when down, and
