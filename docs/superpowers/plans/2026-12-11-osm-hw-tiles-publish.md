@@ -36,7 +36,21 @@ release. pfeifer tiles are removed from COD and from speedlimitd.
 - **Tests:**
   - plugins: `cd /home/oxygen/catpilot-dev/plugins && PYTHONPATH= uv run pytest -q`
   - COD: the repo's own pytest setup; check `tests/conftest.py` and record the exact command.
-- **Commits** are local per repo (plugins `dev`, COD `dev`), with no `Co-Authored-By` lines.
+- **Commits** are local per repo (plugins `dev`, COD `dev`), with no `Co-Authored-By` lines. Task 3 is
+  committed on a local plugins branch `pfeifer-removal` and is merged into `dev` LAST (see Ship order).
+- **Unattended publishing (user, 2026-12-11):** once the schedule is enabled, CI publishes and prunes monthly
+  without a per-run go, but only if every gate passes.
+- **Legacy pfeifer folder (user, 2026-12-11):** leave it. COD gets no "remove old tiles" action, and nothing
+  deletes `offline/` automatically.
+
+## Ship order (Director gate 1)
+CI checks out plugins `dev`, so anything on `dev` reaches `/dev`-channel devices. The order is:
+1. Push plugins `dev` with Tasks 2 and 5 only (tools and workflow). Devices see no behaviour change.
+2. Run CI with `dry_run`, then the first real publish (each with a go).
+3. Push COD `dev` (Task 4) and deploy it. speedlimitd still falls back to pfeifer tiles, so nothing is lost.
+4. Refresh tiles on the device through COD (Task 6).
+5. LAST: merge `pfeifer-removal` (Task 3) into plugins `dev` and push. On the release channel, COD and
+   plugins are promoted together, with COD first.
 
 ## Review Focus
 1. **A build with far fewer cells** (an extract-download glitch). CI must refuse to publish.
@@ -73,9 +87,19 @@ release. pfeifer tiles are removed from COD and from speedlimitd.
   entries with sha256, bytes and tiles.
 - `build_manifest(cells, build: str, osm_replication: str, generator_commit: str, base_url: str) -> dict`.
 - `check_gates(manifest: dict, previous: dict | None, tile_dir: str) -> list[str]` returns failure reasons; an
-  empty list means OK. The gates are the spec's list: ±10 % cells and tiles, ≥ 100 cells on the first build,
-  the G60 and S20 smoke checks, and relative paths only.
-- A CLI: `publish_hw_tiles.py package|manifest|gate ...` for the workflow.
+  empty list means OK. The gates are:
+  - the spec's list: ±10 % cells and tiles, ≥ 100 cells on the first build, the G60 and S20 smoke checks,
+    and relative paths only;
+  - total bytes within ±25 % of the previous build.
+- `load_previous(release_exists: bool, fetch: Callable[[], bytes]) -> dict | None`:
+  - None only when the `osm-hw-latest` release does not exist (the first build);
+  - if the release exists but the fetch or parse fails, it raises, and the job fails.
+- `select_prunable(tags: list[str], new_build_tag: str, live_manifest_tag: str) -> list[str]`:
+  - only tags that fully match `^osm-hw-\d{4}\.\d{2}\.\d{2}$`, never `osm-hw-latest`;
+  - never the new tag, and never the tag the live manifest's `base_url` points at.
+- `verify_live(manifest: dict, asset_names: set[str], new_build: str) -> list[str]`: before pruning, the live
+  manifest's build equals the new build and every `cells[].file` exists on the new release.
+- A CLI: `publish_hw_tiles.py package|manifest|gate|previous|prunable|verify-live ...` for the workflow.
 
 - [ ] **Step 1: Write the failing tests:**
   - `test_cell_archive_layout`
@@ -87,6 +111,12 @@ release. pfeifer tiles are removed from COD and from speedlimitd.
   - `test_gate_first_build_min_cells`
   - `test_gate_smoke_g60_missing_fails`
   - `test_gate_passes_on_good_build`
+  - `test_gate_rejects_total_bytes_jump`
+  - `test_previous_fetch_failure_raises_when_release_exists`
+  - `test_previous_none_only_when_release_absent`
+  - `test_prunable_never_latest_new_or_live`
+  - `test_prunable_strict_pattern`
+  - `test_verify_live_missing_asset_fails`
 
   Use tiny synthetic tiles written with the real schema.
 - [ ] **Step 2: Implement, run the suite, commit:** `speedlimitd: tile packaging, manifest and publish gates`.
@@ -108,12 +138,23 @@ and `frontend/src/lib/pages/TileManager.svelte` + `frontend/src/lib/api.js`.
 
 **Interfaces:**
 - `fetch_manifest(force: bool = False) -> dict | None`: cached for 600 s; None when unreachable.
-- `get_tiles() -> dict`: `{manifest_build, reachable, cells: [{lat, lon, installed_build | None, available_build | None, size_mb}]}`.
-- `download_tile(lat, lon)`: uses the manifest entry, downloads with 2 retries, checks the sha256 and path
-  safety, extracts to `osm/tmp/<lat>_<lon>/`, swaps atomically into `offline_hw/<lat>/<lon>`, then updates
-  `offline_hw/installed.json`.
+- `get_tiles() -> dict`: `{manifest_build, reachable, cells: [{lat, lon, installed, available_build | None, size_mb}]}`.
+  - `installed` is one of: `"none"`; a build string; or `"unknown"`, which means the cell is on disk with no
+    `installed.json` record (the C3's hand-made tiles today).
+  - On-disk cells the manifest doesn't offer are listed too, so they can be deleted.
+- `download_tile(lat, lon)`:
+  - uses the manifest entry and downloads with 2 retries;
+  - checks the sha256 and path safety, then extracts to `osm/tmp/<lat>_<lon>/`;
+  - **Swap:**
+    1. rename the live `offline_hw/<lat>/<lon>` to the aside dir `offline_hw/<lat>/.<lon>.old` (same
+       filesystem, NOT under `tmp`);
+    2. rename the new dir to `offline_hw/<lat>/<lon>`;
+    3. remove the aside dir;
+    4. update `offline_hw/installed.json`, written atomically through a temp file and rename.
 - `delete_tile(lat, lon)` removes the cell from `offline_hw` and `installed.json`.
-- At startup, remove a stale `osm/tmp`.
+- `recover()` at startup:
+  - for each aside dir `.<lon>.old`: if its live dir is missing, rename it back; otherwise delete the aside;
+  - then remove the stale `osm/tmp`.
 - The pfeifer `TILE_URL` and the `offline/` scan are removed.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -123,6 +164,10 @@ and `frontend/src/lib/pages/TileManager.svelte` + `frontend/src/lib/api.js`.
   - `test_bad_sha_keeps_old_cell`
   - `test_unsafe_path_rejected`
   - `test_swap_is_atomic_and_tmp_cleaned`
+  - `test_crash_between_renames_restores_old_cell`: live renamed aside, new not yet in place, then `recover()`
+    restores the old cell.
+  - `test_crash_after_second_rename_drops_aside`
+  - `test_on_disk_without_record_is_unknown`
   - `test_retry_on_dns_error`
   - `test_404_refetches_manifest_once`
   - `test_update_available_flag`
@@ -145,10 +190,18 @@ user's go.
   2. download the extract and its md5, then verify;
   3. run the generator with the index chosen in Task 1;
   4. `publish_hw_tiles.py package`, then `manifest`;
-  5. fetch the previous manifest from `osm-hw-latest` (if any), then `gate`, failing the job on any reason;
-  6. unless `dry_run`: create the dated pre-release with all assets, then upload the manifest to
-     `osm-hw-latest` with clobber, creating that pre-release if missing;
-  7. after the manifest is live, delete every dated `osm-hw-*` release except the new one.
+  5. `previous`: check whether `osm-hw-latest` exists with `gh release view`. If it exists, the manifest
+     fetch must succeed, or the job fails. Then `gate`, failing the job on any reason.
+  6. Unless `dry_run`, publish:
+     - **If the dated tag already exists (a rerun):** if it is the build the live manifest points at, stop
+       with success and change nothing. Otherwise delete that partial dated release and recreate it.
+     - Create the dated pre-release with all assets.
+     - Upload the manifest to `osm-hw-latest` with clobber, creating that pre-release if missing.
+  7. Prune:
+     - re-fetch the live manifest and list the new release's assets, then run `verify-live`; on any failure,
+       skip pruning and fail the job, leaving the new build live;
+     - otherwise delete each tag that `prunable` returns.
+- [ ] Pin `osmium` and `pycapnp` to the versions Task 1 measured.
 - [ ] Verification: the PM triggers a `dry_run` dispatch (with the user's go: it uses CI minutes, no publish),
   then a real one (with the user's go: it publishes).
 
@@ -156,7 +209,8 @@ user's go.
 - [ ] Deploy COD and plugins `dev` to the C3, then reboot.
 - [ ] In COD, download or refresh every cell covering the current box. Check that the C3's `offline_hw`
   matches the manifest's sha256 values, and that speedlimitd shows `osmTilesMissing` false on a short check.
-- [ ] With the user's explicit go: delete `/data/media/0/osm/offline` and `/data/media/0/osm/offline_hw.bak`.
+- [ ] Optional, only with the user's explicit go: delete `/data/media/0/osm/offline` and
+  `/data/media/0/osm/offline_hw.bak` on the user's C3. COD itself never deletes them (user).
 - [ ] Release-note line from the spec, added to the plugins and COD release notes at promotion time (a
   separate go).
 
@@ -166,3 +220,8 @@ user's go.
 - **CI minutes:** about one long job per month (public repo: free).
 - **Release asset churn:** 1 build kept, the size of all of China; measured in Task 1.
 - **Fleet users outside China lose OSM tiles.** The user accepted this.
+- **No rollback copy once the previous build is pruned** (the user chose to keep one build). A bad build that
+  passes every gate stays live until fixed. Recovery means rebuilding by hand from an older extract; the
+  2026-07-06 China file is kept locally as `osm/china-2026-07-06.osm.pbf`.
+- **The generator keeps every way in a Python list**, which is likely the main RAM cost. If Task 1 forces a
+  generator change, add an output-equivalence test: the same input gives byte-identical tiles.

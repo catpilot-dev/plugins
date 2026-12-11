@@ -62,6 +62,18 @@ The aim is one tile set (`offline_hw`), one source (our CI build), and one refre
     warning.
   - `ui_mod/driving_panel.py:48` checks both dirs.
 
+## Revision after Director gate 1 (2026-12-11)
+- **Ship order:** tools and workflow first, then the first publish, then COD, then the device refresh. The
+  speedlimitd pfeifer removal goes LAST.
+- **Crash-safe swap:** the aside dir sits in the cell's parent dir, and a startup `recover()` restores it.
+- **Prune:** a tested function with a strict tag pattern, which never prunes the live, new or `latest` build.
+  Pruning runs only after the live manifest is verified.
+- **Previous manifest:** a fetch failure fails the job; the first-build path applies only when no
+  `osm-hw-latest` release exists.
+- **Installed states:** none, a build, or unknown (on disk with no record).
+- **User decisions:** unattended monthly publishing is OK; leave the legacy `offline/` folder (no COD
+  removal action).
+
 ## Approaches
 - **A (chosen): our CI publishes per-cell archives and a manifest; COD downloads them.** The device does no heavy
   work, there is one source, and freshness is visible.
