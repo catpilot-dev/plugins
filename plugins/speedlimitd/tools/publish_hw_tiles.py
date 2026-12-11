@@ -15,6 +15,9 @@ Subcommands (all print failures on stderr and exit 1 on a failed check):
   gate        --manifest M --previous P --tile-dir D [--archive-dir A]
   prunable    --tags-file T --new-tag N --live-manifest M
   verify-live --manifest M --assets-file A --new-build B
+  release-state --returncode N --stderr-file F   (gh release view -> exists|absent)
+  rerun       --build B --tag-state exists|absent --previous P   (stop|recreate|create)
+  replication --headers H                        (extract Last-Modified -> ISO UTC)
 
 Pure stdlib except the smoke gates, which parse tiles with pycapnp.
 """
@@ -302,6 +305,60 @@ def verify_live(manifest: dict, asset_names: set[str], new_build: str) -> list[s
   return fails
 
 
+# ---- workflow decisions --------------------------------------------------------
+
+def classify_release_view(returncode: int, stderr: str) -> bool:
+  """Interpret `gh release view <tag>`: True = exists, False = absent.
+
+  Only the explicit "release not found" message means absent. Any other
+  failure (network, auth, 5xx) raises, so a flaky API can never be mistaken
+  for "first build" or "tag free".
+  """
+  if returncode == 0:
+    return True
+  if 'release not found' in stderr.lower():
+    return False
+  raise RuntimeError(f'gh release view failed (rc={returncode}): {stderr.strip()[:300]}')
+
+
+def rerun_decision(tag_exists: bool, live_manifest: dict | None, new_build: str) -> str:
+  """What a (re)run does about the dated release osm-hw-<new_build>.
+
+  stop     the tag exists AND the live manifest already points at it: the build
+           is published; change nothing.
+  recreate the tag exists but is not live (a partial earlier run): delete it
+           and publish again.
+  create   no such tag.
+  """
+  if not tag_exists:
+    return 'create'
+  live = live_manifest or {}
+  if live.get('build') == new_build and tag_from_base_url(live.get('base_url', '')) == TAG_PREFIX + new_build:
+    return 'stop'
+  return 'recreate'
+
+
+def replication_from_headers(headers_text: str) -> str:
+  """ISO-8601 UTC timestamp from the extract's Last-Modified response header.
+
+  Geofabrik sets Last-Modified to the extract's data timestamp. With redirects
+  the headers file holds several response blocks; the last header wins.
+  """
+  from email.utils import parsedate_to_datetime
+  value = None
+  for line in headers_text.splitlines():
+    if line.lower().startswith('last-modified:'):
+      value = line.split(':', 1)[1].strip()
+  if not value:
+    raise ValueError('no Last-Modified header in the extract download')
+  try:
+    dt = parsedate_to_datetime(value)
+  except (TypeError, ValueError) as e:
+    raise ValueError(f'unparseable Last-Modified {value!r}') from e
+  from datetime import timezone
+  return dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
 # ---- CLI ---------------------------------------------------------------------
 
 def _fetch_url(url: str, attempts: int = 3) -> bytes:
@@ -376,6 +433,18 @@ def main(argv=None) -> int:
   p.add_argument('--assets-file', required=True, help='asset names of the new release, one per line')
   p.add_argument('--new-build', required=True)
 
+  p = sub.add_parser('release-state', help='classify `gh release view`: prints exists|absent')
+  p.add_argument('--returncode', required=True, type=int)
+  p.add_argument('--stderr-file', required=True)
+
+  p = sub.add_parser('rerun', help='prints stop|recreate|create for the dated release')
+  p.add_argument('--build', required=True)
+  p.add_argument('--tag-state', required=True, choices=['exists', 'absent'], help='state of osm-hw-<build>')
+  p.add_argument('--previous', required=True, help='file written by `previous` (live manifest or null)')
+
+  p = sub.add_parser('replication', help='prints the extract timestamp from curl -D headers')
+  p.add_argument('--headers', required=True)
+
   a = ap.parse_args(argv)
 
   if a.cmd == 'package':
@@ -410,6 +479,24 @@ def main(argv=None) -> int:
     if fails:
       return _fail(fails)
     print('live manifest verified', file=sys.stderr)
+    return 0
+  if a.cmd == 'release-state':
+    try:
+      with open(a.stderr_file) as f:
+        exists = classify_release_view(a.returncode, f.read())
+    except RuntimeError as e:
+      return _fail([str(e)])
+    print('exists' if exists else 'absent')
+    return 0
+  if a.cmd == 'rerun':
+    print(rerun_decision(a.tag_state == 'exists', _load_json(a.previous), a.build))
+    return 0
+  if a.cmd == 'replication':
+    try:
+      with open(a.headers) as f:
+        print(replication_from_headers(f.read()))
+    except ValueError as e:
+      return _fail([str(e)])
     return 0
   return 2
 

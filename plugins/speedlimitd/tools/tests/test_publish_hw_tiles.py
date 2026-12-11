@@ -306,3 +306,78 @@ def test_cli_end_to_end(tile_dir, tmp_path, capsys):
   assets.write_text('manifest.json\n30_120.tar.gz\n40_116.tar.gz\n')
   assert pub.main(['verify-live', '--manifest', str(mj), '--assets-file', str(assets),
                    '--new-build', '2026.12.01']) == 0
+
+
+# ---- workflow decisions ---------------------------------------------------------
+
+def test_classify_release_view():
+  assert pub.classify_release_view(0, '') is True
+  assert pub.classify_release_view(1, 'release not found\n') is False
+  assert pub.classify_release_view(1, 'Release Not Found') is False
+
+
+@pytest.mark.parametrize('rc,err', [
+  (1, 'HTTP 502: Bad Gateway'),
+  (1, 'error connecting to api.github.com'),
+  (4, 'gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN'),
+  (1, ''),
+])
+def test_classify_release_view_other_errors_raise(rc, err):
+  with pytest.raises(RuntimeError):
+    pub.classify_release_view(rc, err)
+
+
+def test_rerun_decision():
+  live = _manifest(3, build='2026.12.01')
+  # dated tag exists and is the live build: stop, change nothing
+  assert pub.rerun_decision(True, live, '2026.12.01') == 'stop'
+  # tag exists but the live manifest is an older build: partial, recreate
+  assert pub.rerun_decision(True, live, '2026.12.02') == 'recreate'
+  assert pub.rerun_decision(True, None, '2026.12.01') == 'recreate'
+  # no tag: create
+  assert pub.rerun_decision(False, live, '2026.12.02') == 'create'
+  assert pub.rerun_decision(False, None, '2026.12.01') == 'create'
+
+
+def test_rerun_decision_live_build_without_tag_is_not_stop():
+  # live manifest names the build but its release tag is gone: rebuild it
+  live = _manifest(3, build='2026.12.01')
+  assert pub.rerun_decision(False, live, '2026.12.01') == 'create'
+
+
+def test_rerun_decision_requires_base_url_to_match():
+  live = _manifest(3, build='2026.12.01')
+  live['base_url'] = 'https://x/releases/download/osm-hw-2026.11.01/'
+  assert pub.rerun_decision(True, live, '2026.12.01') == 'recreate'
+
+
+def test_replication_from_headers():
+  hdr = ('HTTP/2 302\r\nlocation: x\r\n\r\n'
+         'HTTP/2 200\r\ncontent-length: 5\r\nLast-Modified: Thu, 10 Dec 2026 21:21:45 GMT\r\n\r\n')
+  assert pub.replication_from_headers(hdr) == '2026-12-10T21:21:45Z'
+  with pytest.raises(ValueError):
+    pub.replication_from_headers('HTTP/2 200\r\ncontent-length: 5\r\n\r\n')
+  with pytest.raises(ValueError):
+    pub.replication_from_headers('HTTP/2 200\r\nLast-Modified: garbage\r\n\r\n')
+
+
+def test_cli_workflow_decisions(tmp_path, capsys):
+  err = tmp_path / 'err.txt'
+  err.write_text('release not found\n')
+  assert pub.main(['release-state', '--returncode', '1', '--stderr-file', str(err)]) == 0
+  assert capsys.readouterr().out.strip() == 'absent'
+  assert pub.main(['release-state', '--returncode', '0', '--stderr-file', str(err)]) == 0
+  assert capsys.readouterr().out.strip() == 'exists'
+  err.write_text('HTTP 502\n')
+  assert pub.main(['release-state', '--returncode', '1', '--stderr-file', str(err)]) == 1
+  live = tmp_path / 'live.json'
+  live.write_text(json.dumps(_manifest(3, build='2026.12.01')))
+  assert pub.main(['rerun', '--build', '2026.12.01', '--tag-state', 'exists', '--previous', str(live)]) == 0
+  assert capsys.readouterr().out.strip() == 'stop'
+  live.write_text('null')
+  assert pub.main(['rerun', '--build', '2026.12.01', '--tag-state', 'absent', '--previous', str(live)]) == 0
+  assert capsys.readouterr().out.strip() == 'create'
+  hdr = tmp_path / 'h.txt'
+  hdr.write_text('HTTP/2 200\r\nlast-modified: Thu, 10 Dec 2026 21:21:45 GMT\r\n\r\n')
+  assert pub.main(['replication', '--headers', str(hdr)]) == 0
+  assert capsys.readouterr().out.strip() == '2026-12-10T21:21:45Z'
