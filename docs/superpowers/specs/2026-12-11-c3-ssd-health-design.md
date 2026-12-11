@@ -54,7 +54,9 @@ The user wants two things:
   hang in D state; it reads sysfs/procfs only.
 - An audible or flashing alert that distracts while driving. The icon is silent.
 
-## Revision 1 (2026-12-11, after Director gate 1, user decision)
+## Revision 1 (2026-12-11, after Director gate 1, user decision): SUPERSEDES earlier sections where they differ
+(Behaviour: filter at events_filter; Approach A "no catpilot change"; the hook-chain notes; grey = loggerd only;
+the `nvme0/state` rule). The plan (rev 3) is authoritative for interfaces.
 - **The end-of-cycle filter is not exact.** While `processNotRunning` is set, selfdrived skips the camera
   checks (`selfdrived.py:361`) and suppresses the `commIssue` / `commIssueAvgFreq` catch-all (`:383-386`).
   Removing the event at `:470` does not restore them, so a stalled modeld or camera would raise nothing.
@@ -63,16 +65,15 @@ The user wants two things:
   full set). It runs before `processNotRunning` is added. The plugin removes RECORDING_PROCS from the set.
   When the filtered set is empty, the upstream `else` branch (the camera checks) and the comm catch-all run
   normally. The hook fails safe: on any exception `hooks.run` returns the unfiltered set.
-- **`/sys/class/nvme/nvme0/state` does not exist on the C3** (kernel 4.9). Detection uses what exists:
-  - the ext4 error counter `/sys/fs/ext4/nvme0n1/errors_count` (above this process's first reading means
-    down);
-  - the PCI config read `/sys/bus/pci/devices/0001:01:00.0/config` (the first 4 bytes are not `4d14 09a8`,
-    i.e. vendor 0x144d, means down; this is a config read that msm answers with all-ones when the link is
-    down);
-  - `/sys/block/nvme0n1` missing after it was seen;
-  - the `/data/media` line in `/proc/mounts` missing or `ro` after it was seen.
-  The failed-state signature cannot be captured offline. The first real dropout's `c3_ssd_state` log entry is
-  the evidence.
+- **`/sys/class/nvme/nvme0/state` does not exist on the C3** (kernel 4.9). Detection is passive only:
+  - the ext4 error counter `/sys/fs/ext4/nvme0n1/errors_count` above this process's first reading;
+  - `/dev/nvme0n1` mounted `ro` on `/data/media` (down even without `seen`);
+  - `/sys/block/nvme0n1` or the `/data/media` mount gone after it was seen (block dev + rw mount).
+  No PCI config reads: a live config cycle on the marginal link is unverified when the link is down and would
+  confound the APST observation (Director round 2). The failed-state signature (journal abort, then errors_count
+  and the ro remount) is kernel-code reasoning; the first real dropout's `c3_ssd_state` reason is the evidence.
+- **The hook result is validated at the call site:** a frozenset goes in; the result must be a set that is a
+  subset of the input, else the full set is used. A buggy callback can never hide a driving process.
 - **The grey icon covers any RECORDING_PROC down**, not only loggerd: a suppression is never invisible.
 
 ## Approach (user picked A, 2026-12-11; amended by Revision 1)

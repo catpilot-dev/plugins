@@ -1,4 +1,4 @@
-# C3 SSD Health Implementation Plan (rev 2, after Director gate 1)
+# C3 SSD Health Implementation Plan (rev 3, after Director gate 1 round 2)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -35,16 +35,15 @@ decision after Director gate 1)
 - **Fail-safe:**
   - Any exception in the hook chain returns the unfiltered `not_running`. This is the `hooks.run` default.
   - The c3 callback also catches internally and returns its input.
-- **Detection:**
-  - Never touches files on `/data/media`.
+- **Detection:** passive only.
+  - Never touches files on `/data/media`; no PCI config reads.
   - Reads only:
     - `/sys/fs/ext4/nvme0n1/errors_count`;
-    - the first 4 bytes of `/sys/bus/pci/devices/0001:01:00.0/config`;
     - the existence of `/sys/block/nvme0n1`;
     - `/proc/mounts`.
   - Cached for 1.0 s.
-  - Healthy values on the C3 (2026-12-11): `errors_count` 0; config starts with bytes `4d 14 09 a8` (vendor
-    0x144d, device 0xa809); the mount line is `/dev/nvme0n1 /data/media ext4 rw,...`.
+  - Healthy values on the C3 (2026-12-11): `errors_count` 0; the mount line is
+    `/dev/nvme0n1 /data/media ext4 rw,...`.
 - **UI imports** are lazy, inside functions only.
 - **Copy:**
   - red state: "SSD lost - reboot to recover";
@@ -84,9 +83,11 @@ decision after Director gate 1)
   `RELEASES.md` (one line)
 
 **Interfaces:**
-- Produces: `hooks.run('selfdrived.not_running_filter', not_running)`, where the callback signature is
-  `(current: set[str]) -> set[str]`. The result replaces `not_running` only for the `processNotRunning`
-  decision. The upstream `process_not_running` cloudlog keeps the full, unfiltered set.
+- Produces: `hooks.run('selfdrived.not_running_filter', frozenset(not_running))`, where the callback signature
+  is `(current: frozenset[str]) -> frozenset[str]`. The call site accepts the result only if it is a
+  `set`/`frozenset` and a subset of the original; anything else (None, wrong type, superset) means the original
+  set. The result is used only for the `processNotRunning` decision. The upstream `process_not_running` cloudlog
+  and `self.not_running_prev` keep the full set.
 
 - [ ] **Step 1: Write the failing tests.** Drive `update_events` the way `test_events_filter_hook.py` does.
   - `test_hook_filters_before_event`: register a callback that removes `loggerd`; managerState has loggerd
@@ -97,10 +98,18 @@ decision after Director gate 1)
     `cameraMalfunction`.
   - `test_hook_exception_keeps_upstream_behaviour`: the callback raises. Expect `processNotRunning`.
   - `test_no_callback_is_upstream`: nothing registered, loggerd down. Expect `processNotRunning`.
+  - `test_none_return_keeps_event`: the callback returns None, loggerd down. Expect `processNotRunning`.
+  - `test_superset_return_ignored`: the callback adds `"modeld"`. Expect the result rejected and the original set
+    used.
+  - `test_callback_cannot_mutate_prev`: the callback receives a frozenset; after the cycle
+    `self.not_running_prev` equals the full set.
 - [ ] **Step 2: Run them.** Expect FAIL.
-- [ ] **Step 3: Implement.** Insert, after the cloudlog block and before the `if ... not_running:` add:
-  `not_running = hooks.run('selfdrived.not_running_filter', not_running)`. Use the same `hooks` import the
-  file already uses at line 470. Keep the diff to those lines.
+- [ ] **Step 3: Implement.** After the cloudlog block, compute
+  `engage_blocking = hooks.run('selfdrived.not_running_filter', frozenset(not_running))`, then validate it:
+  keep it only if it is a `set`/`frozenset` and a subset of `not_running`, otherwise use `not_running`. Use
+  `engage_blocking` in place of `not_running` in the `if self.sm.recv_frame['managerState'] and ...:` that adds
+  `processNotRunning`. `not_running`, `self.not_running_prev` and the cloudlog stay untouched. `hooks` is already
+  imported at `selfdrived.py:25`. Keep the diff to those lines.
 - [ ] **Step 4: Run the new test, `test_events_filter_hook.py` and the selfdrived tests.** Expect PASS.
 - [ ] **Step 5: Docs rows.** Commit `selfdrived: not_running_filter hook`.
 
@@ -118,21 +127,24 @@ decision after Director gate 1)
   - `class SsdMonitor`:
     - `__init__(self, root: str = "/", ttl: float = 1.0, clock=time.monotonic)`
     - `state(self) -> tuple[str, str]`: returns `(state, reason)`, cached for `ttl`.
-    - It latches `seen` once the device is observed healthy, and stores `errors_count` from its first
-      successful read as the baseline.
+    - `seen` = `/sys/block/nvme0n1` present AND an `rw` `/dev/nvme0n1` mount on `/data/media` (latched).
+      `errors_count` from its first successful read is the baseline.
     - Rules, in order:
-      1. the force flag means `down`;
-      2. `seen` and PCI config unreadable or vendor != 0x144d means `down` (`"pci link"`);
-      3. `seen` and `/sys/block/nvme0n1` missing means `down`;
+      1. the force flag means `down` (`"forced"`);
+      2. `/dev/nvme0n1` mounted `ro` on `/data/media` means `down` (`"mounted ro"`), no `seen` needed, so a UI
+         restart after a dropout still shows red;
+      3. `seen` and `/sys/block/nvme0n1` missing means `down` (`"nvme0n1 missing"`);
       4. `errors_count` > baseline means `down` (`"ext4 errors"`);
-      5. `seen` and the `/data/media` mount is missing or `ro` means `down`;
+      5. `seen` and the `/data/media` mount missing means `down` (`"not mounted"`);
       6. never seen means `absent`;
       7. otherwise `ok`.
+    - No PCI config reads (Director round 2: a live config cycle on the marginal link, unverified when down,
+      confounds the APST observation).
 
 - [ ] **Step 1: Write the failing tests.** Use `tmp_path` trees modelled on the real healthy snapshot in the
   Global Constraints.
   - `test_healthy_is_ok`;
-  - `test_pci_config_all_ones_is_down` (config bytes `ff ff ff ff` after seen);
+  - `test_ro_without_seen_is_down` (fresh monitor, `/dev/nvme0n1` mounted `ro` on `/data/media`);
   - `test_block_dev_missing_after_seen_is_down`;
   - `test_errors_count_increase_is_down`;
   - `test_preexisting_errors_not_down` (baseline 3, still 3, gives `ok`);
@@ -143,8 +155,7 @@ decision after Director gate 1)
   - `test_cache_ttl`;
   - `test_oserror_counts_as_missing`.
 - [ ] **Step 2: Run them.** Expect FAIL.
-- [ ] **Step 3: Implement.** Plain reads; any `OSError` counts as missing; config read with
-  `open(path, 'rb').read(4)`.
+- [ ] **Step 3: Implement.** Plain reads; any `OSError` counts as missing.
 - [ ] **Step 4: Run them.** Expect PASS.
 - [ ] **Step 5: Commit** `c3_compat: SSD state detection`.
 
@@ -159,7 +170,7 @@ decision after Director gate 1)
 - Consumes: the hook from Task 0.
 - Produces:
   - `RECORDING_PROCS`;
-  - `on_not_running_filter(current: set[str]) -> set[str]`: returns `current - RECORDING_PROCS`;
+  - `on_not_running_filter(current: frozenset[str]) -> frozenset[str]`: returns `frozenset(current - RECORDING_PROCS)`;
   - it logs `cloudlog.event("c3_recording_filter", suppressed=sorted(current & RECORDING_PROCS))` once per
     change of the suppressed set;
   - on any internal exception it returns `current` unchanged.
