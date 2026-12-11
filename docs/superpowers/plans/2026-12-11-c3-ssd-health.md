@@ -279,3 +279,44 @@ decision after Director gate 1)
 - [ ] **Gate 2:** Director review with the evidence and screenshots. Then report to the user. The
   release-channel promotion is a separate user go. Watch the first real cold-start dropout's `c3_ssd_state`
   reason.
+
+### Task 3b: Tap the red indicator to reboot (user request 2026-12-11, after the build)
+
+**User decision:** the tap works **any time, with confirm**, including while driving and engaged. This
+deliberately differs from stock Settings > Device > Reboot, which refuses while engaged. The user accepted that a
+reboot at speed drops engagement and DCC for about 40 s.
+
+**Files:** `plugins/c3_compat/ssd_overlay.py`, `tests/test_ssd_overlay.py`, README (one line).
+
+**Interfaces:**
+- **Taps:**
+  - Only the **red** state is tappable: the onroad pill rect and the offroad banner rect. Grey is never tappable.
+  - Onroad, register the pill rect every frame it is drawn red, with
+    `openpilot.selfdrive.ui.onroad.overlay_zones.register_rect_zone(x, y, w, h)` (lazy import), so the tap
+    does not toggle the sidebar.
+  - A tap is a `gui_app.mouse_events` event with `left_released` inside the rect, the same as
+    `speedlimitd/ui_overlay.py:_handle_tap`.
+- **On tap:**
+  - Push `ConfirmDialog("SSD lost. Reboot the C3 now?", "Reboot", callback=...)` with
+    `gui_app.push_widget`. Lazy imports: `openpilot.system.ui.widgets.confirm_dialog.ConfirmDialog` and
+    `openpilot.system.ui.widgets.DialogResult` (use the same import path as stock `device.py`).
+  - On `DialogResult.CONFIRM`, set `Params().put_bool("DoReboot", True)`. This is the stock reboot path, which
+    manager handles.
+  - Cancel does nothing.
+  - A module flag stops a second dialog from opening while one is up; the callback clears it.
+- The reboot never happens without the confirm.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `test_tap_red_opens_confirm`
+  - `test_tap_grey_does_nothing`
+  - `test_tap_outside_does_nothing`
+  - `test_confirm_sets_do_reboot`
+  - `test_cancel_does_not_reboot`
+  - `test_no_second_dialog_while_open`
+  - `test_red_onroad_registers_zone`
+  - `test_tap_handler_never_raises`
+- [ ] **Step 2: Implement.** Run c3_compat and the full suite. Expect PASS.
+- [ ] **Step 3: Commit** `c3_compat: tap the red SSD indicator to reboot (confirm)`.
+- **Task 5 addition:**
+  1. With the force flag, tap, then Cancel. Expect no reboot.
+  2. Tap, then Reboot, parked offroad. Expect the C3 to reboot, the flag cleared, and no red state after the boot.
