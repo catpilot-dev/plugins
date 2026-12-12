@@ -18,9 +18,10 @@ from config import MEDIA_DIR
 
 log = logging.getLogger("osm_query")
 
-TILE_DIR = os.path.join(MEDIA_DIR, "0/osm/offline")
-# Self-generated tiles with highwayType — preferred over pfeifer tiles when
-# present. Kept in a separate dir so mapd tile re-downloads never clobber them.
+# catpilot's own tiles (with highwayType and per-lane maxspeed), built monthly
+# by CI and downloaded through Connect-on-Device. This is the ONLY tile source:
+# pfeifer's offline/ dir was removed from speedlimitd on 2026-12-11 and is
+# ignored if it is still on disk.
 HW_TILE_DIR = os.path.join(MEDIA_DIR, "0/osm/offline_hw")
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "osm_reader.capnp")
 TILE_SIZE = 0.25  # degrees per tile
@@ -60,13 +61,8 @@ def _tile_relpath(lat: float, lon: float) -> str:
   return os.path.join(lat_dir, lon_dir, fname)
 
 
-def _tile_path(lat: float, lon: float) -> str:
-  """Get pfeifer tile file path for a GPS coordinate."""
-  return os.path.join(TILE_DIR, _tile_relpath(lat, lon))
-
-
 def _hw_tile_path(lat: float, lon: float) -> str:
-  """Get self-generated (highwayType) tile file path for a GPS coordinate."""
+  """Get the offline_hw tile file path for a GPS coordinate."""
   return os.path.join(HW_TILE_DIR, _tile_relpath(lat, lon))
 
 
@@ -177,28 +173,16 @@ class OsmTileReader:
     if self.schema is None:
       return None
 
-    # Prefer the self-generated tile (has highwayType) when it exists.
-    #
-    # This was briefly reversed to prefer the downloaded tiles, on the argument
-    # that they refresh with upstream OSM on their own while offline_hw is only
-    # as fresh as the last manual regeneration. Reverted 2026-08-12 on evidence:
-    # the upstream tile builder drops `maxspeed:lanes` exactly as our generator
-    # used to, so a downloaded tile can NEVER carry a per-lane limit no matter
-    # how fresh it is. On the S20 (外环高速) corridor OSM tags 104 of 106 ways
-    # per-lane and only 2 with a scalar maxspeed, and both tile sets showed the
-    # same ~12-18 tagged ways out of 156-293. Freshness cannot fix a tag class
-    # the builder discards — only our own generator reads it. Do not swap this
-    # back without first confirming upstream tiles carry maxspeed:lanes.
-    hw_path = _hw_tile_path(lat, lon)
-    pf_path = _tile_path(lat, lon)
-    if os.path.exists(hw_path):
-      path = hw_path
-      self.tile_missing = False
-    elif os.path.exists(pf_path):
-      path = pf_path
+    # offline_hw is the only tile source. History: until 2026-12-11 this fell
+    # back to pfeifer's downloaded tiles (offline/), which carry no highwayType
+    # and drop `maxspeed:lanes` (so they can never hold an S20-style per-lane
+    # limit, however fresh); the fallback was removed when COD switched to
+    # catpilot's own published build. Do not re-add it.
+    path = _hw_tile_path(lat, lon)
+    if os.path.exists(path):
       self.tile_missing = False
     else:
-      # Neither tile file exists — area not covered by downloaded tiles.
+      # No offline_hw tile file — area not covered by the installed tiles.
       # Distinct from "tile present but still loading" (not missing).
       self.tile_missing = True
       return None

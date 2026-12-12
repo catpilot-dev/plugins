@@ -39,7 +39,7 @@ installed/removed plugins appear). The rows, in order:
    control.
 2. **Lane Centering in Turns** — if `lane_centering` present; toggles
    `LaneCenteringEnabled`.
-3. **Speed Limit Sign**, **Road Info**, **Mapd/OSM Data Integration** — if
+3. **Speed Limit Sign**, **Road Info**, **OSM Data Integration** — if
    `speedlimitd` present; toggle `speedlimitd`'s `ShowSpeedLimitSign` and
    `OsmDataIntegration`, and ui_mod's own `RoadInfoOverlay`. The OSM toggle
    can add a conditional missing-tiles warning row directly under it — see
@@ -61,8 +61,8 @@ decides whether to insert an extra warning `ListItem` directly under it.
 Precise signal first: speedlimitd's persisted `OsmTilesMissing` param
 (`'1'`/`'0'`, written live by the daemon's OSM tile queries). If that param
 has never been written (`''`), it falls back to a coarse offroad check —
-walking `/data/media/0/osm/offline_hw` and `/data/media/0/osm/offline` for
-any file at all, treating an empty/missing tree as missing. The row (title
+walking `/data/media/0/osm/offline_hw` for
+any file at all (the legacy pfeifer `offline/` dir no longer counts), treating an empty/missing tree as missing. The row (title
 `⚠ Offline Map Tiles`, amber `TextAction` reading `Missing`) is only ever
 built while the toggle is on; it never appears when the toggle is off,
 regardless of tile state.
@@ -141,29 +141,64 @@ with a 2 s visual hold on the new state.
 
 ## Road info overlay (`road_info_overlay.py`)
 
-`on_render_overlay` draws the current road identifier (highway ref, e.g.
-`S20`) bottom-center of the HUD. It reads `wayRef` / `roadName` from
-speedlimitd's `speedLimitState` topic over the plugin bus, opening a
-`PluginSub` only when the `/tmp/plugin_bus/speedLimitState` socket exists and
-dropping the sub when it disappears. Gated by ui_mod's own `RoadInfoOverlay`
-param (default off); returns early (draws nothing) when disabled or when there
-is no `wayRef`.
+`on_render_overlay` draws the current road bottom-center of the HUD: road
+number, then name (`S20 外环高速`), or whichever of the two is known. It reads
+`wayRef` / `roadName` from speedlimitd's `speedLimitState` topic over the
+plugin bus, opening a `PluginSub` only when the
+`/tmp/plugin_bus/speedLimitState` socket exists and dropping the sub when it
+disappears. Gated by ui_mod's own `RoadInfoOverlay` param (default off);
+draws nothing when disabled or when the road has neither.
+
+**Font.** The UI's fonts cannot draw road names: Inter is loaded with ASCII
+only, and the Noto Sans CJK shipped with openpilot is a subset holding the 324
+hanzi of the UI translations (it lacks 路). The AGNOS image carries the full
+Noto Sans SC at `/usr/share/fonts/NotoSansSC-Regular.otf` (27,527 hanzi; all
+11,209 Chinese road names in the 20 OSM tiles around Shanghai are covered), so
+the whole label, road number included, is drawn in that font:
+
+- `_label_font()` loads a font holding just the label's glyphs (`load_font_ex`
+  with its codepoints, rasterized at 96 px, mipmapped) and keeps the six most
+  recent labels. A new label costs 3-4 ms on the comma three, once.
+- raylib sizes a font by line height, of which the em is 0.676 in Noto Sans SC
+  and 0.826 in Inter; the label is drawn 1.2x larger so its glyphs have the
+  size `FONT_SIZE` gives in the UI font.
+- It is drawn with the unpatched `rl._orig_draw_text_ex`: gui_app's
+  `draw_text_ex` swaps in its own (subset) fallback font when the UI language
+  is Chinese.
+- Fallback: where the system font is missing, cannot be loaded, or lacks a
+  glyph of the label, Inter SemiBold draws what it can — the label if it is
+  ASCII, else the road number alone, else nothing.
+- Names longer than 16 characters are cut with an ellipsis.
 
 ## Route map rendering (`route_map.py`)
 
-`RouteMapRenderer` draws a static map of the last drive from **CartoDB dark
-raster tiles** — this is the deployed choice. (An offline vector basemap was
+`RouteMapRenderer` draws a static map of the last drive from **OpenStreetMap
+raster tiles, darkened** — the same source and look as COD's map. (CARTO's
+dark basemap, used before, now returns an "API KEY REQUIRED" tile to keyless
+requests. An offline vector basemap was
 tried and reverted — polylines were impractical on the C3; `offline_basemap.py`
 is gone, only stale `__pycache__`/test artifacts remain.)
 
 Web-Mercator math (`_lat_lng_to_tile_xy`, `_tiles_for_rect`) picks the zoom
 (clamped `MIN_ZOOM`..`MAX_ZOOM`) that fits the whole trace within
 `FIT_PADDING` of the rect, centered on the trace bounding-box midpoint. Tiles
-are `@2x` (512 px) from `{s}.basemaps.cartocdn.com/dark_all/...`, downloaded to
-`PLUGINS_RUNTIME_DIR/map_tiles/cartodb/z/x/y.png` on a background thread (old
-cache wiped first — only the last drive is kept) and loaded as raylib textures
-on the main thread. On top it draws the trace polyline, green/red
-start/end markers, and a small URL caption.
+are 256 px from `tile.openstreetmap.org`, drawn at 2x (`TILE_PX` 512, bilinear)
+so their labels are legible. A background thread downloads them sequentially,
+darkens each with COD's `.map-tiles-dark` CSS filter (`darken()`: invert,
+hue-rotate 180°, brightness 0.95, contrast 1.1, saturate 0.15, clamped per
+step) and stores the result in `PLUGINS_RUNTIME_DIR/map_tiles/osm-dark/z/x/y.png`;
+the main thread loads them as raylib textures. While any tile is missing the
+pass repeats, after `RETRY_DELAYS_S` (10 s up to 5 min): the trace loads at
+UI start, when the network is usually down and the clock still unsynced (so
+TLS fails too). A newer trace or `cleanup()` bumps a generation counter that
+ends the old thread. Following OSM's tile usage
+policy, tiles are cached and reused: a cached tile is touched when used (never
+back in time, so an unsynced clock at boot cannot age it into a prune), and
+tiles unused for `TILE_MAX_AGE_DAYS` (30) are pruned, along with empty
+directories (which also removes the old `cartodb/` cache). On top it draws
+the trace polyline, green/red start/end markers, a small URL caption, and the
+required "(c) OpenStreetMap contributors" credit, top-right (the UI font has
+no "©").
 
 ## Plugin-bus topics & external endpoints consumed
 
@@ -208,5 +243,5 @@ ui_mod/
   route_map_widget.py  # RouteMapWidget — home left column wrapper
   exp_button.py        # ExpButton — branded emblem
   road_info_overlay.py # ui.render_overlay — road name/ref from speedlimitd
-  tests/               # test_drive_tracker.py, test_route_map.py
+  tests/               # test_drive_tracker.py, test_driving_panel_osm.py, test_road_info_overlay.py, test_route_map.py
 ```

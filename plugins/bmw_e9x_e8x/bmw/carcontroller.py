@@ -27,7 +27,6 @@ BURST_LIVE_WINDOW = 0.5       # s — burst considered live until this long with
 # Accel side — DESIGN.md: "DCC cruise-stalk control" (cadence encodes magnitude)
 V_ERROR_DEADZONE = 0.5 / 3.6   # m/s — accel-side entry gate
 ACCEL_HOLD_THRESHOLD = 0.3     # m/s² — HOLD above, SINGLE below
-ACCEL_STEP5_THRESHOLD = 0.6    # m/s² — plus5 offered above; its landing test decides
 # The accel side inverts the plant too — DESIGN.md: "The accel side inverts the
 # plant". 0.11.2's vTarget never implies more acceleration than aTarget, so it
 # sits ~1 km/h ahead of the car, inside DCC's dead band. Measured refit over
@@ -36,12 +35,42 @@ ACCEL_STEP5_THRESHOLD = 0.6    # m/s² — plus5 offered above; its landing test
 K_DCC_UP = 0.107               # m/s² per km/h of setpoint gap (measured, not shaded)
 DCC_HOLD_OFFSET_KMH = 1.17     # readback above vEgo at zero accel
 ACCEL_BIAS_MAX = 12.0          # km/h above vEgo, same bound as the decel side
+# Small-ask lift fade — DESIGN.md: "Small-ask lift fade". Routes 53b/53e: every
+# remaining setpoint flip contains an accel-side up leg fired at vT - vEgo ~
+# 0.5 km/h, the V_ERROR_DEADZONE (vTarget leads the car by about 0.5 km/h in
+# steady cruise). At aT ~ +0.1 the lift put the setpoint at about vEgo + 2.1
+# km/h: about 1.6 km/h past vTarget (0.4 km/h past its hold point vT +
+# DCC_HOLD_OFFSET_KMH), enough that the car overshot vT and the decel side took
+# it back, a +-3 km/h cycle every 3-6 s.
+# The lift's aT / K_DCC_UP term fades in linearly up to ACCEL_LIFT_FADE, so it
+# is unchanged at aT >= 0.3; at aT 0.1 it is 0.31 km/h instead of 0.93. The
+# shortfall is at most 0.70 km/h, at aT 0.15; max(vT, ...) stays (route 45c).
+# An informal replay sim predicted flips -13 to -20 %, small-ask delivery -6 to
+# -13 % (unvalidated).
+ACCEL_LIFT_FADE = 0.3          # m/s² — ask at which the lift is fully in
+# The fade holds only while the positive ask is fresh — DESIGN.md: "Small-ask
+# lift fade" (sustained asks). Routes 545/546: 80/96 flips before the fade and
+# 60/71 with it fired their up leg within 2 s of the ask turning positive, but
+# 56-63 % of small-ask time is asks older than 3 s (catch-up), whose delivery
+# the fade cut from 0.83-0.93 to 0.63-0.67. After ACCEL_LIFT_FADE_HOLD s of a
+# positive ask the faded share of the lift ramps back in over
+# ACCEL_LIFT_FADE_RAMP s (continuous, at most 0.7 km/h per second).
+ACCEL_LIFT_FADE_HOLD = 2.0     # s — fresh-ask window that keeps the fade
+ACCEL_LIFT_FADE_RAMP = 1.0     # s — then the full lift is back in
 
 # Decel setpoint inverts the plant — DESIGN.md: "The setpoint is a torque
 # request, not a speed". K_DCC is stiffer than the measured 0.0935 so every ask
 # lands shallow of the plant; 0.12 over the first-cut 0.1 is a comfort choice.
 K_DCC = 0.12                   # m/s² of DCC response per km/h of setpoint gap
 SETPOINT_BIAS_MAX = 12.0       # km/h below v_target — plant floor −1.12 m/s²
+# Small braking asks keep DCC's hold offset. Route 53a seg 50-52: 88 -> 91 -> 88
+# minus5/plus1 loop at a flat vTarget. A setpoint at vEgo already brakes about
+# -0.12 m/s² (DCC_HOLD_OFFSET_KMH below the zero-accel gap), so a near-zero ask
+# aimed at vEgo asked for more braking than requested and the error reopened the
+# gate. The offset fades out linearly by -HOLD_OFFSET_FADE: bounded at
+# +DCC_HOLD_OFFSET_KMH, only for asks shallower than -0.3 m/s², continuous.
+# DESIGN.md: "The setpoint is a torque request, not a speed" (hold offset).
+HOLD_OFFSET_FADE = 0.3         # m/s² — ask at which the offset is gone
 
 # Command gate: a Schmitt trigger — the full deadzone opens a braking episode,
 # the narrow one keeps it open; restore always pays the full width.
@@ -62,17 +91,39 @@ BRAKE_LATCH_BELOW_KMH = 1.0
 
 # Command selection: one decision per SZL slot, keyed on the setpoint error
 # left after what is still in flight (setpoint_pending). minus1 is a 1 km/h
-# step; minus5/plus5 snap to a 10 km/h grid and are used only when the landing
-# point does not pass the target. DESIGN.md: "Command selection — one decision
-# per SZL slot", "±1 is a step; ±5 snaps to a grid", "±5 needs no threshold".
-STEP5_GRID_KMH = 10.0         # DCC snaps to this grid on plus5 and minus5
+# step; minus5 snaps to a 10 km/h grid and is used only when the landing point
+# does not pass the target. plus5 snaps up the same grid and is never sent.
+# DESIGN.md: "Command selection — one decision per SZL slot", "±1 is a step;
+# ±5 snaps to a grid", "±5 needs no threshold".
+STEP5_GRID_KMH = 10.0         # DCC snaps to this grid on minus5 (and plus5)
 STEP5_MIN_USEFUL_KMH = 2.0    # below this it is the ±1 command's job anyway
 # Measured grid position in cruiseState.speed units (speed ≡ 8 mod 10). NOT
 # CruiseSettings.CLUSTER_OFFSET, which is cosmetic — a test pins them apart.
 STEP5_GRID_PHASE = 2.0        # km/h
 # Held longer, DCC auto-repeats minus5 into a second grid step. Counted in
-# frames, not seconds. DESIGN.md: "minus5 is released after two frames".
-MINUS5_ASSERT_FRAMES = 2      # transmitted frames, then release
+# frames, not seconds. DESIGN.md: "minus5 is released after frame 1 unless it
+# went out just before SZL's tick".
+MINUS5_ASSERT_FRAMES = 2      # frame budget when frame 2 may be needed, then release
+# Phase-gated second frame. Routes 531-53a: frame 1 is what DCC acts on (the
+# readback moves within 75 ms of it in 397 of 418 groups) and, from idle
+# outside the window below, it alone landed 277 of 277; the 10 two-step groups
+# all had SZL's idle frame between our two frames. Frame 2 is kept only for the
+# pre-tick class, where frame 1 went out <= MINUS5_PRETICK_S before SZL's tick
+# and can be lost to it. 25 ms is mid-cycle on the 10 ms control grid. A stale
+# or missing anchor falls back to two frames.
+MINUS5_PRETICK_S = 0.025      # frame 1 this close to SZL's next tick keeps frame 2
+MINUS5_ANCHOR_MAX_AGE_S = 3.0  # older anchor: predicted tick is not trusted
+# Hard asks (route 547): at aTarget <= MINUS5_HARD_ASK the setpoint slews
+# 2-3 km/h/s under the minus1 tap cap, about as fast as the car slows, so the
+# gap freezes short of the law's target while the 10 km/h grid blocks minus5
+# (its drop exceeds the error). Rule A lets minus5 land up to SETPOINT_DEADZONE
+# past the current target there, provided the error left after pending is
+# itself >= SETPOINT_DEADZONE (never in the idle slot after a tap), the landing
+# clears the floor and stays within SETPOINT_BIAS_MAX + SETPOINT_DEADZONE of
+# the car (the plant saturates near there). Restore only sends plus1 past
+# SETPOINT_DEADZONE, so our own landing cannot trip it. Shallower asks keep
+# the old guard. DESIGN.md: "Hard asks let minus5 land within the deadzone".
+MINUS5_HARD_ASK = -0.8        # m/s² — at or below this the relaxed guard applies
 MINUS1_YIELD_KMH = 1.0
 # minus1 is a tap, never a hold: at most this many consecutive slots, then one
 # idle slot releases the lever. Out of a hold of >= ~0.4 s DCC can reset a deep
@@ -122,6 +173,25 @@ SERVO_CEILING_SAMPLES = 5
 SERVO_CEILING_MARGIN_NM = 0.875
 
 
+def hold_offset_kmh(accel):
+  """DCC_HOLD_OFFSET_KMH, faded out linearly as the braking ask deepens to
+  -HOLD_OFFSET_FADE m/s² (0 at and beyond it). Added to the braking target."""
+  return DCC_HOLD_OFFSET_KMH * max(0.0, 1.0 - abs(min(accel, 0.0)) / HOLD_OFFSET_FADE)
+
+
+def accel_lift_target(v_target, v_current, accel, ask_age=0.0):
+  """Accel-side setpoint target (m/s): the gap that delivers `accel`, its lift
+  term faded in linearly up to ACCEL_LIFT_FADE, never below v_target. The fade
+  holds for the first ACCEL_LIFT_FADE_HOLD s of a positive ask (`ask_age`, s),
+  then ramps out over ACCEL_LIFT_FADE_RAMP s. Caller gates on accel > 0 and
+  v_error > V_ERROR_DEADZONE."""
+  fade = min(1.0, accel / ACCEL_LIFT_FADE)
+  sustained = min(1.0, max(0.0, (ask_age - ACCEL_LIFT_FADE_HOLD) / ACCEL_LIFT_FADE_RAMP))
+  lift_kmh = accel / K_DCC_UP * (fade + (1.0 - fade) * sustained)
+  gap_kmh = min(lift_kmh + DCC_HOLD_OFFSET_KMH, ACCEL_BIAS_MAX)
+  return max(v_target, v_current + gap_kmh * CV.KPH_TO_MS)
+
+
 def minus5_landing_kmh(setpoint_kmh):
   """Where a minus5 will actually put the setpoint, in the same units as
   CS.out.cruiseState.speed (km/h).
@@ -135,21 +205,13 @@ def minus5_landing_kmh(setpoint_kmh):
   return land - STEP5_GRID_PHASE
 
 
-def plus5_landing_kmh(setpoint_kmh):
-  """The mirror: plus5 snaps UP to the next multiple of STEP5_GRID_KMH strictly
-  above. Exact on 32 of 32 measured landings, gain 1-10 km/h — from 49 you get
-  1, from 50 you get 10, same command."""
-  raw = round(setpoint_kmh + STEP5_GRID_PHASE)
-  land = STEP5_GRID_KMH * ((raw // STEP5_GRID_KMH) + 1)
-  return land - STEP5_GRID_PHASE
-
-
 class CarController(CarControllerBase):
   def __init__(self, dbc_name, CP):
     super().__init__(dbc_name, CP)
     self.flags = CP.flags
-    self.min_cruise_speed = CP.minEnableSpeed
-    self.min_cruise_setpoint = self.min_cruise_speed + CruiseSettings.MIN_SPEED_BUFFER * CV.KPH_TO_MS
+    # Lowest setpoint the law commands. openpilot never cancels DCC for low
+    # speed; below this only the driver disengages (brake or stalk cancel).
+    self.min_cruise_setpoint = CP.minEnableSpeed + CruiseSettings.MIN_SPEED_BUFFER * CV.KPH_TO_MS
 
     self.cruise_cancel = False
     self.cruise_enabled_prev = False
@@ -180,12 +242,15 @@ class CarController(CarControllerBase):
     # Concordance state: vTarget history for its trend, and the braking latch.
     self.v_target_hist = deque(maxlen=int(round(DV_WINDOW / DT_CTRL)) + 1)
     self.setpoint_braking = False
+    self.accel_ask_start_ns = None   # start of the current positive accel ask
+    self.accel_ask_age = 0.0         # s, kept for logging and tests
     # True once this braking episode has sent a down command: narrows the gate
     # to SETPOINT_HOLD_DEADZONE until the episode ends.
     self.setpoint_commanding = False
     # Frames actually transmitted for the current slot's command, so minus5 can
     # be released after a counted number rather than a wall-clock window.
     self.slot_cmd_frames = 0
+    self.slot_frame_budget = MINUS5_ASSERT_FRAMES   # minus5 frames this decision
 
     # Per-slot command selection: what was decided this slot, and how much
     # setpoint we have asked for but not yet seen arrive.
@@ -267,6 +332,10 @@ class CarController(CarControllerBase):
 
   def update(self, CC, CS, now_nanos):
 
+    # carstate withholds speed-stalk events for a press that re-engages DCC
+    # while openpilot is already enabled (LKA); it needs openpilot's state.
+    CS.op_enabled = bool(CC.enabled)
+
     actuators = CC.actuators
     can_sends = []
 
@@ -276,6 +345,16 @@ class CarController(CarControllerBase):
     v_error = v_target - v_current
 
     accel = actuators.accel
+
+    # Age of the positive ask (accel_lift_target's fade hold). Restarts on any
+    # non-positive ask, a gas press or disengagement.
+    if CC.enabled and accel > 0 and not CS.out.gasPressed:
+      if self.accel_ask_start_ns is None:
+        self.accel_ask_start_ns = now_nanos
+      self.accel_ask_age = (now_nanos - self.accel_ask_start_ns) / 1e9
+    else:
+      self.accel_ask_start_ns = None
+      self.accel_ask_age = 0.0
 
     # Anchor SZL's idle phase on an RX counter advance our own TX can't explain.
     if CS.cruise_stalk_counter != self.rx_cruise_stalk_counter_last:
@@ -329,6 +408,13 @@ class CarController(CarControllerBase):
       can_sends.append(bmwcan.create_accel_command(self.packer, cmd, self.cruise_bus, self.tx_cruise_stalk_counter))
       self.last_cruise_tx_timestamp = now_nanos
       tx_this_cycle = True
+      # A slot's command released on the wire is never resumed in that slot:
+      # DCC reads the late frame as a new press. Only once it has had a frame
+      # out -- idle frames ahead of its first one (trailing overwrite at HOLD
+      # cadence) must not cancel it. slot_decided_ns is kept, so the next
+      # decision waits for the slot to end.
+      if cmd is not self.slot_cmd and self.slot_cmd_frames > 0:
+        self.slot_cmd = None
       return True
 
     def cruise_burst_release_safe():
@@ -341,9 +427,6 @@ class CarController(CarControllerBase):
       return 1 <= delta <= 7
 
     if not CC.enabled and self.cruise_enabled_prev:
-      self.cruise_cancel = True
-    if (CS.out.cruiseState.speedCluster - self.min_cruise_speed) < 0.1 \
-      and CS.out.vEgoCluster - self.min_cruise_speed < 0.4:
       self.cruise_cancel = True
     if not CS.out.cruiseState.enabled:
       self.cruise_cancel = False
@@ -402,6 +485,9 @@ class CarController(CarControllerBase):
         cruise_cmd(CruiseStalk.cancel, SINGLE_INTERVAL)
       elif CC.enabled:
         if CS.out.gasPressed:
+          # Intended: the driver speeds the car up to override openpilot's
+          # setpoint. plus1 goes out continuously while the pedal is down
+          # (1 km/h per 200 ms slot) and the setpoint law below is bypassed.
           cruise_cmd(CruiseStalk.plus1, SINGLE_INTERVAL)
         else:
           # Setpoint target: v_target (planner vTarget ~0.5 s ahead, not the
@@ -415,12 +501,13 @@ class CarController(CarControllerBase):
             # never cap the destination at the ask (route 45c). Only while
             # vTarget is ahead of the car, or the restore branch below would
             # chase the gap past the vTarget guard.
-            gap_kmh = min(accel / K_DCC_UP + DCC_HOLD_OFFSET_KMH, ACCEL_BIAS_MAX)
-            sp_target = max(v_target, v_current + gap_kmh * CV.KPH_TO_MS)
+            # Lift faded in for small, fresh asks (accel_lift_target).
+            sp_target = accel_lift_target(v_target, v_current, accel, self.accel_ask_age)
           if self.setpoint_braking:
             # min(accel, 0): a positive blip holds the bias; the latch releases.
             bias = max(min(accel, 0.0) / K_DCC, -SETPOINT_BIAS_MAX) * CV.KPH_TO_MS
-            sp_target = min(v_target, v_current + bias)
+            sp_target = (min(v_target, v_current + bias)
+                         + hold_offset_kmh(accel) * CV.KPH_TO_MS)
 
           setpoint_error = sp_target - CS.out.cruiseState.speed
           active_deadzone_kmh = (SETPOINT_HOLD_DEADZONE if self.setpoint_commanding
@@ -432,15 +519,8 @@ class CarController(CarControllerBase):
           decel_gate = self.setpoint_braking and setpoint_error < -active_deadzone
 
           if v_error > V_ERROR_DEADZONE and accel > 0 and setpoint_error > 0:
-            cmd = CruiseStalk.plus1
-            if accel >= ACCEL_STEP5_THRESHOLD:
-              # plus5 only when its grid landing does not pass the target.
-              sp_now_kmh = CS.out.cruiseState.speed * 3.6
-              gain_kmh = plus5_landing_kmh(sp_now_kmh) - sp_now_kmh
-              if STEP5_MIN_USEFUL_KMH <= gain_kmh <= setpoint_error * 3.6:
-                cmd = CruiseStalk.plus5
             interval = HOLD_INTERVAL if accel >= ACCEL_HOLD_THRESHOLD else SINGLE_INTERVAL
-            cruise_cmd(cmd, interval)
+            cruise_cmd(CruiseStalk.plus1, interval)
 
           elif accel < 0 and decel_gate and CS.out.cruiseState.speed > self.min_cruise_setpoint:
             headroom_kmh = (CS.out.cruiseState.speed - self.min_cruise_setpoint) * 3.6
@@ -448,6 +528,7 @@ class CarController(CarControllerBase):
             if (now_nanos - self.slot_decided_ns) / 1e9 >= CRUISE_STALK_IDLE_TICK_STOCK:
               self.slot_decided_ns = now_nanos
               self.slot_cmd_frames = 0
+              self.slot_frame_budget = MINUS5_ASSERT_FRAMES
               err_kmh = -setpoint_error * 3.6 - self.setpoint_pending
               # minus5's landing, from the setpoint expected once pending lands.
               sp_eff_kmh = CS.out.cruiseState.speed * 3.6 - self.setpoint_pending
@@ -455,8 +536,15 @@ class CarController(CarControllerBase):
               m5_drop_kmh = sp_eff_kmh - m5_land_kmh
               # The whole overshoot guard: minus5 only if it lands at or above
               # the target (and the floor).
-              if (STEP5_MIN_USEFUL_KMH <= m5_drop_kmh <= err_kmh
-                  and m5_land_kmh >= self.min_cruise_setpoint * 3.6):
+              m5_floor_ok = m5_land_kmh >= self.min_cruise_setpoint * 3.6
+              # Rule A: on a hard ask the landing may sit up to the deadzone
+              # past the target (and within the depth cap of the car).
+              m5_hard_ask = (accel <= MINUS5_HARD_ASK
+                             and err_kmh >= SETPOINT_DEADZONE
+                             and STEP5_MIN_USEFUL_KMH <= m5_drop_kmh <= err_kmh + SETPOINT_DEADZONE
+                             and m5_land_kmh >= v_current * 3.6 - (SETPOINT_BIAS_MAX + SETPOINT_DEADZONE))
+              if m5_floor_ok and (STEP5_MIN_USEFUL_KMH <= m5_drop_kmh <= err_kmh
+                                  or m5_hard_ask):
                 self.slot_cmd = CruiseStalk.minus5
                 self.setpoint_pending += m5_drop_kmh
                 self.setpoint_pending_ns = now_nanos
@@ -473,11 +561,21 @@ class CarController(CarControllerBase):
               self.minus1_slots = (self.minus1_slots + 1
                                    if self.slot_cmd is CruiseStalk.minus1 else 0)
             if self.slot_cmd is not None:
-              # minus5 releases after MINUS5_ASSERT_FRAMES; minus1 holds its one slot.
+              # minus5 releases after its frame budget; minus1 holds its one slot.
               if (self.slot_cmd is not CruiseStalk.minus5
-                  or self.slot_cmd_frames < MINUS5_ASSERT_FRAMES):
+                  or self.slot_cmd_frames < self.slot_frame_budget):
                 if cruise_cmd(self.slot_cmd, SINGLE_INTERVAL):
                   self.slot_cmd_frames += 1
+                  if self.slot_cmd is CruiseStalk.minus5 and self.slot_cmd_frames == 1:
+                    # Frame 1 is out: frame 2 only if it went just before
+                    # SZL's tick (it may be lost) or the anchor is not trusted.
+                    slot_period_ns = CRUISE_STALK_IDLE_TICK_STOCK * 1e9
+                    to_tick_s = (slot_period_ns - (now_nanos - self.last_cruise_rx_timestamp)
+                                 % slot_period_ns) / 1e9
+                    anchor_age_s = (now_nanos - self.last_cruise_rx_timestamp) / 1e9
+                    pre_tick = to_tick_s <= MINUS5_PRETICK_S
+                    stale = self.last_cruise_rx_timestamp == 0 or anchor_age_s > MINUS5_ANCHOR_MAX_AGE_S
+                    self.slot_frame_budget = MINUS5_ASSERT_FRAMES if (pre_tick or stale) else 1
 
           # Restore: walk a parked setpoint back up with plus1 at SINGLE
           # (<= 0.19 m/s²; plus5 would lurch). DESIGN.md: "The setpoint is a

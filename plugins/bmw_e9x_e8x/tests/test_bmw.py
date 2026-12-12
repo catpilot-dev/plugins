@@ -1,6 +1,6 @@
 """Tests for BMW E9x/E8x plugin — VIN detection, CAN checksums, DBC paths, resume button."""
 import pytest
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock
 import importlib
 import sys
 import os
@@ -10,7 +10,7 @@ _PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PLUGIN_DIR not in sys.path:
   sys.path.insert(0, _PLUGIN_DIR)
 
-from test_helpers import make_opendbc_mocks, make_cereal_mocks, install_all_mocks
+from test_helpers import make_cereal_mocks, install_all_mocks
 
 
 @pytest.fixture(autouse=True)
@@ -88,51 +88,40 @@ class TestVINDetection:
 
 class TestCANChecksums:
   def _get_checksums(self):
-    from bmw.bmwcan import calc_checksum_8bit, calc_checksum_4bit, calc_checksum_cruise
-    return calc_checksum_8bit, calc_checksum_4bit, calc_checksum_cruise
+    from bmw.bmwcan import calc_checksum_8bit, calc_checksum_cruise
+    return calc_checksum_8bit, calc_checksum_cruise
 
   def test_checksum_8bit_zero_data(self, mock_opendbc):
-    calc_8bit, _, _ = self._get_checksums()
+    calc_8bit, _ = self._get_checksums()
     result = calc_8bit(bytearray([0, 0, 0, 0]), 0)
     assert result == 0
 
   def test_checksum_8bit_with_msg_id(self, mock_opendbc):
-    calc_8bit, _, _ = self._get_checksums()
+    calc_8bit, _ = self._get_checksums()
     # msg_id 0xA8 with zero data
     result = calc_8bit(bytearray([0, 0, 0, 0]), 0xA8)
     assert result == 0xA8
 
   def test_checksum_8bit_overflow_wraps(self, mock_opendbc):
-    calc_8bit, _, _ = self._get_checksums()
+    calc_8bit, _ = self._get_checksums()
     # 0xFF * 4 = 0x3FC, msg_id = 0 → (0xFC + 0x03) & 0xFF = 0xFF
     result = calc_8bit(bytearray([0xFF, 0xFF, 0xFF, 0xFF]), 0)
     assert result == 0xFF
 
   def test_checksum_8bit_carry(self, mock_opendbc):
-    calc_8bit, _, _ = self._get_checksums()
+    calc_8bit, _ = self._get_checksums()
     # Test carry from upper byte: sum > 0xFF
     result = calc_8bit(bytearray([0x80, 0x80]), 0)
     assert result == (0x00 + 0x01) & 0xFF  # 0x100 → carry 1 + 0x00 = 1
     assert result == 1
 
-  def test_checksum_4bit(self, mock_opendbc):
-    _, calc_4bit, _ = self._get_checksums()
-    result = calc_4bit(bytearray([0, 0, 0, 0]), 0)
-    assert result == 0
-
-  def test_checksum_4bit_nibble_wrap(self, mock_opendbc):
-    _, calc_4bit, _ = self._get_checksums()
-    result = calc_4bit(bytearray([0, 0, 0, 0]), 0x130)
-    # 0x130 → (0x30 + 0x01) = 0x31 → (0x1 + 0x3) = 0x4
-    assert result == 4
-
   def test_checksum_cruise_uses_zero_init(self, mock_opendbc):
-    calc_8bit, _, calc_cruise = self._get_checksums()
+    calc_8bit, calc_cruise = self._get_checksums()
     data = bytearray([0x10, 0x20, 0x30])
     assert calc_cruise(data) == calc_8bit(data, 0)
 
   def test_checksum_8bit_deterministic(self, mock_opendbc):
-    calc_8bit, _, _ = self._get_checksums()
+    calc_8bit, _ = self._get_checksums()
     data = bytearray([0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE])
     r1 = calc_8bit(data, 0xA8)
     r2 = calc_8bit(data, 0xA8)
@@ -504,11 +493,13 @@ class TestCruiseBurstCounter:
     simply continues our own sequence; if it is longer, SZL takes the counter
     back and the resume has to resync to it."""
     idle    = (1.0,  0.0, 24.0, False)    # anchor SZL phase, nothing commanded
-    burst   = (0.25, -0.8, 22.0, False)   # decel burst
+    # -0.75, not -0.8: at MINUS5_HARD_ASK (-0.8) rule A lands a deep minus5 and
+    # there is nothing left to resume; this test is about the counter handoff.
+    burst   = (0.25, -0.75, 22.0, False)  # decel burst
     # v_target held at the burst's level: back up at 24 the restore branch
     # would walk the lowered setpoint back with plus1 and there is no pause.
     pause   = (pause_s, 0.0, 22.0, human) # deadzone / driver on the stalk
-    resume  = (0.20, -0.8, 22.0, False)
+    resume  = (0.20, -0.75, 22.0, False)
     events = self._replay([idle, burst, pause, resume])
     lead = 0.015 + self.STEP / 2
     surviving = [e for i, e in enumerate(events)
@@ -549,7 +540,7 @@ class TestCruiseBurstCounter:
 
 
 class TestSetpointBias:
-  """Accel-derived setpoint on the decel side.
+  """Accel-derived setpoint: ask DCC for the gap the demand needs.
 
   Before this, the setpoint was driven to v_target and stopped there. That gate
   is a clamp, not a rate limit: measured over routes 452 + 453 the setpoint
@@ -559,10 +550,15 @@ class TestSetpointBias:
   0.0912 on the accel side), so ask for the gap the demand actually needs.
 
   The invariants worth holding onto:
-    - the accel branch is untouched (sp_target == v_target whenever accel >= 0),
-      so the setpoint is never pushed above the driver's set speed;
+    - the braking bias only deepens the target: while braking is latched it is
+      at or below v_target;
+    - outside a braking episode the target is v_target, lifted while
+      accelerating to the gap that delivers aTarget (0.11.2). The lift needs
+      vTarget ahead of the car, so the planner still decides whether to
+      accelerate; while it does, the setpoint can sit above the driver's set
+      speed, and a vTarget below the car latches braking to bring it back;
     - counter steps stay +1 (the 5ECE/CD95 axis);
-    - every downward bias is repaid, with plus1 and not plus5.
+    - every downward bias is repaid, with plus1 (plus5 is never sent).
   """
 
   SZL_TICK = 0.2
@@ -707,19 +703,17 @@ class TestSetpointBias:
 
   def test_grid_phase_is_independent_of_the_display_offset(self):
     """STEP5_GRID_PHASE and CruiseSettings.CLUSTER_OFFSET are both 2 today and
-    must stay separate. The first decides where minus5/plus5 actually land and
-    the overshoot guard is built on it; the second only shifts vEgoCluster and
+    must stay separate. The first decides where minus5 actually lands and the
+    overshoot guard is built on it; the second only shifts vEgoCluster and
     speedCluster for the display. Retuning the display must not silently move
     the control grid."""
     import bmw.carcontroller as mod
     from bmw.values import CruiseSettings
     before = [mod.minus5_landing_kmh(v) for v in range(60, 100)]
-    before += [mod.plus5_landing_kmh(v) for v in range(60, 100)]
     real = CruiseSettings.CLUSTER_OFFSET
     try:
       CruiseSettings.CLUSTER_OFFSET = real + 5
       after = [mod.minus5_landing_kmh(v) for v in range(60, 100)]
-      after += [mod.plus5_landing_kmh(v) for v in range(60, 100)]
     finally:
       CruiseSettings.CLUSTER_OFFSET = real
     assert before == after, "the display offset moved the landing grid"
@@ -879,7 +873,9 @@ class TestSetpointBias:
   def test_small_error_picks_minus1(self):
     """Just over the deadzone: a minus5 here could only overshoot, its yield
     being ten times minus1's with nowhere to put it."""
-    acts, _, _ = self._run(accel=-0.25, v_ego_kmh=86.0, setpoint_kmh=87.0)
+    # 87.5, not 87.0: the braking target keeps up to 0.2 km/h of DCC's hold
+    # offset at this ask (change B), which pulled 87.0 just under the gate.
+    acts, _, _ = self._run(accel=-0.25, v_ego_kmh=86.0, setpoint_kmh=87.5)
     assert 'minus1' in acts and 'minus5' not in acts, acts
 
   def test_bias_path_decel_uses_single(self):
@@ -988,7 +984,7 @@ class TestSetpointBias:
         sp_min = min(sp_min, sp_true)
     return cc, sent, max_pending, sp_true, sp_min
 
-  def test_minus5_is_released_after_two_frames(self):
+  def test_minus5_never_asserts_more_than_two_frames(self):
     """One press is all minus5 needs, and holding it longer makes DCC
     auto-repeat into a second grid step. Route 45c: 7 of 38 bursts took two
     steps, overshooting sp_target by a median 7.5 km/h — the setpoint reached
@@ -1018,13 +1014,8 @@ class TestSetpointBias:
     m5 = runs('minus5')
     assert m5, "expected minus5 to fire for this error"
     assert max(m5) <= 2, f"minus5 asserted for {max(m5)} frames; runs={m5}"
-    # Counted in frames, not seconds: a wall-clock window let the cadence pin
-    # emit a single frame when the slot decision landed just after a
-    # transmission, and route 45f showed 24 of 54 bursts coming out at 1 frame
-    # with 11% of them moving the setpoint not at all. Every burst but a
-    # truncated last one should get its full two frames.
-    assert sorted(m5)[:-1].count(2) == len(m5) - 1 or all(f == 2 for f in m5), (
-      f"short bursts emitted; runs={m5}")
+    # Whether a burst is 1 or 2 frames is the phase gate's call (frame 2 only
+    # just before SZL's tick); TestMinus5PhaseGate pins that. Here: never more.
     m1 = runs('minus1')
     if m1:
       assert max(m1) >= 3, f"minus1 should still hold its slot; runs={m1}"
@@ -1166,6 +1157,14 @@ class TestSetpointBias:
                            v_target_kmh=35.0, v_target_rate=0.0)
     assert 'minus1' not in acts and 'minus5' not in acts, acts
 
+  def test_setpoint_at_the_dcc_minimum_is_not_cancelled(self):
+    """openpilot never takes DCC to standby for low speed. Its own law stops
+    3 km/h above DCC's minimum on the dash (31 raw = 33 shown, minimum 30), so
+    a setpoint down at the minimum is the driver's, and DCC holds it. Only the
+    driver disengages there, by braking or stalk cancel."""
+    acts, _, _ = self._run(accel=0.0, v_ego_kmh=28.0, setpoint_kmh=28.0)
+    assert 'cancel' not in acts, acts
+
   # ---- restore -----------------------------------------------------------
 
   def test_restores_with_plus1_when_demand_releases(self):
@@ -1192,8 +1191,7 @@ class TestSetpointBias:
   # ---- the accel branch ---------------------------------------------------
 
   @pytest.mark.parametrize('accel', [0.2, 0.5])
-  def test_accel_branch_uses_plus1_below_the_step5_threshold(self, accel):
-    """Under ACCEL_STEP5_THRESHOLD only plus1 is on the table."""
+  def test_accel_branch_uses_plus1(self, accel):
     acts, _, _ = self._run(accel=accel, v_target_kmh=92.0, setpoint_kmh=86.0)
     assert acts == {'plus1'}, acts
 
@@ -1205,45 +1203,14 @@ class TestSetpointBias:
     assert slow > 35, f"gentle accel should use SINGLE cadence, got {slow:.0f} ms"
     assert fast < 35, f"firm accel should use HOLD cadence, got {fast:.0f} ms"
 
-  def test_plus5_landing_is_the_next_multiple_of_ten_above(self):
-    """plus5 is minus5 mirrored: it snaps UP to the next multiple of 10
-    strictly above. These pairs are measured landings from routes 452-45b
-    (32 of 32 exact)."""
-    import bmw.carcontroller as mod
-    off = mod.STEP5_GRID_PHASE
-    for before_cluster, after_cluster in [(35, 40), (41, 50), (49, 50), (50, 60),
-                                          (58, 60), (59, 60), (60, 70), (67, 70),
-                                          (70, 80), (43, 50)]:
-      got = mod.plus5_landing_kmh(before_cluster - off)
-      assert got == after_cluster - off, (before_cluster, after_cluster, got + off)
-
-  def test_plus5_only_fires_when_it_lands_at_or_below_the_target(self):
-    """The accel-side twin of the minus5 guard. A plus5 just under a grid line
-    jumps up to 10 km/h; it is only the right tool when that lands at or below
-    the target. Demand is the same in both cases — only grid position differs.
-    """
-    # accel +1.0 -> ask 10 km/h, v_target 100 -> sp_target 96 from vEgo 86.
-    # Setpoint 86 (cluster 88) lands on cluster 90, i.e. 88: a 2 km/h gain
-    # inside the 10 km/h error, so plus5 fits.
-    acts, _, _ = self._run(accel=1.0, v_ego_kmh=86.0, setpoint_kmh=86.0,
-                           v_target_kmh=100.0)
-    assert 'plus5' in acts, acts
-    # Setpoint 94 (cluster 96) lands on cluster 100, i.e. 98 — past the 96
-    # target, so plus1 must be used instead.
-    acts, _, _ = self._run(accel=1.0, v_ego_kmh=86.0, setpoint_kmh=94.0,
-                           v_target_kmh=100.0)
-    assert 'plus5' not in acts, acts
-
-  def test_plus5_never_overshoots_whatever_the_grid_position(self):
-    """Sweep the setpoint across a whole grid period: whenever plus5 is used,
-    its landing point must be at or below the target."""
-    import bmw.carcontroller as mod
+  def test_accel_side_never_sends_plus5(self):
+    """plus5 snaps the setpoint up to the next multiple of 10 in one slot. The
+    accel side climbs with plus1 only, whatever the demand and wherever the
+    setpoint sits on that grid."""
     for setpoint in [86.0 + d for d in range(0, 10)]:
       acts, _, _ = self._run(accel=1.0, v_ego_kmh=86.0, setpoint_kmh=setpoint,
                              v_target_kmh=100.0)
-      if 'plus5' in acts:
-        land = mod.plus5_landing_kmh(setpoint)
-        assert land <= 100.0 + 0.01, (setpoint, land)
+      assert acts == {'plus1'}, (setpoint, acts)
 
   def test_accel_target_is_v_target_not_the_ask(self):
     """The accel side must chase the full v_target gap. Capping it at the
@@ -1266,7 +1233,7 @@ class TestSetpointBias:
     for a in (0.4, 0.8):
       acts, _, _ = self._run(accel=a, v_ego_kmh=86.0, setpoint_kmh=86.0,
                              v_target_kmh=92.0)
-      assert acts & {'plus1', 'plus5'}, (a, acts)
+      assert 'plus1' in acts, (a, acts)
 
   # ---- the safety invariant ----------------------------------------------
 
@@ -1296,6 +1263,202 @@ class TestSetpointBias:
     acts, _, _ = self._run(accel=-0.5, v_ego_kmh=86.0, v_target_kmh=85.8,
                            setpoint_kmh=90.0)
     assert acts & {'minus1', 'minus5'}, acts
+
+
+class TestSlotCommandNotResumedAfterRelease:
+  """A slot's command that has been released on the wire is never resumed in
+  that slot (routes 535 / 534). Route 535: minus5 frame 1 landed (52 -> 48),
+  the error fell inside the hold deadzone, the trailing overwrite sent idle,
+  and 90 ms later the gate reopened inside the SAME 200 ms slot. slot_cmd was
+  still minus5 with one frame sent, so a "second frame" went out; DCC read it
+  as a NEW press and took a second grid step.
+  """
+
+  KPH = 1 / 3.6
+  STEP = 0.01
+  T0 = 1.0
+  ACTION = {0: 'plus1', 1: 'plus5', 2: 'minus1', 3: 'minus5', 4: 'cancel'}
+
+  @pytest.fixture(autouse=True)
+  def _mocks(self, monkeypatch):
+    from test_helpers import make_carcontroller_mocks
+    for mod_name, mod_mock in make_carcontroller_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    for mod_name, mod_mock in make_cereal_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+
+  def _drive(self, accel_open, accel_closed, sp_start, sp_after, interrupt=True,
+             until=0.6):
+    """Steady 86 km/h, braking asked from T0. After the first transmitted
+    decel frame the setpoint readback drops to sp_after and, if interrupt, the
+    demand is eased so the gate closes; it is deepened again 60 ms after the
+    first idle frame. Returns [(t, action name or None)] for every 0x194 frame
+    after T0, plus the time of the first decel frame."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, _ = _make_cc()
+    v_ego = 86.0 * self.KPH
+    t, szl, sp = 0.0, 0, sp_start
+    accel_now = accel_open
+    first_decel = first_idle = None
+    frames = []
+    while t < self.T0 + until:
+      t += self.STEP
+      if abs(t / 0.2 - round(t / 0.2)) < 1e-9:
+        szl = (szl + 1) % 15
+      a = 0.0 if t < self.T0 else accel_now
+      # vTarget keeps ramping at the opening demand so the braking latch holds.
+      vt = v_ego + (0.0 if t < self.T0 else accel_open * (t - self.T0))
+      _, msgs = cc.update(make_stalk_carcontrol(a, vt),
+                          make_stalk_carstate(szl, v_ego=v_ego, setpoint=sp * self.KPH),
+                          int(round(t * 1e9)))
+      for addr, dat, _bus in msgs:
+        if addr != 404 or t < self.T0:
+          continue
+        names = [self.ACTION[b] for b in self.ACTION if dat[2] & (1 << b)]
+        name = names[0] if names else None
+        frames.append((t, name))
+        if name in ('minus1', 'minus5') and first_decel is None:
+          first_decel = t
+          sp = sp_after
+          if interrupt:
+            accel_now = accel_closed
+        elif name is None and first_decel is not None and first_idle is None:
+          first_idle = t
+      if first_idle is not None and t >= first_idle + 0.06:
+        accel_now = accel_open
+    return frames, first_decel, first_idle
+
+  def _check_not_resumed(self, name, **kw):
+    frames, first_decel, first_idle = self._drive(**kw)
+    assert first_decel is not None, frames
+    assert first_idle is not None, "setup: no idle frame followed the first decel frame"
+    slot = [n for t, n in frames if first_decel <= t < first_decel + 0.2 - 0.01]
+    assert slot.count(name) == 1, (first_decel, first_idle, frames)
+
+  def test_minus5_is_not_resumed_in_its_slot_after_an_idle_frame(self):
+    self._check_not_resumed('minus5', accel_open=-1.2, accel_closed=-0.7,
+                            sp_start=86.0, sp_after=78.0)
+
+  def test_minus1_is_not_resumed_in_its_slot_after_an_idle_frame(self):
+    self._check_not_resumed('minus1', accel_open=-0.5, accel_closed=-0.1,
+                            sp_start=86.0, sp_after=85.0)
+
+  def test_uninterrupted_minus5_is_released_after_its_frame_budget(self):
+    frames, first_decel, _ = self._drive(accel_open=-1.2, accel_closed=-1.2,
+                                         sp_start=86.0, sp_after=86.0,
+                                         interrupt=False)
+    names = [n for t, n in frames if t >= first_decel]
+    # This phase is far from SZL's next tick, so the phase gate (change A)
+    # releases after frame 1; the two-frame case is in TestMinus5PhaseGate.
+    assert names[:1] == ['minus5'], frames
+    assert names[1:2] != ['minus5'], frames
+
+  def test_fresh_minus5_is_decided_in_the_next_slot(self):
+    """The release only closes the slot it happened in: with the target still a
+    grid step below, the following slot decides a new minus5."""
+    frames, first_decel, first_idle = self._drive(
+        accel_open=-1.2, accel_closed=-0.7, sp_start=86.0, sp_after=84.0,
+        until=0.8)
+    later = [n for t, n in frames if t >= first_decel + 0.2]
+    assert 'minus5' in later, frames
+
+  def test_command_delayed_behind_trailing_idle_is_still_sent(self):
+    """Only a command that has had a frame on the wire can be released. After
+    plus1 at HOLD cadence the trailing overwrite runs every 25 ms, so a decel
+    decision's first frame waits for the lead window while idle frames go out.
+    Those idle frames must not cancel it: braking would be starved for as long
+    as the trailing overwrite runs."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, _ = _make_cc()
+    # sp 85.5, was 85.0: change B's hold offset (0.5 km/h at -0.17) pulled the
+    # 85.0 error just under the 3 km/h gate; this test is about the idle frames.
+    v_ego, sp = 83.0 * self.KPH, 85.5 * self.KPH
+    t, szl = 0.0, 0
+    flip = 0.92                      # mid-slot, one tick after a HOLD-cadence plus1
+    frames = []
+    while t < flip + 0.25:
+      t += self.STEP
+      if abs(t / 0.2 - round(t / 0.2)) < 1e-9:
+        szl = (szl + 1) % 15
+      a = 0.32 if t < flip else -0.17
+      # vTarget above the car but falling, so the braking latch sets at the flip.
+      _, msgs = cc.update(make_stalk_carcontrol(a, v_ego + (14.0 - 0.5 * t) * self.KPH),
+                          make_stalk_carstate(szl, v_ego=v_ego, setpoint=sp),
+                          int(round(t * 1e9)))
+      for addr, dat, _bus in msgs:
+        if addr == 404:
+          names = [self.ACTION[b] for b in self.ACTION if dat[2] & (1 << b)]
+          frames.append((round(t, 2), names[0] if names else None))
+    before = [n for t, n in frames if t < flip]
+    after = [n for t, n in frames if t >= flip]
+    assert before.count('plus1') >= 10, "setup: no HOLD-cadence plus1 burst before the flip"
+    decel = [i for i, n in enumerate(after) if n in ('minus1', 'minus5')]
+    assert decel, f"no decel frame within 250 ms of the braking demand: {after}"
+    assert None in after[:decel[0]], f"setup: no idle frame preceded the decel frame: {after}"
+
+
+class TestGasPedalRaisesSetpoint:
+  """Driver on the gas while engaged: plus1 is sent continuously.
+
+  Intended behaviour (original port, confirmed 2026-11-10): the driver speeds
+  the car up to override openpilot's setpoint. The pedal takes the stalk
+  channel from the setpoint law, whatever the planner is asking for, and the
+  setpoint climbs for as long as the pedal is down.
+  """
+
+  SZL_TICK = 0.2
+  STEP = 0.01
+  KPH = 1 / 3.6
+  ACTION = TestSetpointBias.ACTION
+
+  @pytest.fixture(autouse=True)
+  def _mocks(self, monkeypatch):
+    from test_helpers import make_carcontroller_mocks
+    for mod_name, mod_mock in make_carcontroller_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    for mod_name, mod_mock in make_cereal_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+
+  def _run(self, accel, v_target_kmh, gas=True, enabled=True, dur=1.0):
+    """Hold one operating point at 86 km/h (setpoint 86) with the pedal down.
+    Returns (action names sent, counter steps within bursts, longest gap
+    between frames in s — None if fewer than two went out)."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, _ = _make_cc()
+    v_ego = setpoint = 86.0 * self.KPH
+    t, szl, sent = 0.0, 0, []
+    for _ in range(int(round(dur / self.STEP))):
+      t += self.STEP
+      if abs(t / self.SZL_TICK - round(t / self.SZL_TICK)) < 1e-9:
+        szl = (szl + 1) % 15
+      cs = make_stalk_carstate(szl, v_ego=v_ego, setpoint=setpoint)
+      cs.out.gasPressed = gas
+      _, msgs = cc.update(make_stalk_carcontrol(accel, v_target_kmh * self.KPH, enabled=enabled),
+                          cs, int(round(t * 1e9)))
+      sent += [(t, dat[1] & 0xF, dat[2]) for addr, dat, _bus in msgs if addr == 404]
+    acts = {self.ACTION[b] for _, _, a2 in sent for b in self.ACTION if a2 & (1 << b)}
+    gaps = [sent[i + 1][0] - sent[i][0] for i in range(len(sent) - 1)]
+    return acts, _steps_within_bursts(sent), (max(gaps) if gaps else None)
+
+  def test_gas_sends_plus1_where_the_law_is_silent(self):
+    """Setpoint on target, no demand: nothing to send without the pedal."""
+    acts, _, _ = self._run(accel=0.0, v_target_kmh=86.0, gas=False)
+    assert acts == set()
+    acts, steps, max_gap = self._run(accel=0.0, v_target_kmh=86.0)
+    assert acts == {'plus1'}
+    assert steps == {1}
+    # One unbroken burst at SINGLE_INTERVAL (20 Hz), not a tap per slot.
+    assert max_gap == pytest.approx(0.05, abs=0.011)
+
+  def test_gas_overrides_a_braking_plan(self):
+    """The pedal wins over the decel-side law: no minus commands go out."""
+    acts, steps, _ = self._run(accel=-1.0, v_target_kmh=76.0)
+    assert acts == {'plus1'}
+    assert steps == {1}
+
+  def test_gas_does_nothing_when_not_engaged(self):
+    acts, _, _ = self._run(accel=0.0, v_target_kmh=86.0, enabled=False)
+    assert 'plus1' not in acts
 
 
 class TestSetpointDebtLedger:
@@ -1675,6 +1838,88 @@ class TestTempsPayload:
     from bmw.carstate import temps_payload
     pt = self._cp({'EngineData': {'TEMP_ENG': 88.4, 'TEMP_EOI': 95.6}})
     assert temps_payload(pt, None, servo=False) == {'coolant': 88, 'oil': 96}
+
+
+# ============================================================
+# steer_angle_offset subscription
+# ============================================================
+
+class TestSteerAngleOffsetSub:
+  """carstate follows a steer_angle_offset publisher when its plugin-bus socket
+  exists. The socket is looked for once a second; the subscription is drained
+  every frame."""
+
+  @pytest.fixture
+  def rig(self, monkeypatch, tmp_path):
+    from types import ModuleType, SimpleNamespace
+    for mod_name, mod_mock in make_cereal_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    import bmw.carstate as cs_mod
+
+    class FakeSub:
+      made = []
+      def __init__(self, topics):
+        self.topics, self.queue, self.closed = topics, [], False
+        FakeSub.made.append(self)
+      def drain(self, topic):
+        return (topic, self.queue.pop(0)) if self.queue else None
+      def close(self):
+        self.closed = True
+
+    bus = ModuleType('openpilot.selfdrive.plugins.plugin_bus')
+    bus.PluginSub = FakeSub
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.plugins.plugin_bus', bus)
+
+    probes = []
+    real_os = cs_mod.os
+
+    class _Path:
+      def exists(self, p):
+        probes.append(p)
+        return real_os.path.exists(p)
+      def __getattr__(self, name):
+        return getattr(real_os.path, name)
+
+    class _Os:
+      path = _Path()
+      def __getattr__(self, name):
+        return getattr(real_os, name)
+
+    monkeypatch.setattr(cs_mod, 'os', _Os())
+    sock = tmp_path / 'steer_angle_offset'
+    monkeypatch.setattr(cs_mod, 'STEER_OFFSET_SOCKET', str(sock), raising=False)
+    listener = cs_mod.SteerOffsetListener()
+    step = lambda n=1: [listener.poll() for _ in range(n)]
+    return SimpleNamespace(listener=listener, step=step, sock=sock, probes=probes, subs=FakeSub.made)
+
+  def test_socket_is_probed_once_a_second_not_every_frame(self, rig):
+    rig.step(300)
+    assert len(rig.probes) == 3, len(rig.probes)
+    assert set(rig.probes) == {str(rig.sock)}
+
+  def test_publisher_is_subscribed_and_drained_every_frame(self, rig):
+    rig.sock.touch()
+    assert rig.step() == [None]
+    assert len(rig.subs) == 1 and rig.subs[0].topics == ['steer_angle_offset']
+    rig.subs[0].queue.append({'offset': 1.5})
+    assert rig.step(2) == [1.5, None]
+
+  def test_publisher_appearing_later_is_found_within_a_second(self, rig):
+    rig.step(50)
+    assert not rig.subs
+    rig.sock.touch()
+    rig.step(100)
+    assert len(rig.subs) == 1
+
+  def test_vanished_publisher_is_dropped_within_a_second(self, rig):
+    rig.sock.touch()
+    rig.step()
+    rig.sock.unlink()
+    rig.step(100)
+    assert rig.subs[0].closed
+    rig.sock.touch()
+    rig.step(100)
+    assert len(rig.subs) == 2, "a returning publisher gets a fresh subscription"
 
 
 # ============================================================
@@ -2110,3 +2355,646 @@ class TestLaneChangeConfirmation:
   def test_gas_is_not_a_confirmation_input(self):
     import inspect
     assert 'gas' not in ' '.join(inspect.signature(self._cs().lane_change_torque).parameters)
+
+
+class TestMinus5PhaseGate:
+  """Change A: the second minus5 frame is kept only when frame 1 went out
+  within MINUS5_PRETICK_S of SZL's next idle tick, or the anchor is stale.
+  Routes 531-53a: frame 1 is what DCC acts on; the two-step groups all had
+  SZL's idle frame between our two frames. The budget is per decision."""
+
+  KPH = 1 / 3.6
+  STEP = 0.01
+  ACTION = {0: 'plus1', 1: 'plus5', 2: 'minus1', 3: 'minus5', 4: 'cancel'}
+
+  @pytest.fixture(autouse=True)
+  def _mocks(self, monkeypatch):
+    from test_helpers import make_carcontroller_mocks
+    for mod_name, mod_mock in make_carcontroller_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    for mod_name, mod_mock in make_cereal_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+
+  def _drive(self, ticks, t0, until=0.5, accel=-1.2, sp=86.0, respond=False):
+    """Steady 86 km/h, braking asked from t0. `ticks` are the times SZL's
+    counter advances (10 ms grid). Returns (frames, ticks) with frames =
+    [(t, action name or None)] for every 0x194 frame after t0. With respond
+    the setpoint readback follows minus5 (grid snap) 0.13 s after frame 1."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, _ = _make_cc()
+    v_ego = 86.0 * self.KPH
+    ticks = sorted(round(x, 2) for x in ticks)
+    t, szl, frames = 0.0, 0, []
+    land_at, land_to = None, None
+    while t < t0 + until:
+      t = round(t + self.STEP, 2)
+      if t in ticks:
+        szl = (szl + 1) % 15
+      if land_at is not None and t >= land_at:
+        sp, land_at = land_to, None
+      a = 0.0 if t < t0 else accel
+      vt = v_ego + (0.0 if t < t0 else accel * (t - t0))
+      _, msgs = cc.update(make_stalk_carcontrol(a, vt),
+                          make_stalk_carstate(szl, v_ego=v_ego, setpoint=sp * self.KPH),
+                          int(round(t * 1e9)))
+      for addr, dat, _bus in msgs:
+        if addr != 404 or t < t0:
+          continue
+        names = [self.ACTION[b] for b in self.ACTION if dat[2] & (1 << b)]
+        frames.append((t, names[0] if names else None))
+        if respond and names == ['minus5'] and land_at is None:
+          land_at, land_to = t + 0.13, round(10 * ((round(sp + 2) - 1) // 10) - 2.0)
+    return frames, ticks
+
+  @staticmethod
+  def _groups(frames):
+    """minus5 groups: [(t_first, n_frames)] split on a gap over 0.12 s."""
+    out = []
+    for t, n in frames:
+      if n != 'minus5':
+        continue
+      if out and t - out[-1][2] <= 0.12:
+        out[-1][1] += 1
+        out[-1][2] = t
+      else:
+        out.append([t, 1, t])
+    return [(g[0], g[1]) for g in out]
+
+  @staticmethod
+  def _to_tick(t1, ticks):
+    """Time to SZL's next tick as the controller predicts it at t1: from the
+    last counter advance at or before t1 (the anchor), one period on."""
+    ticks = [round(x, 2) for x in ticks]
+    last = max(x for x in ticks if x <= t1 + 1e-9)
+    el = round(t1 - last, 3)
+    return round(0.2 - el % 0.2, 3)
+
+  def _regular(self, shift, end=3.0):
+    return [shift + 0.2 * k for k in range(int(end / 0.2))]
+
+  def test_far_from_the_tick_sends_one_frame(self):
+    """(a) frame 1 more than 25 ms before SZL's tick: exactly one minus5."""
+    seen = set()
+    for shift_cs in range(0, 20):
+      ticks = self._regular(shift_cs / 100)
+      frames, _ = self._drive(ticks, t0=1.0)
+      g = self._groups(frames)
+      assert g, (shift_cs, frames)
+      tt = self._to_tick(g[0][0], ticks)
+      if tt > 0.025:
+        seen.add(shift_cs)
+        assert g[0][1] == 1, (shift_cs, tt, frames)
+    assert len(seen) >= 8, seen
+
+  def test_just_before_the_tick_keeps_two_frames(self):
+    """(b) frame 1 sent <= 25 ms before SZL's tick: two frames, as before."""
+    seen = set()
+    for shift_cs in range(0, 20):
+      ticks = self._regular(shift_cs / 100)
+      frames, _ = self._drive(ticks, t0=1.0)
+      g = self._groups(frames)
+      assert g, (shift_cs, frames)
+      tt = self._to_tick(g[0][0], ticks)
+      if tt <= 0.025:
+        seen.add(shift_cs)
+        assert g[0][1] == 2, (shift_cs, tt, frames)
+    assert seen, "setup: no phase put frame 1 inside the window"
+
+  def test_stale_anchor_keeps_two_frames_in_every_phase(self):
+    """(b) an anchor older than MINUS5_ANCHOR_MAX_AGE_S is not trusted: two
+    frames whatever the (extrapolated) phase."""
+    import bmw.carcontroller as mod
+    assert mod.MINUS5_ANCHOR_MAX_AGE_S == 3.0 and mod.MINUS5_PRETICK_S == 0.025
+    for off_cs in range(0, 20):
+      # Counter advances stop at t=0.4; braking starts 3.6 s later.
+      ticks = [0.2, 0.4]
+      frames, _ = self._drive(ticks, t0=4.0 + off_cs / 100)
+      g = self._groups(frames)
+      assert g and g[0][1] == 2, (off_cs, frames)
+
+  def test_fresh_anchor_just_inside_the_age_limit_still_gates(self):
+    """Anchor 2.5 s old (fresh): the phase gate applies. Last counter advance
+    at 1.0, braking asked at 3.5; ticks stop, so phase is extrapolated."""
+    counts = set()
+    for off_cs in range(0, 20):
+      frames, _ = self._drive([0.2, 0.4, 0.6, 0.8, 1.0], t0=3.5 + off_cs / 100)
+      g = self._groups(frames)
+      assert g, (off_cs, frames)
+      counts.add(g[0][1])
+    assert counts == {1, 2}, counts
+
+  def test_budget_is_per_decision(self):
+    """(c) the budget is set per slot decision and resets with it. SZL's tick
+    grid is shifted twice mid-drive (a 0.22 s gap, then a 0.14 s gap), so
+    successive decisions of one braking episode see different phases: one
+    frame, one frame, two (frame 1 0.01 s before the tick), then one again.
+    A 1-frame budget never carries into the next decision, nor a 2-frame one."""
+    import bmw.carcontroller as mod
+    ticks = [0.2 * k for k in range(5)]
+    ticks += [ticks[-1] + 0.22 + 0.2 * k for k in range(3)]
+    ticks += [ticks[-1] + 0.14 + 0.2 * k for k in range(15)]
+    frames, ticks = self._drive(ticks, t0=1.0, until=1.7, accel=-2.5, sp=135.0,
+                                respond=True)
+    groups = self._groups(frames)
+    assert [n for _, n in groups][:4] == [1, 1, 2, 1], groups
+    for t1, n in groups[:4]:
+      assert n == (2 if self._to_tick(t1, ticks) <= mod.MINUS5_PRETICK_S else 1), (t1, n)
+
+  def test_budget_starts_at_the_in_window_value(self):
+    """The attribute the command selection reads is armed with
+    MINUS5_ASSERT_FRAMES (the in-window budget) before any decision."""
+    import bmw.carcontroller as mod
+    cc, _ = _make_cc()
+    assert mod.MINUS5_ASSERT_FRAMES == 2
+    assert cc.slot_frame_budget == mod.MINUS5_ASSERT_FRAMES
+
+
+class TestBrakingHoldOffset:
+  """Change B: braking targets for small asks keep DCC's hold offset, faded
+  out by -HOLD_OFFSET_FADE m/s². Route 53a seg 50-52: 88 -> 91 -> 88 at a flat
+  vTarget."""
+
+  KPH = 1 / 3.6
+  STEP = 0.01
+  ACTION = {0: 'plus1', 1: 'plus5', 2: 'minus1', 3: 'minus5', 4: 'cancel'}
+
+  @pytest.fixture(autouse=True)
+  def _mocks(self, monkeypatch):
+    from test_helpers import make_carcontroller_mocks
+    for mod_name, mod_mock in make_carcontroller_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    for mod_name, mod_mock in make_cereal_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+
+  @staticmethod
+  def _old(mod, v_target, v_current, accel):
+    bias = max(min(accel, 0.0) / mod.K_DCC, -mod.SETPOINT_BIAS_MAX) / 3.6
+    return min(v_target, v_current + bias)
+
+  def test_offset_values(self):
+    """(e) +1.0 km/h at -0.04, +0.78 at -0.1; gone at -0.3 and beyond."""
+    import bmw.carcontroller as mod
+    assert mod.HOLD_OFFSET_FADE == 0.3
+    assert mod.hold_offset_kmh(-0.04) == pytest.approx(1.17 * (1 - 0.04 / 0.3))
+    assert mod.hold_offset_kmh(-0.04) == pytest.approx(1.0, abs=0.02)
+    assert mod.hold_offset_kmh(-0.1) == pytest.approx(0.78)
+    assert mod.hold_offset_kmh(0.0) == pytest.approx(mod.DCC_HOLD_OFFSET_KMH)
+    assert mod.hold_offset_kmh(0.2) == pytest.approx(mod.DCC_HOLD_OFFSET_KMH)  # positive blip
+    for a in (-0.3, -0.45, -0.6, -2.0):
+      assert mod.hold_offset_kmh(a) == 0.0
+    # continuous at the fade edge, never above the plant offset
+    assert mod.hold_offset_kmh(-0.2999) < 1e-3
+    assert all(0.0 <= mod.hold_offset_kmh(-x / 100) <= mod.DCC_HOLD_OFFSET_KMH
+               for x in range(0, 100))
+
+  def _drive(self, accel, setpoint_kmh, v_ego_kmh, vt_kmh, dur):
+    """Braking latched (vTarget below the car), setpoint pinned at the
+    readback; returns the set of decel actions sent."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, _ = _make_cc()
+    cc.setpoint_braking = True
+    cc.setpoint_handback_kmh = setpoint_kmh
+    v_ego = v_ego_kmh * self.KPH
+    t, szl, acts = 0.0, 0, set()
+    while t < dur:
+      t = round(t + self.STEP, 2)
+      if abs(t / 0.2 - round(t / 0.2)) < 1e-9:
+        szl = (szl + 1) % 15
+      _, msgs = cc.update(make_stalk_carcontrol(accel, vt_kmh * self.KPH),
+                          make_stalk_carstate(szl, v_ego=v_ego, setpoint=setpoint_kmh * self.KPH),
+                          int(round(t * 1e9)))
+      for addr, dat, _bus in msgs:
+        if addr == 404:
+          acts |= {self.ACTION[b] for b in self.ACTION if dat[2] & (1 << b)}
+    return acts, cc
+
+  def test_flat_vtarget_loop_does_not_fire_at_a_tiny_ask(self):
+    """(f) 88 -> 91 -> 88: setpoint 91, v 88.2, vT 88, accel -0.04, latched:
+    no minus frame in 1 s. Without the offset the 3.1 km/h error opened the
+    gate."""
+    acts, cc = self._drive(-0.04, 91.0, 88.2, 88.0, 1.0)
+    assert cc.setpoint_braking
+    assert not acts & {'minus1', 'minus5'}, acts
+
+  def test_same_state_at_a_real_ask_still_brakes(self):
+    """(f) from the same state at accel -0.5 minus commands as before."""
+    acts, _ = self._drive(-0.5, 91.0, 88.2, 88.0, 1.0)
+    assert acts & {'minus1', 'minus5'}, acts
+
+  def test_old_law_would_have_fired_in_the_flat_loop(self):
+    """The (f) state really was over the gate before: guards the test."""
+    import bmw.carcontroller as mod
+    old = self._old(mod, 88.0 * self.KPH, 88.2 * self.KPH, -0.04) * 3.6
+    assert 91.0 - old > mod.SETPOINT_DEADZONE
+    new = old + mod.hold_offset_kmh(-0.04)
+    assert 91.0 - new < mod.SETPOINT_DEADZONE
+
+
+class TestSmallAskLiftFade:
+  """Routes 53b/53e: the accel-side lift at aT ~ +0.1 put the setpoint about
+  1.6 km/h past vTarget (0.4 past its hold point); the aT / K_DCC_UP term fades
+  in linearly up to ACCEL_LIFT_FADE."""
+
+  KPH = 1 / 3.6
+  STEP = 0.01
+  ACTION = {0: 'plus1', 1: 'plus5', 2: 'minus1', 3: 'minus5', 4: 'cancel'}
+
+  @pytest.fixture(autouse=True)
+  def _mocks(self, monkeypatch):
+    from test_helpers import make_carcontroller_mocks
+    for mod_name, mod_mock in make_carcontroller_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    for mod_name, mod_mock in make_cereal_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    self._mp = monkeypatch
+
+  @staticmethod
+  def _old(mod, v_target, v_current, accel):
+    gap = min(accel / mod.K_DCC_UP + mod.DCC_HOLD_OFFSET_KMH, mod.ACCEL_BIAS_MAX)
+    return max(v_target, v_current + gap / 3.6)
+
+  def _run(self, accel, setpoint_kmh, v_ego_kmh, vt_kmh, dur, fade=None):
+    """Returns the list of actions sent (one entry per TX frame)."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, mod = _make_cc()
+    if fade is not None:
+      self._mp.setattr(mod, 'ACCEL_LIFT_FADE', fade)
+    t, szl, acts = 0.0, 0, []
+    # 1 s settled at vT = vEgo (accel 0), then the step to vT: the concordance
+    # gate needs vTarget's trend, as in the other accel-side harnesses.
+    for a, vt, n in ((0.0, v_ego_kmh, 100), (accel, vt_kmh, int(round(dur / self.STEP)))):
+      for _ in range(n):
+        t = round(t + self.STEP, 2)
+        if abs(t / 0.2 - round(t / 0.2)) < 1e-9:
+          szl = (szl + 1) % 15
+        _, msgs = cc.update(make_stalk_carcontrol(a, vt * self.KPH),
+                            make_stalk_carstate(szl, v_ego=v_ego_kmh * self.KPH,
+                                                setpoint=setpoint_kmh * self.KPH),
+                            int(round(t * 1e9)))
+        for addr, dat, _bus in msgs:
+          if addr == 404 and t > 1.0:
+            acts.extend(self.ACTION[b] for b in self.ACTION if dat[2] & (1 << b))
+    return acts
+
+  def test_steady_cruise_target_fades_the_lift(self):
+    import bmw.carcontroller as mod
+    v_ego, vt = 25.0 * self.KPH, 25.6 * self.KPH
+    t = mod.accel_lift_target(vt, v_ego, 0.1)
+    want = max(vt, v_ego + (0.1 / 0.107 / 3 + 1.17) * self.KPH)
+    assert t == pytest.approx(want)
+    assert t < self._old(mod, vt, v_ego, 0.1) - 0.5 * self.KPH
+
+  def test_plus1_stops_at_the_faded_target(self):
+    """Readback 26.7: faded target 26.48 -> no plus1; old law 27.10 would."""
+    assert 'plus1' not in self._run(0.1, 26.7, 25.0, 25.6, 1.0)
+    old = self._run(0.1, 26.7, 25.0, 25.6, 1.0, fade=1e-9)
+    assert 'plus1' in old, old
+    assert 'plus1' in self._run(0.1, 26.3, 25.0, 25.6, 1.0)
+
+  def test_identical_to_old_law_from_the_fade_width_up(self):
+    import bmw.carcontroller as mod
+    for ve in (10.0, 25.0, 80.0):
+      for d in (0.6, 1.0, 3.0, 10.0):
+        for a in (0.3, 0.31, 0.5, 1.0, 2.0, 5.0):
+          v, vt = ve * self.KPH, (ve + d) * self.KPH
+          assert mod.accel_lift_target(vt, v, a) == pytest.approx(self._old(mod, vt, v, a))
+
+  def test_never_below_vtarget(self):
+    import bmw.carcontroller as mod
+    for ve in (10.0, 25.0, 80.0):
+      for d in (0.51, 0.6, 0.93, 1.0, 2.0, 5.0, 20.0):
+        for a in (0.001, 0.05, 0.1, 0.11, 0.3, 1.0, 2.0):
+          vt = (ve + d) * self.KPH
+          assert mod.accel_lift_target(vt, ve * self.KPH, a) >= vt - 1e-12
+
+  def test_continuous_in_accel_at_the_fade_width(self):
+    import bmw.carcontroller as mod
+    v_ego, vt = 25.0 * self.KPH, 25.6 * self.KPH
+    w = mod.ACCEL_LIFT_FADE
+    lo = mod.accel_lift_target(vt, v_ego, w - 1e-6)
+    hi = mod.accel_lift_target(vt, v_ego, w + 1e-6)
+    assert abs(hi - lo) < 1e-5
+    prev = mod.accel_lift_target(vt, v_ego, 0.0001)
+    for i in range(1, 400):
+      cur = mod.accel_lift_target(vt, v_ego, i / 400.0)
+      assert abs(cur - prev) < 0.2 * self.KPH
+      assert cur >= prev - 1e-12
+      prev = cur
+
+  def test_braking_episode_unaffected(self):
+    """A latched braking episode sends the same frames with the fade off."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    for accel, sp, ve, vt in ((-0.5, 91.0, 88.2, 88.0), (-0.04, 91.0, 88.2, 88.0)):
+      seqs = []
+      for fade in (None, 1e-9):
+        cc, m = _make_cc()
+        if fade is not None:
+          self._mp.setattr(m, 'ACCEL_LIFT_FADE', fade)
+        cc.setpoint_braking = True
+        cc.setpoint_handback_kmh = sp
+        t, szl, seq = 0.0, 0, []
+        while t < 1.5:
+          t = round(t + self.STEP, 2)
+          if abs(t / 0.2 - round(t / 0.2)) < 1e-9:
+            szl = (szl + 1) % 15
+          _, msgs = cc.update(make_stalk_carcontrol(accel, vt * self.KPH),
+                              make_stalk_carstate(szl, v_ego=ve * self.KPH,
+                                                  setpoint=sp * self.KPH),
+                              int(round(t * 1e9)))
+          seq.append([(a, bytes(d)) for a, d, _b in msgs])
+        seqs.append(seq)
+      assert seqs[0] == seqs[1]
+      if accel == -0.5:
+        assert any(seqs[0]), "the real-ask scenario must produce frames"
+
+  def test_shortfall_bounded_to_0p70_kmh(self):
+    import bmw.carcontroller as mod
+    worst = 0.0
+    for ve in (10.0, 30.0, 90.0):
+      for d in (0.51, 0.7, 1.0, 2.0, 4.0):
+        for i in range(1, 300):
+          a = i / 1000.0
+          v, vt = ve * self.KPH, (ve + d) * self.KPH
+          short = (self._old(mod, vt, v, a) - mod.accel_lift_target(vt, v, a)) * 3.6
+          assert short >= -1e-9
+          worst = max(worst, short)
+    assert worst <= 0.70 + 1e-3
+
+
+class TestSustainedAskFullLift:
+  """Routes 545/546: the fade cut delivery of sustained small asks (catch-up,
+  56-63 % of small-ask time is asks older than 3 s) from 0.83-0.93 to
+  0.63-0.67, while 80/96 (before) and 60/71 (fade) flips fired their up leg
+  within 2 s of the positive ask starting. The fade holds for the first
+  ACCEL_LIFT_FADE_HOLD s of a positive ask, then ramps to the full lift over
+  ACCEL_LIFT_FADE_RAMP s."""
+
+  KPH = 1 / 3.6
+  STEP = 0.01
+
+  @pytest.fixture(autouse=True)
+  def _mocks(self, monkeypatch):
+    from test_helpers import make_carcontroller_mocks
+    for mod_name, mod_mock in make_carcontroller_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    for mod_name, mod_mock in make_cereal_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+
+  @staticmethod
+  def _old(mod, v_target, v_current, accel):
+    gap = min(accel / mod.K_DCC_UP + mod.DCC_HOLD_OFFSET_KMH, mod.ACCEL_BIAS_MAX)
+    return max(v_target, v_current + gap / 3.6)
+
+  @staticmethod
+  def _faded(mod, v_target, v_current, accel):
+    lift = accel / mod.K_DCC_UP * min(1.0, accel / mod.ACCEL_LIFT_FADE)
+    return max(v_target, v_current + min(lift + mod.DCC_HOLD_OFFSET_KMH, mod.ACCEL_BIAS_MAX) / 3.6)
+
+  def test_constants(self):
+    import bmw.carcontroller as mod
+    assert mod.ACCEL_LIFT_FADE_HOLD == 2.0
+    assert mod.ACCEL_LIFT_FADE_RAMP == 1.0
+
+  def test_fresh_ask_keeps_the_fade(self):
+    import bmw.carcontroller as mod
+    for ve, d in ((25.0, 0.6), (80.0, 1.0)):
+      v, vt = ve * self.KPH, (ve + d) * self.KPH
+      for a in (0.02, 0.1, 0.15, 0.25):
+        for age in (0.0, 1.0, 1.99, 2.0):
+          assert mod.accel_lift_target(vt, v, a, age) == pytest.approx(self._faded(mod, vt, v, a))
+      # default age = fresh ask
+      assert mod.accel_lift_target(vt, v, 0.1) == pytest.approx(self._faded(mod, vt, v, 0.1))
+
+  def test_sustained_ask_gets_the_full_lift(self):
+    import bmw.carcontroller as mod
+    for ve, d in ((25.0, 0.6), (80.0, 1.0)):
+      v, vt = ve * self.KPH, (ve + d) * self.KPH
+      for a in (0.02, 0.1, 0.15, 0.25, 0.5):
+        for age in (3.0, 5.0, 60.0):
+          assert mod.accel_lift_target(vt, v, a, age) == pytest.approx(self._old(mod, vt, v, a))
+
+  def test_ramp_is_linear_in_age(self):
+    import bmw.carcontroller as mod
+    v, vt, a = 25.0 * self.KPH, 25.6 * self.KPH, 0.1
+    lo, hi = self._faded(mod, vt, v, a), self._old(mod, vt, v, a)
+    assert mod.accel_lift_target(vt, v, a, 2.5) == pytest.approx((lo + hi) / 2)
+    prev = mod.accel_lift_target(vt, v, a, 0.0)
+    for i in range(1, 401):
+      cur = mod.accel_lift_target(vt, v, a, i / 100.0)
+      assert cur >= prev - 1e-12
+      assert cur - prev < 0.02 * self.KPH   # <= 0.7 km/h per second, 10 ms steps
+      prev = cur
+
+  def test_bounds_hold_at_every_age(self):
+    import bmw.carcontroller as mod
+    for ve in (10.0, 30.0, 90.0):
+      for d in (0.51, 1.0, 4.0):
+        v, vt = ve * self.KPH, (ve + d) * self.KPH
+        for i in range(1, 300, 7):
+          a = i / 1000.0
+          for age in (0.0, 2.3, 2.7, 9.0):
+            t = mod.accel_lift_target(vt, v, a, age)
+            assert t >= vt - 1e-12
+            assert self._faded(mod, vt, v, a) - 1e-12 <= t <= self._old(mod, vt, v, a) + 1e-12
+
+  def _run(self, phases, setpoint_kmh=26.7, v_ego_kmh=25.0, gas_at=None):
+    """phases: list of (accel, vt_kmh, seconds) after a 1 s settle at vT = vEgo.
+    Returns [(t, action)] for TX frames after the settle, and the controller."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, mod = _make_cc()
+    act_bits = {0: 'plus1', 1: 'plus5', 2: 'minus1', 3: 'minus5', 4: 'cancel'}
+    t, szl, out = 0.0, 0, []
+    for a, vt, dur in [(0.0, v_ego_kmh, 1.0)] + phases:
+      for _ in range(int(round(dur / self.STEP))):
+        t = round(t + self.STEP, 2)
+        if abs(t / 0.2 - round(t / 0.2)) < 1e-9:
+          szl = (szl + 1) % 15
+        cs = make_stalk_carstate(szl, v_ego=v_ego_kmh * self.KPH, setpoint=setpoint_kmh * self.KPH)
+        if gas_at is not None and gas_at[0] <= t < gas_at[1]:
+          cs.out.gasPressed = True
+        _, msgs = cc.update(make_stalk_carcontrol(a, vt * self.KPH), cs, int(round(t * 1e9)))
+        for addr, dat, _bus in msgs:
+          if addr == 404 and t > 1.0:
+            out.extend((t, n) for b, n in act_bits.items() if dat[2] & (1 << b))
+    return out, cc
+
+  def test_sustained_small_ask_sends_plus1_after_the_hold(self):
+    """Readback 26.7, vEgo 25.0, vT 25.6, aT 0.1: faded target 26.48 (no
+    plus1), full lift 27.10 (plus1) — reached once the ask is ~2.5 s old."""
+    acts, _ = self._run([(0.1, 25.6, 4.0)])
+    plus = [t for t, n in acts if n == 'plus1']
+    assert plus, acts
+    assert min(plus) >= 1.0 + 2.0
+    assert not [n for _, n in acts if n != 'plus1']
+
+  def test_dip_in_the_ask_restarts_the_hold(self):
+    acts, _ = self._run([(0.1, 25.6, 1.9), (0.0, 25.6, 0.05), (0.1, 25.6, 1.9)])
+    assert 'plus1' not in [n for _, n in acts]
+
+  def test_age_tracks_and_resets(self):
+    _, cc = self._run([(0.1, 25.6, 1.5)])
+    assert cc.accel_ask_age == pytest.approx(1.5, abs=0.02)
+    _, cc = self._run([(0.1, 25.6, 1.5), (-0.1, 25.6, 0.05)])
+    assert cc.accel_ask_age == 0.0
+    # gas press restarts the hold
+    _, cc = self._run([(0.1, 25.6, 3.0)], gas_at=(2.0, 2.5))
+    assert cc.accel_ask_age == pytest.approx(1.5, abs=0.02)
+
+  def test_disengaged_has_no_age(self):
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, _ = _make_cc()
+    for i in range(1, 400):
+      cc.update(make_stalk_carcontrol(0.1, 25.6 * self.KPH, enabled=False),
+                make_stalk_carstate(i // 20 % 15, v_ego=25 * self.KPH, setpoint=26.7 * self.KPH),
+                int(i * 1e7))
+    assert cc.accel_ask_age == 0.0
+
+
+class TestHardAskMinus5:
+  """Rule A (DESIGN.md: "Hard asks let minus5 land within the deadzone"): while
+  braking at accel <= MINUS5_HARD_ASK, minus5 may land up to SETPOINT_DEADZONE
+  past the current target, if the error left after pending is itself at least
+  the deadzone, the landing clears the floor and the depth cap. Shallower asks
+  keep the old guard (drop <= err)."""
+
+  KPH = 1 / 3.6
+  STEP = 0.01
+  SZL_TICK = 0.2
+  ACTION = {0: 'plus1', 1: 'plus5', 2: 'minus1', 3: 'minus5', 4: 'cancel'}
+  HARD = -1.0
+
+  @pytest.fixture(autouse=True)
+  def _mocks(self, monkeypatch):
+    from test_helpers import make_carcontroller_mocks
+    for mod_name, mod_mock in make_carcontroller_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+    for mod_name, mod_mock in make_cereal_mocks().items():
+      monkeypatch.setitem(sys.modules, mod_name, mod_mock)
+
+  def _first_slot(self, accel, err, drop, vt_below=2.0, floor_kmh=None,
+                  v_ego_override=None, commanding=False):
+    """Pin the setpoint and report the actions sent in the first ~0.5 s of
+    braking. The setpoint is chosen so minus5 would drop exactly `drop` km/h
+    (cluster = sp + 2, landing = next multiple of 10 below) and v_ego so the
+    error against the braking target is `err`; vTarget sits `vt_below` under
+    the car (the concordance gate's second estimate)."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    cc, mod = _make_cc()
+    if floor_kmh is not None:
+      cc.min_cruise_setpoint = floor_kmh * self.KPH
+    # cluster value whose minus5 drop is `drop` (cluster 10k+drop -> 10k)
+    sp = 70.0 + drop - 2.0
+    assert sp - mod.minus5_landing_kmh(sp) == pytest.approx(drop)
+    bias = min(-accel / mod.K_DCC, mod.SETPOINT_BIAS_MAX)
+    # err = sp - (v - bias + hold) when vTarget is not the binding term
+    v_ego = sp - err + bias + mod.hold_offset_kmh(accel)
+    if v_ego_override is not None:
+      v_ego = v_ego_override
+    cc.setpoint_commanding = commanding
+    acts, t = set(), 0.0
+    for i in range(50):
+      t += self.STEP
+      vt = (v_ego - vt_below) * self.KPH
+      _, msgs = cc.update(make_stalk_carcontrol(accel, vt),
+                          make_stalk_carstate(i % 15, v_ego=v_ego * self.KPH,
+                                              setpoint=sp * self.KPH),
+                          int(round(t * 1e9)))
+      for addr, dat, _bus in msgs:
+        if addr == 404:
+          acts |= {self.ACTION[b] for b in self.ACTION if dat[2] & (1 << b)}
+    return acts, cc, v_ego, sp
+
+  def test_threshold_default(self):
+    import bmw.carcontroller as mod
+    assert mod.MINUS5_HARD_ASK == -0.8
+
+  def test_hard_ask_lets_minus5_land_inside_the_deadzone(self):
+    # err 7, drop 10: overshoot 3 = SETPOINT_DEADZONE, allowed
+    acts, cc, _, _ = self._first_slot(self.HARD, err=7.0, drop=10.0)
+    assert cc.setpoint_braking
+    assert 'minus5' in acts, acts
+    assert cc.setpoint_pending == pytest.approx(10.0, abs=0.01)
+
+  def test_overshoot_beyond_the_deadzone_is_blocked(self):
+    acts, _, _, _ = self._first_slot(self.HARD, err=6.0, drop=10.0)
+    assert 'minus5' not in acts, acts
+
+  def test_shallow_ask_keeps_the_old_guard(self):
+    acts, cc, _, _ = self._first_slot(-0.5, err=7.0, drop=10.0)
+    assert cc.setpoint_braking
+    assert 'minus5' not in acts, acts
+
+  def test_old_guard_still_fires_exactly_as_before(self):
+    # drop <= err, shallow ask and hard ask both
+    for accel in (-0.5, self.HARD):
+      acts, _, _, _ = self._first_slot(accel, err=7.0, drop=5.0)
+      assert 'minus5' in acts, (accel, acts)
+
+  def test_no_plus1_within_two_seconds_of_a_rule_fired_minus5(self):
+    """Constant aT -1.0, vTarget tracking the slowing car (3 km/h/s): the
+    rule's landing sits <= deadzone past the target, and restore only acts
+    past the deadzone, so no plus1 follows."""
+    from test_helpers import make_stalk_carstate, make_stalk_carcontrol
+    import bmw.carcontroller as mod
+    cc, _ = _make_cc()
+    v0, sp_true = 80.0, 78.0     # cluster 80 -> minus5 drops 10
+    bias = -self.HARD / mod.K_DCC
+    t, szl, tobs, sp_obs = 0.0, 0, 0.0, sp_true
+    queued, slot_acts, sent = [], set(), []
+    for _ in range(int(6.0 / self.STEP)):
+      t += self.STEP
+      v = v0 - 3.0 * max(0.0, t - 1.0)              # slows 3 km/h/s from t=1
+      a = 0.0 if t < 1.0 else self.HARD
+      vt = (v - (0.0 if t < 1.0 else 1.5)) * self.KPH
+      if abs(t / self.SZL_TICK - round(t / self.SZL_TICK)) < 1e-9:
+        szl = (szl + 1) % 15
+        for n in ('minus5', 'minus1', 'plus5', 'plus1'):
+          if n in slot_acts:
+            queued.append((t + 0.13, n)); break
+        slot_acts = set()
+      while queued and queued[0][0] <= t:
+        n = queued.pop(0)[1]
+        sp_true = max(0.0, mod.minus5_landing_kmh(sp_true) if n == 'minus5'
+                      else sp_true + {'minus1': -1.0, 'plus1': 1.0, 'plus5': 5.0}[n])
+      if t - tobs >= 0.2:
+        tobs, sp_obs = t, sp_true
+      _, msgs = cc.update(make_stalk_carcontrol(a, vt),
+                          make_stalk_carstate(szl, v_ego=v * self.KPH,
+                                              setpoint=sp_obs * self.KPH),
+                          int(round(t * 1e9)))
+      for addr, dat, _bus in msgs:
+        if addr == 404 and dat[2]:
+          names = {self.ACTION[b] for b in self.ACTION if dat[2] & (1 << b)}
+          slot_acts |= names
+          sent.append((t, names))
+    m5 = [t for t, n in sent if 'minus5' in n]
+    assert m5, "expected the hard ask to draw a minus5"
+    for tm in m5:
+      late = [t for t, n in sent if 'plus1' in n and tm < t <= tm + 2.0]
+      assert not late, f"plus1 at {late} within 2 s of minus5 at {tm:.2f}"
+
+  def test_depth_cap_blocks_a_landing_past_veg_minus_15(self):
+    # vTarget 13.5 under the car pulls the target below v - 12, where only the
+    # cap stands between the rule and a deep landing. Landing 68, v 84 -> 69.
+    acts, _, v, sp = self._first_slot(self.HARD, err=0, drop=10.0,
+                                      v_ego_override=84.0, vt_below=13.5)
+    import bmw.carcontroller as mod
+    assert mod.minus5_landing_kmh(sp) < v - 15.0
+    assert 'minus5' not in acts, acts
+    # positive control: v 82 -> landing 68 >= 67, the rule fires
+    acts, _, v, sp = self._first_slot(self.HARD, err=0, drop=10.0,
+                                      v_ego_override=82.0, vt_below=13.5)
+    assert mod.minus5_landing_kmh(sp) >= v - 15.0
+    assert 'minus5' in acts, acts
+
+  def test_min_cruise_setpoint_floor_blocks(self):
+    acts, _, _, _ = self._first_slot(self.HARD, err=7.0, drop=10.0, floor_kmh=70.0)
+    assert 'minus5' not in acts, acts
+
+  def test_error_below_the_deadzone_never_fires_the_rule(self):
+    # a tap in flight leaves err 2; drop 3 <= err + 3 would pass the overshoot
+    # test but there is no evidence for a deep step
+    for commanding in (False, True):
+      acts, _, _, _ = self._first_slot(self.HARD, err=2.0, drop=3.0,
+                                       commanding=commanding)
+      assert 'minus5' not in acts, (commanding, acts)

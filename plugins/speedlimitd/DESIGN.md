@@ -5,13 +5,11 @@
 `speedLimitState` message on the plugin bus, plus a set of UI/planner **hooks**
 that read that message to draw the on-screen sign and cap cruise speed. It has
 no required process dependencies (`dependencies: []`) — it reads pre-downloaded
-offline OSM tiles directly (`osm_query.py`) for road identity. When the mapd
-plugin runs, speedlimitd also observes `mapdOut` (telemetry only, see [mapd
-observation](#mapd-observation-phase-1-2026-08-18)) and, on G/S expressways
-only, reads `mapdExtendedOut`'s road-ahead path for the [G/S map curve
-look-ahead](#gs-map-curve-look-ahead-map_curvepy-2026-11-09). Both subscriptions
-are conditional on the services being injected, so speedlimitd runs unchanged
-without mapd.
+offline OSM tiles directly (`osm_query.OsmTileReader`). That tile reader is
+speedlimitd's **sole OSM source**: road identity, highway class and posted
+`maxspeed` all come from it, and no OSM data arrives over a cereal service.
+speedlimitd subscribes only to stock services (`modelV2`,
+`gpsLocationExternal`, `deviceMotion`).
 
 The governing constraint is **vision-only by default in China**: OSM
 *maxspeed* and OSM *geometry* are treated as unreliable there (roads stack in
@@ -33,7 +31,6 @@ gpsLocationExternal ─► country auto-detect (bbox) ─► per-country speed t
 modelV2 ─► infer_lane_count ─► lane_count_stable ─► lane_count_limit ─┐
         ├► vision_speed_cap (≤2-lane narrow cap) ────────────────────┤
         └► curvature_speed_cap (distance-aware curve cap) ───────────┤
-mapdExtendedOut.path ─► map_curve_cap (G/S only, toggle) ────────────┤
                                                                       ├─► min() ─► speedLimitState (5 Hz, plugin bus)
 deviceMotion ─► measured a_y ─► reactive-a_y cap ─────────────────────────┤            │
         └► measured κ ─► curve-cap virtual apex point ────────────────┘            │
@@ -59,7 +56,6 @@ OSM/YOLO/inference *priority*, the live logic (`update()`) is a
 | YOLO sign reading | 1 | 0.80 | `yolo_speed ≥ 30` — **placeholder, currently always 0** |
 | Curvature look-ahead cap | 4 | 0.70 | `curvature_cap ≥ 30` |
 | Reactive measured-a_y cap | 4 | 0.70 | `react_cap ≥ 30` |
-| G/S map curve cap | 4 | 0.70 | `MapdCurveLookahead` ON and a shaped map cap exists (gate `ok`, see [below](#gs-map-curve-look-ahead-map_curvepy-2026-11-09)) |
 | Base inference (OSM / G-S promote / lane-count) | 2 | `lane_conf` | always (`max(inferred, 30)`) |
 
 OSM *maxspeed* is **not** a candidate in its own right — it never gets its own
@@ -323,8 +319,8 @@ safety cap — an OSM-posted 100 km/h limit still yields to a 60 km/h curve cap.
 ### `OsmTilesMissing` mechanism
 
 `osm_query.OsmTileReader.tile_missing` is set True when a query finds
-**neither** the `offline_hw` nor `offline` tile file on disk for the current
-position (distinct from "tile exists but is still loading in the background",
+no `offline_hw` tile file on disk for the current
+position (pfeifer's `offline/` tiles were dropped on 2026-12-11 and are never read) (distinct from "tile exists but is still loading in the background",
 which is *not* missing). On every OSM query cycle (1 Hz, gated on GPS
 validity — independent of the toggle), the daemon reads that flag and writes
 it to the `OsmTilesMissing` param (`'1'`/`'0'`) **only on the first query or
@@ -346,33 +342,6 @@ toggle state:
 
 `inferenceMode` gains a third value, `'osm'` (OSM base active), alongside the
 existing `'gs_osm'` and `'lane_count'`.
-
-### mapd observation (Phase 1, 2026-08-18)
-
-speedlimitd subscribes to `mapdOut` and publishes eleven `mapd*` fields into
-`speedLimitState` for comparison against the tile-derived values beside them.
-This is telemetry only: `mapd_source.telemetry_from_mapd` output is published
-and discarded, and the offline tile reader still drives every control path.
-
-The subscription is conditional on `mapdOut` being present in the injected
-`SERVICE_LIST`: the schema/service injection is not stock, so a catpilot
-`git reset --hard` or a `.disabled` on mapd can remove it, and an unguarded
-`SubMaster` would crash-loop speedlimitd — leaving the car with no speed-limit
-data at all. When absent, the same eleven keys still publish in their
-dead-mapd shape (`mapdAlive: False`).
-
-`mapdRoadContext` is mapd's own urban/rural verdict, observed alongside
-`mapdHwClass` so the S100+ reclassification concern can be checked from the
-rlog.
-
-`mapdRefAgree` — mapd's bearing-aware way match versus our nearest-polyline
-match — was the metric for the planned Phase 2 identity cutover. Route 531
-(2026-11-09) showed the two matchers fail in complementary ways (mapd holds the
-old way after exits and drops out at ~25 m GPS offset; the tile reader snaps to
-cross streets at junctions), so the cutover was dropped: the tile reader keeps
-road identity, and Phase 2 became the G/S-only map curve look-ahead below. See
-`docs/superpowers/specs/2026-08-18-mapd-integration-design.md` and
-`docs/superpowers/specs/2026-11-09-mapd-gs-curve-lookahead-design.md`.
 
 ## Curve caps
 
@@ -427,58 +396,12 @@ cap forever.
 
 Both curve caps enter the same `min()` as **safety-class** (source 4) sources:
 they inherit the planner hook's gas-suspend and are in the lead-override-
-protected class — a faster lead never lifts a curve cap (route 2fd).
-
-### G/S map curve look-ahead (`map_curve.py`, 2026-11-09)
-
-On G/S expressways vision's confident path ends at ~100 m, short of what a
-comfortable slowdown from 100–120 km/h needs. There, and only there (OSM
-geometry is trustworthy on G/S expressways, not on Chinese city roads),
-speedlimitd computes its own curve cap from mapd's road-ahead path
-(`mapdExtendedOut.path`, 1 Hz, mapd's current way plus predicted next ways).
-
-**Gate** (`map_curve_gate`, first failing reason wins, published as
-`mapCurveGate`): `off_gs` (not in G/S mode) → `no_gps` (speedlimitd's fix older
-than 1.5 s) → `tile_lapsed` (no G/S ref from the tile reader within
-`TILE_BLIP_TOLERANCE_S = 2 s`) → `mapd_absent` → `sel_type` (mapd's way
-selection not `current`/`predicted`) → `ref_mismatch` (mapd's way shares no G/S
-ref part with any tile ref of the last 2 s) → `path_stale` (path position
-unchanged for `PATH_FRESH_S = 2.5 s`) → `ok`. The caller adds `no_path_ahead`
-(car past the path end or > 5 m before its start) and `error` (any exception,
-logged once). The tile reader keeps road identity: mapd's path is used only
-while it agrees.
-
-**Cap** (`map_curve_cap`, pure): the path is projected into local metres,
-resampled every `MAP_CURVE_RESAMPLE_M = 20 m`, and each vertex's curvature is
-the net chord-heading change across a `MAP_CURVE_WINDOW_M = 50 m` window
-divided by the chord-midpoint separation — recomputed from geometry rather than
-mapd's per-node `curvature`, so a single misplaced OSM node cancels instead of
-reading as a sharp curve. Vertices within `MAP_CURVE_MAX_LOOKAHEAD_M = 800 m`
-with κ ≥ `MAP_CURVE_GATE_KAPPA = 0.003` (shared with the vision cap) get the
-vision cap's law with its own budget: `target_ay` from `MapdCurveTargetLatAccel`
-derated toward `TIGHT_CURVE_FACTOR`, `v_now = √(target_ay/κ + 2·COMFORT_BRAKE·d)`.
-The minimum is the cap — unrounded and with **no ≥100 km/h cut-off**, unlike
-the vision cap.
-
-**Shaping** (`_shape_map_curve`): a cap that first appears starts from the
-current speed and descends no faster than `COMFORT_BRAKE`; it rises at once and
-holds `MAP_CURVE_HOLD_S = 3 s` across gate dropouts. Safety caps reach the
-planner un-ramped, so this keeps a gate opening with a curve already near from
-landing as a setpoint step.
-
-**Toggle**: `MapdCurveLookahead` (Driving panel *Map Curve Look-ahead (G/S)*,
-default OFF). Off, the cap is computed and published as telemetry only; on, the
-shaped value enters `min()` as source 4. `mapdExtendedOut` is not logged; the
-`mapCurve*` keys in `speedLimitState` are the record.
-
-**Field notes.** Routes 532/534 (toggle ON, 148 s gate `ok` on S20): no cap
-ever bound. S20 mainline curvature peaked at ~0.0016 (R ≈ 620 m), below the
-0.003 gate; above it, an R ≈ 620 m curve's comfort speed is ~110 km/h anyway.
-On gentle expressways like S20 the look-ahead therefore never binds; it matters
-only on tighter G/S geometry. Known gap: there is no lateral-offset gate — on
-534 the gate read `ok` for 4 s while the car drove an R ≈ 120 m interchange loop
-17–33 m off mapd's S20 path (`mapCurveLat`); harmless there (straight mainline
-ahead, cap 0), but the path did not describe the car's road.
+protected class — a faster lead never lifts a curve cap (route 2fd). Since
+2026-11-12 the daemon also publishes `safetyCap` (km/h, snapped): the lowest
+safety-class candidate (curve cap ≥ 30, reactive cap when engaged), 0 when none, published **even when a guessed limit is
+lower than it**. `speedLimit`/`safetyCapped` alone hide a cap above the guess,
+and a lead override of that guess would lift it; under an override the hook
+outputs `min(v_cruise, safetyCap)` (no offset, immediate) — see Lead override.
 
 ## Temporal accumulators
 
@@ -573,6 +496,19 @@ returns the target, otherwise `v_cruise` is unchanged. Key rules:
   property is given up at exactly one instant, and the ramp is a pure function
   of the limit from there on. Bite delay across the real route-45f drops went
   from 3.7–22.2 s to one tick.
+
+  **Floor-release re-anchor (2026-11-11).** The ceiling keeps descending while a
+  floor (baseline or gas) holds the output at the car's speed, so when the floor
+  released the output fell in one update to a ceiling that had never been in
+  effect — route 536: a road change reset the baseline and `vCruiseOut` went
+  68.1 → 54.4 km/h at a request near 0, braking −1.08 m/s². The rule: on the
+  tick a floor that was holding the output above the ceiling lets go, the
+  ceiling re-anchors to `min(held output, max(v_ego, target))` — only upward,
+  never above what was being output, never below the target — and descends from
+  there at its normal rate. A rising limit is still immediate, and **safety caps
+  are excluded** (they assign the target directly and keep acting at once, so a
+  gas floor cleared under a source-4 cap still drops to the cap). Logged in
+  `anchored`/`anchorFrom`/`anchorTo` (here `anchorTo` > `anchorFrom`).
 - **Comfort offset** (`_effective_offset_percent`): the enforced target is the
   limit **+15%** below 80 km/h, **+10%** at/above 80 km/h, and **+0%** (exact)
   when `safetyCapped`. *(This corrects the old README's +40/+30/+10 tiers,
@@ -586,14 +522,100 @@ returns the target, otherwise `v_cruise` is unchanged. Key rules:
   spurious downward jitter when lane lines fade. Without a road_id (unnamed
   ramp/link) the hold is invalid — the inferred/vision cap is allowed to slow
   the car.
-- **Lead override.** If `radarState.leadOne` travels >10%
-  (`LEAD_OVERRIDE_THRESHOLD`) above the limit, a *non-safety, non-inferred*
-  confirmed limit is skipped (likely wrong data). It does **not** bypass safety
-  caps, inferred limits, or an active gas hold.
+  **Exit-intent release (2026-11-13).** The running max never decays on a named
+  road, so an exit whose lane-count guess drops (route 53a seg 52-53 and 537
+  seg 10, the 金海高架路 exit: guess 80 -> 40 at 86 km/h) was held at v_ego for
+  8-13 s until the curve cap arrived. A **right** blinker within
+  `EXIT_INTENT_S` (5 s) before the first masked tick (target more than 0.3 km/h
+  under the baseline), with the lower guess then held `EXIT_CONFIRM_S` (1 s),
+  sets the baseline to the new target (`exitRelease`). Only a right blinker
+  before the drop: a left blinker preceded an 11 s lane-line fade (538 seg 39),
+  hazards set both bits, and a blinker that starts after the drop was never an
+  exit; the intent is latched on the first masked tick. The ceiling re-anchors
+  in the release branch itself (`min(held output, max(v_ego, target))`, rate 0),
+  not in the floor-release block, so a held gas floor under v_ego cannot drop the
+  output in one tick; it then descends at `CEIL_A_DOWN`. The window clears on a
+  gas press (it restarts after the pedal), a road change, a reset, any tick the
+  baseline block does not run, and when the guess is no longer masked. Safety
+  cap bound, lead override and gas floor are unchanged. Replay of 19 routes: 32
+  releases, no strict exceed of safetyCap.
+  Known cost: a right lane change followed by a lane-count dip eases the car at
+  up to 0.5 m/s² until the guess recovers, and a guess that recovers only
+  part-way (80 -> 40 -> 60) leaves the floor released at the new target (replay
+  worst non-exit as driven 8 km/h for 4 s, 518 seg 24; lead-free 13.6 km/h on a
+  service road ahead of a turn, 51b seg 7).
+- **Lead override.** If `radarState.leadOne` travels above the ENFORCED target
+  (limit + offset), a non-safety confirmed limit of
+  ANY source (inferred included since 2026-11-12) is skipped (likely wrong data).
+  Trigger with hysteresis (2026-11-12 replay): entry needs
+  `lead_kph > target_kph x (1 + LEAD_ENTER_MARGIN)` (0.05); once ON a tick stays
+  qualifying while `lead_kph > target_kph x (1 + LEAD_STAY_MARGIN)` (0.0). The
+  old `limit x 1.10` (`LEAD_OVERRIDE_THRESHOLD`, retired) sat at or under the
+  target, so on 538 seg 25-26 (guessed 80, target 88, car at 88, lead 86-92)
+  the override flipped up to 6 times a minute; confirmed limits get the same
+  rule. A gas floor still held after release no longer blocks the override
+  (538 seg 19 +24.5-31: it stayed off for 6 s while the lead ran 63-67 against
+  a target of 46 and the car coasted 61 -> 55); a gas PRESS still clears it.
+  Route 538: a lane-count guess of 40 pulled the car 83 -> 50 km/h at -0.5 m/s²
+  while the lead ran 50-63 km/h and pulled away; the baseline floor does not
+  cover unnamed roads. Half of the measured qualifying episodes were one-to-five
+  ticks, so it is debounced with its own state (`_lead_q_s`, `_lead_on`,
+  `_lead_last_q_t`, `_lead_held_ms`; `_floor_held_ms` keeps its meaning):
+  ON after `LEAD_OVERRIDE_ENTER_S = 0.5` s of continuous qualifying ticks, OFF
+  `LEAD_OVERRIDE_HOLD_S = 1.0` s after the last one. A safety-capped tick, a gas
+  press (the gas floor owns the release) or `_reset_all` clear it at once, with
+  no hold and no re-anchor. During ON the ceiling stays a pure function of the
+  limit. On the hold-expiry tick the ceiling re-anchors once,
+  `min(v_ego at last ON tick, max(v_ego, target))`, BEFORE the floors are
+  applied, so a baseline floor below v_ego is never the release output; if v_ego
+  is below target the ceiling is untouched. While ON (override and hold) the
+  output is `min(v_cruise, max(safetyCap, held gas floor))`
+  whenever the daemon's `safetyCap` > 0 (no gas floor counts as 0), so a fast
+  lead never lifts a curve/reactive cap, including one above the
+  guessed limit. The gas floor term keeps a masked cap below it from stepping the
+  output down under the driver (the floor is <= v_ego, so it never accelerates).
+  The baseline floor is deliberately excluded: it is `min(baseline, v_ego)` and
+  rises with the car, so under an override it would let a lead's lift carry
+  through a tightening cap. Each ON tick records `_lead_held_ms = min(v_ego, override output)`, so the
+  release anchor can never be above what the override was outputting (override
+  bounded at 50 with the car at 58 would otherwise jump to 58 on release). A
+  payload WITHOUT `safetyCap` (older daemon) fails closed: nothing qualifies, an
+  ON override is cleared, no hold. A safety-capped tick still gets the cap directly and
+  immediately.
+  The lead is read from `leadOne.present` (0.11.2 renamed `status`, upstream
+  #38339). Until 2026-11-11 the hook still read `status`, which raises on
+  0.11.2 and was swallowed, so the override never fired there (routes 517–536).
 - **Confirmation** is sticky, starts **True** onroad, and toggles only on an
   explicit `toggle_confirm` command (UI sign tap → `speedlimit_cmd_ui`, or a
   steering-wheel command → `speedlimit_cmd_car`), 1 s debounced. It never
   auto-resets on limit change, disengage, or process restart.
+
+**Safety-cap bound on the capped path (2026-11-12 follow-up).** The hook sees only
+the daemon's minimum, so a safety-class cap ABOVE a guessed limit (not
+`safetyCapped`) was enforced by nothing outside the lead override while the
+ceiling descended toward the guess or the baseline floor held the car at v_ego
+(route 537 seg 10: the cap tightened 80/60/50/40 under the floor and the hook
+acted only when it reached the guess; 538 seg 28 52.9 -> 50). With `safetyCap` > 0
+in the payload: (1) the ceiling is clamped to the cap once (`_ceiling_ms,
+_ceiling_rate = cap, 0.0`), after the lead-release and floor-release anchors and
+before the floors are applied, so nothing lifts it back and the descent resumes
+from the cap; (2) the output is `min(max(ceiling, floor), max(cap, held gas
+floor))` - only a held gas floor may stay above the cap (user decision; it is
+most of the measured above-cap time), the baseline floor may not; (3)
+`_floor_held_ms` records the bounded output, so a floor release with the cap
+clearing on the same tick anchors at or below the previous output. A cap
+appearing below the current output steps it to the cap at once (curve caps stay
+immediate). Telemetry `safetyBound` marks those ticks. A missing field or
+`safetyCap` 0 leaves the path unchanged (the override path still fails closed).
+Side effect: a safety cap at or below the guess that the daemon does not flag
+`safetyCapped` (e.g. guess 40 / cap 40; at the time only the G/S map-curve
+look-ahead cap, since removed, could produce one) now binds without the comfort
+offset (46 -> 40), as a visible safety cap does.
+Masked-to-visible hand-over: while the cap is masked, the clamped ceiling keeps
+descending toward the guess at <= 0.5 m/s2, so the output can sit below the cap
+(after ~12 s masked it reaches the guess target, e.g. 46). When the cap later
+becomes the visible minimum (the guess rose above it) the output rises to the cap:
+the normal release of a risen limit, present before this change too.
 
 ### Enforcement telemetry (`speedLimitEnforce` topic)
 
@@ -607,9 +629,12 @@ enforcement.
 
 | field | meaning |
 |-------|---------|
-| `state` | `no_data` / `unconfirmed` / `no_limit` / `gas` / `lead_override` / `capped` / `not_binding` |
+| `state` | `no_data` / `unconfirmed` / `no_limit` / `gas` / `lead_override` (ON and qualifying) / `lead_hold` (ON, inside the 1 s hold) / `capped` / `not_binding` |
+| `safetyBound` | True on a tick where the safety-cap bound moved the ceiling or lowered the output (False on every other tick, incl. gas / no_data / unconfirmed); also True on `lead_override` / `lead_hold` ticks whose output the cap lowered below `v_cruise` |
+| `exitRelease` | True on the one tick the exit-intent release set the baseline to the new target (right blinker within 5 s before the drop, lower guess held 1 s); False on every other tick, incl. gas / no_data / unconfirmed |
+| `leadKph` | `leadOne.vLead` in km/h when `present`, else 0.0 |
 | `vEgo`, `vCruiseIn`, `vCruiseOut` | km/h; `capActive` = did the hook actually lower it |
-| `limit`, `source`, `safetyCapped` | echo of the driving `speedLimitState` sample, so the series is self-contained |
+| `limit`, `source`, `safetyCapped`, `safetyCap` | echo of the driving `speedLimitState` sample, so the series is self-contained |
 | `target` | limit + offset, km/h — the ramp's destination |
 | `ceiling`, `ceilingRate` | the ramped cap (km/h) and its slope (m/s²) — jerk compliance is directly measurable |
 | `anchored`, `anchorFrom`, `anchorTo` | one-tick anchor event; invisible otherwise |
@@ -657,37 +682,33 @@ with an older subset; the live dict is the authoritative payload:
 | `laneWidthClass` | road-class hint from lane width |
 | `curvatureCap` | snapped proactive curve cap (km/h, 0 = none) |
 | `safetyCapped` | a safety cap is the active/binding source |
+| `safetyCap` | lowest safety-class candidate, snapped (km/h, 0 = none), published even when a guessed limit is lower; bounds the lead override |
 | `reactCapEngaged` | reactive a_y cap engaged |
 | `reactCap` | reactive cap value (km/h, 0 = off) |
 | `reactLatAccel` | filtered measured `|a_y|` (m/s²) |
 | `osmSpeedLimit` | held OSM maxspeed (km/h, 0 = none/expired) |
-| `osmTilesMissing` | no offline tile file for the current area |
+| `osmTilesMissing` | no offline_hw tile file for the current area |
 | `osmTrusted` | `_osm_gate` verdict — whether `osmSpeedLimit` is driving the base inference |
 | `osmRejectReason` | `''｜disabled｜no_data｜stale｜not_gs｜low_value` — why the gate rejected it, when it did |
-| `mapd*` (11 keys) | mapd observation, telemetry only — see [mapd observation](#mapd-observation-phase-1-2026-08-18) |
-| `mapCurveGate` | map curve gate verdict: `ok` or the first failing reason (`off_gs`, `no_gps`, `tile_lapsed`, `mapd_absent`, `sel_type`, `ref_mismatch`, `path_stale`, `no_path_ahead`, `error`) |
-| `mapCurveActive` | the `MapdCurveLookahead` toggle (the cap may act) |
-| `mapCurveCap` | raw map curve cap (km/h, 0 = no curve above the gate in the look-ahead) |
-| `mapCurveShaped` | shaped cap — the value that enters `min()` when active (km/h, 0 = none) |
-| `mapCurveDist` / `mapCurveKappa` / `mapCurveLatLon` | binding point: along-path distance (m), curvature (1/m), `[lat, lon]` |
-| `mapCurvePathAhead` | mapd path length ahead of the car, capped at 800 m |
-| `mapCurveLat` | car's perpendicular distance from mapd's path (m; not gated) |
 
 ## Configuration
 
 Params are files in the plugin's `data/` dir (runtime
 `/data/plugins-runtime/speedlimitd/data/`), read via `config.read_plugin_param`;
-`_read_params` (the two lateral-accel params, `OsmDataIntegration`,
-`MapdCurveLookahead`) re-reads every 5 s so a UI change applies without a
+`_read_params` (the two lateral-accel params and `OsmDataIntegration`)
+re-reads every 5 s so a UI change applies without a
 restart.
 
 | Param | Default | Note |
 |---|---|---|
 | `ShowSpeedLimitSign` | `1` (true) | Draw the on-screen sign (enforcement unaffected); re-checked ~every 2 s by the overlay |
-| `MapdCurveTargetLatAccel` | `1.5` | Proactive curve-cap target a_y (m/s²), clamp [1.0, 3.0] |
+| `MapdCurveTargetLatAccel` | `1.5` | Proactive vision curve-cap target a_y (m/s²), clamp [1.0, 3.0] |
 | `MapdReactLatAccel` | `2.5` | Reactive measured-a_y threshold (m/s²), clamp [1.8, 3.0]; **0 disables** the reactive cap |
+
+The two lateral-accel params keep a legacy `Mapd` prefix: they tune the vision
+and reactive curve caps only, and renaming them would orphan the values already
+stored on devices.
 | `OsmDataIntegration` | `'0'` (China) / `'1'` (elsewhere), region-resolved once on first GPS fix | Use OSM `maxspeed` as the base speed source when fresh — see [OSM Data Integration](#osm-data-integration-opportunistic-base-source) |
-| `MapdCurveLookahead` | `'0'` (off) | Let the G/S map curve cap act (source 4); off = telemetry only — see [G/S map curve look-ahead](#gs-map-curve-look-ahead-map_curvepy-2026-11-09) |
 | `OsmTilesMissing` | daemon-written only, no default file | Last `OsmTileReader.tile_missing` reading; consumed by ui_mod's Driving-panel warning, not read back by speedlimitd |
 
 The whole plugin is enabled/disabled from **Settings → Plugins** (framework

@@ -15,6 +15,11 @@
       "module": "register",
       "function": "on_curvature_correction",
       "priority": 50
+    },
+    "ui.vehicle_settings": {
+      "module": "register",
+      "function": "on_vehicle_settings",
+      "priority": 50
     }
   }
 }

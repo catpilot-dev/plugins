@@ -10,7 +10,7 @@ The law, per deviceMotion tick (20 Hz) and per CAN tick (100 Hz):
   P_nm      = T_CAP_SLOPE_BASE * kappa_scale * v^2 * delta_err
   a_ref     = v_true^2 * kappa_ref                          reference lateral accel
   ff_nm     = curve_ff_nm(a_ref)                            steady curve torque
-  demand    = ff_nm + P_nm (+ sl_bias)
+  demand    = ff_nm + P_nm
 Every CONTROL_HORIZON_S/2 a decision takes the demand through t_cap, relax-dwell
 (a deep measured curve holds its torque through a reference dip), the noise
 guard and STEP_MAX, and the torque ramps to it over the next half horizon; the
@@ -45,8 +45,7 @@ V_GAIN_FLOOR = 2.778
 # LKA regime: DCC cannot engage below 30 km/h, so v_true < LKA_MAX_V is lateral-
 # only driving. Its two behaviours (relax-dwell length, unwind step boost)
 # blend in over [LKA_MAX_V, LKA_BLEND_V] because the plant does not step at
-# 30 km/h
-# (route 41b: a hard threshold switched the law mid-turn).
+# 30 km/h (route 41b: a hard threshold switched the law mid-turn).
 LKA_MAX_V = 8.5            # m/s (30 km/h) -- lower edge of the blend band
 LKA_BLEND_V = 12.0         # m/s (43 km/h) -- upper edge of the blend band (user choice)
 UNWIND_STEP_GAIN = 3.0     # step-cap multiplier while shedding torque in LKA: stiction
@@ -68,19 +67,6 @@ def curve_ff_nm(a_ref):
 # the cadence to ~500 ms of added lag (route 4d8).
 CONTROL_HORIZON_S = 0.65
 
-# Slope bias (SlopeCompensation switch; docs/superpowers/specs/2026-10-19-bmw-
-# slope-bias-design.md). P alone needs a standing error to hold the steady
-# torque a straight road asks for (route 4e9: ~0.08 Nm, the car +0.15 m right
-# of the plan), so sl_bias integrates the P term on straights and is added to
-# the P target everywhere. The learn gate is the driving situation only, never
-# the error's sign: anti-windup must never block the unwind (37e34b7).
-SL_TAU_S = 20.0            # integration time constant on the P term (s)
-SL_BIAS_MAX_NM = 0.25      # route 4ea: roads with roll >= 2.3 deg need 0.20-0.25; well below breakaway
-SL_MIN_V = 40 / 3.6        # learn only above 40 km/h (m/s)
-SL_KAPPA_DES = 1e-3        # straight: |kappa_ref| below this (1/m)
-SL_KAPPA_MEAS = 1.5e-3     # and |kappa_meas| below this (1/m)
-SL_AY_MAX = 0.15           # and |a_ref| below this (m/s^2): gentle bends charged the bias on route 4ec
-
 # Curve feed-forward (docs/superpowers/specs/2026-10-20-bmw-curve-feedforward-
 # and-audit-design.md). Above ~0.3 m/s^2 a curve needs steady torque this
 # hydraulic rack's stiction does not supply (440 steady windows on 4e9-4ec:
@@ -94,7 +80,7 @@ SL_AY_MAX = 0.15           # and |a_ref| below this (m/s^2): gentle bends charge
 # at 0.6 m/s^2, so mild curves and lane changes waited on P's standing error
 # (car at ~0.7 s lag, 0.6-0.9 m outward on mild curves). 1.4 / 0.2 gives ~80 %
 # and stays under the need at every a_ref.
-CF_AY0 = 0.2               # m/s^2 deadband: below it stiction holds the angle at zero torque; above SL_AY_MAX
+CF_AY0 = 0.2               # m/s^2 deadband: below it stiction holds the angle at zero torque
 CF_GAIN = 1.4              # Nm per m/s^2 beyond the deadband (measured need ~1.4)
 CF_MAX_NM = 2.0            # cap (Nm); t_cap and STEER_MAX still apply
 
@@ -102,7 +88,11 @@ CF_MAX_NM = 2.0            # cap (Nm); t_cap and STEER_MAX still apply
 # design.md) is the only law: no rest state, sign-guarded reversals, free-play
 # take-up. It tracks the Arc reference from lane_keeping; raw kappa_des on a
 # deadzone-free tracker is the documented-unsafe case, so without that plugin
-# the hook leaves the stock controller in place (ruling R10). The registry
+# the hook leaves the stock controller in place (ruling R10). The only path to
+# raw is the Arc Smooth toggle (default ON; lane_keeping stays loaded, HOOK_READY
+# True; OFF = supervised use only; kept 2026-11-20 to evaluate new upstream
+# driving models). Model Centring (default OFF) adds a bounded slow term on top of
+# the Arc, not raw. The registry
 # inserts a module into sys.modules BEFORE executing it and leaves it there
 # when the import raises, so presence alone is not enough: HOOK_READY is the
 # module's last statement, set only when it loaded fully.
@@ -122,7 +112,7 @@ def on_lat_controller_init(result, lac, CP):
   Demand, every deviceMotion tick, on the full error:
     P_nm   = T_CAP_SLOPE_BASE * kappa_scale(|kappa_ref|) * v^2 * delta_err
     ff_nm  = curve_ff_nm(v_true^2 * kappa_ref)
-    demand = ff_nm + P_nm (+ sl_bias)
+    demand = ff_nm + P_nm
   Decision, every CONTROL_HORIZON_S/2 while active:
     target = demand, clipped to t_cap, bridged by relax-dwell in a deep
              measured curve, sign changes gated by the noise guard, moved at
@@ -152,24 +142,15 @@ def on_lat_controller_init(result, lac, CP):
       pass
     return result
 
-  # Plugin params are never read per tick: a file read on controlsd's 100 Hz
-  # thread can cost a control frame under eMMC contention. The import is at
-  # function scope so a missing config.py (install.sh copies it in a later
-  # step) defaults the switch instead of failing the hook module.
-  try:
-    from config import read_plugin_param
-  except Exception:
-    pass
-  # SlopeCompensation is read at each engagement edge in update() (a rare
-  # event, not a per-tick read), so the user can A/B by re-engaging.
-  # Default off; a failed read (incl. read_plugin_param unbound) is off.
-
   # Decision cadence (deviceMotion ticks) and CAN-rate ramp spread: both are half
   # of CONTROL_HORIZON_S, so two decision-and-ramp cycles fit one horizon and
-  # each ramp completes as the next decision lands. Panda enforces wire-rate.
-  DT_DEVICE_MOTION = 0.05                        # one deviceMotion tick (s)
+  # each ramp completes as the next decision lands (6 ticks = 30 CAN frames =
+  # 300 ms: >= 2.5 tau of the rack's ~130 ms response, so the plant has
+  # answered the previous step). Panda enforces wire-rate.
+  DT_DEVICE_MOTION = 0.05                   # one deviceMotion tick (s)
   DT_CAN_TICK = 0.01                        # one CAN tick at 100 Hz (s)
-  ACTION_CADENCE_TICKS_FALLBACK = 5         # state-init only: primes the first decision
+  ACTION_CADENCE_TICKS = max(1, round(0.5 * CONTROL_HORIZON_S / DT_DEVICE_MOTION))
+  SPREAD_FRAMES = ACTION_CADENCE_TICKS * round(DT_DEVICE_MOTION / DT_CAN_TICK)
   # Plant-inversion gain, linear tire regime: tau_Nm = T_CAP_SLOPE * v^2 * delta
   # drives both the target and the authority cap
   #   t_cap = min(STEER_MAX, T_CAP_BASE_NM + T_CAP_SLOPE_BASE*kappa_scale*v^2*|delta_ref|).
@@ -229,7 +210,7 @@ def on_lat_controller_init(result, lac, CP):
     'target_frac': 0.0,        # plant-inversion target set each decision (cadence = CONTROL_HORIZON_S/2)
     'ramp_step': 0.0,          # per-frame torque increment = (target − torque) / spread_frames
     'ramp_frames': 0,          # CAN frames left in current ramp
-    'tick_count': ACTION_CADENCE_TICKS_FALLBACK,  # primed so first deviceMotion tick fires cadence immediately (no engagement gap)
+    'tick_count': ACTION_CADENCE_TICKS,  # deviceMotion ticks since the last decision; primed so the first tick decides
     'action': 'init',          # debug: ramp / relax_dwell / idle / take_up
     'delta_err': 0.0,          # debug: front-wheel-angle error (rad), what controller acts on
     'lat_pub': None,
@@ -244,10 +225,7 @@ def on_lat_controller_init(result, lac, CP):
     'tu_demand': 0.0,        # last decision's target before STEP_MAX (take-up size gate)
     'a_ref': 0.0,            # reference lateral accel v_true^2 * kappa_ref (m/s^2)
     'ff_nm': 0.0,            # curve feed-forward (Nm)
-    'demand_nm': 0.0,        # ff_nm + P_nm (+ sl_bias): what the decision targets
-    'slope': False,          # SlopeCompensation latched at the engagement edge
-    'sl_bias': 0.0,          # learned straight-road torque (Nm); kept across engagements, never persisted
-    'sl_learn': False,       # learn gate open this deviceMotion tick (telemetry)
+    'demand_nm': 0.0,        # ff_nm + P_nm: what the decision targets
     'lane_change': False,    # model runs a lane change this deviceMotion tick (LANE_CHANGE_STATES)
     'wheel_hist': deque(maxlen=YAW_PRED_TICKS + 1),  # wheel angle (deg) at the last deviceMotion ticks
     'kappa_pred': 0.0,       # yaw-predictor curvature added to the P law's measured (1/m)
@@ -257,16 +235,10 @@ def on_lat_controller_init(result, lac, CP):
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = 11
 
-    # Engagement edge: latch the SlopeCompensation switch (read here only, so
-    # the law never changes while pushing); the guard starts uncommitted.
+    # Engagement edge: the guard starts uncommitted.
     if active and not state['was_active']:
-      try:
-        state['slope'] = read_plugin_param('bmw_e9x_e8x', 'SlopeCompensation', '') == '1'
-      except Exception:
-        state['slope'] = False
       state['guard'].reset()
     elif not active:
-      state['slope'] = False
       # Inactive: the law does not run on the state. Torque, target and ramp
       # are zeroed so the next engagement ramps from 0 under STEP_MAX on its
       # first deviceMotion tick instead of jumping to a torque built while the
@@ -277,26 +249,22 @@ def on_lat_controller_init(result, lac, CP):
         state['action'] = state['tu_resume']
     state['was_active'] = active
 
-    # steeringAngleDeg carries a constant alignment offset (~-1.58 deg): the
-    # take-up reads angle deltas only, so it never needs to know it.
-    # getattr: CS is a stub in some test paths.
+    # Steering-side signals, read once (getattr: CS is a stub in some test
+    # paths). steeringAngleDeg (+ = LEFT) carries a constant alignment offset
+    # (~-1.58 deg): the take-up reads angle deltas only, so it never needs to
+    # know it. _gap is column - servo angle: the lash position.
     _angle = float(getattr(CS, 'steeringAngleDeg', 0.0))
+    _gap = float(getattr(CS, 'steeringAngleOffsetDeg', 0.0))
+    _rate = float(getattr(CS, 'steeringRateDeg', 0.0))
+    _pressed = bool(getattr(CS, 'steeringPressed', False))
 
     _sm.update(0)
     lp = _sm['deviceMotion']
     motion_updated = _sm.updated['deviceMotion']
 
-    # deviceMotion tick (20 Hz): measured and desired every tick, a decision every
-    # action_cadence_ticks (6 ticks, 300 ms: >= 2.5 tau of the rack's ~130 ms response,
-    # so the plant has answered the previous step). CAN tick (100 Hz): ramp.
+    # deviceMotion tick (20 Hz): measured and desired every tick, a decision
+    # every ACTION_CADENCE_TICKS. CAN tick (100 Hz): ramp.
     if motion_updated:
-      # Cadence and ramp length, both half of CONTROL_HORIZON_S; spread_frames
-      # is derived from the cadence (5 CAN ticks per deviceMotion tick) so the ramp
-      # ends exactly when the next decision lands (6 ticks = 30 frames = 300 ms).
-      half_horizon = 0.5 * CONTROL_HORIZON_S
-      action_cadence_ticks = max(1, round(half_horizon / DT_DEVICE_MOTION))
-      spread_frames = action_cadence_ticks * int(DT_DEVICE_MOTION / DT_CAN_TICK)
-
       # No filtering here: desired_curvature is already the lane_keeping Arc
       # reference, low-passed upstream. This controller tracks it faithfully.
       state['desired'] = float(desired_curvature)
@@ -323,9 +291,7 @@ def on_lat_controller_init(result, lac, CP):
       # Front-wheel-angle error (rear-axle bicycle model).
       delta_des = math.atan(state['desired'] * L)
       delta_meas = math.atan((state['measured'] + state['kappa_pred']) * L)
-      delta_err_raw = delta_des - delta_meas
-
-      delta_err = delta_err_raw
+      delta_err = delta_des - delta_meas
       state['delta_err'] = delta_err
 
       # Curvature scale for the P term and caps, keyed on |kappa_ref|.
@@ -339,26 +305,13 @@ def on_lat_controller_init(result, lac, CP):
       state['ff_nm'] = curve_ff_nm(a_ref)
       _p_nm = T_CAP_SLOPE_BASE * kappa_scale * v * v * delta_err
 
-      # Slope bias learning (see SL_TAU_S): integrate the P term alone on
-      # straights. The gate never looks at the error's sign.
-      state['sl_learn'] = bool(
-        state['slope'] and active and not getattr(CS, 'steeringPressed', False)
-        and v_true > SL_MIN_V
-        and abs(state['desired']) < SL_KAPPA_DES and abs(state['measured']) < SL_KAPPA_MEAS
-        and abs(a_ref) < SL_AY_MAX
-        and state['takeup'].state != 'taking_up')
-      if state['sl_learn']:
-        state['sl_bias'] = float(np.clip(state['sl_bias'] + (_p_nm / SL_TAU_S) * DT_DEVICE_MOTION,
-                                         -SL_BIAS_MAX_NM, SL_BIAS_MAX_NM))
-
       # The demand the decision targets.
-      state['demand_nm'] = state['ff_nm'] + _p_nm + (state['sl_bias'] if state['slope'] else 0.0)
+      state['demand_nm'] = state['ff_nm'] + _p_nm
 
       # The noise guard judges reversal persistence on the 20 Hz sign of the
-      # whole demand, as an error-equivalent (Direct spec §3): on delta_err
-      # alone a steady small error against the feed-forward or the bias would
-      # hold the target at 0 and drop them.
-      state['guard'].observe(state['demand_nm'] / (T_CAP_SLOPE_BASE * kappa_scale * v * v))
+      # whole demand (Direct spec §3): on delta_err alone a steady small error
+      # against the feed-forward would hold the target at 0 and drop it.
+      state['guard'].observe(state['demand_nm'])
 
       # Relax-dwell: the model's reference dips mid-hairpin while the measured
       # curvature holds (route 3a0 seg 8: 40-50 % for ~1 s; on the Arc
@@ -387,12 +340,11 @@ def on_lat_controller_init(result, lac, CP):
       if state['ramp_frames'] == 0 and state['action'] in ('ramp', 'relax_dwell'):
         state['action'] = 'idle'
 
-      if active and state['tick_count'] >= action_cadence_ticks:
+      if active and state['tick_count'] >= ACTION_CADENCE_TICKS:
         state['tick_count'] = 0
 
         # The demand of this deviceMotion tick, on the FULL error — no on-target
         # band, a sub-friction target is in effect a hold (Direct spec §2).
-        _tu_demand = None   # the decision's demand before the step cap (take-up size gate)
         target_frac = state['demand_nm'] / CCP.STEER_MAX
         state['action'] = 'ramp'
         # Authority cap, v^2*|delta_ref|-scaled and clipped at STEER_MAX:
@@ -417,7 +369,7 @@ def on_lat_controller_init(result, lac, CP):
         # The take-up sizes the reversal on this demand, not on the step-capped
         # target: a zero crossing under STEP_MAX can land a few hundredths
         # past zero and the next decision is already past it.
-        _tu_demand = target_frac
+        state['tu_demand'] = target_frac
         # Per-decision step cap: move at most STEP_MAX toward the target, let
         # the plant respond one cadence, re-measure and step again (route 385
         # seg 27: single 8.3 Nm decisions drove 150 deg/s wheel bursts).
@@ -429,26 +381,26 @@ def on_lat_controller_init(result, lac, CP):
         # 30 km/h (SAT cannot fling the freed wheel, stiction holds it) and a
         # ~3.9 Nm hold otherwise takes ~1 s to shed against the driver's return
         # of the wheel (route 417). Not gated on curvature: kappa_meas collapses
-        # through RELAX_DWELL_KAPPA partway through an exit.
+        # through RELAX_DWELL_KAPPA partway through an exit. The boost ends at
+        # zero: it never carries the torque onto the new side, where the
+        # plain cap bounds the application as at every other speed.
         if (target_frac - state['torque']) * state['torque'] < 0.0:
-          step_max *= float(np.interp(v_true, [LKA_MAX_V, LKA_BLEND_V],
-                                      [UNWIND_STEP_GAIN, 1.0]))
+          shed_max = step_max * float(np.interp(v_true, [LKA_MAX_V, LKA_BLEND_V],
+                                                [UNWIND_STEP_GAIN, 1.0]))
+          step_max = max(step_max, min(shed_max, abs(state['torque'])))
         step = float(np.clip(target_frac - state['torque'], -step_max, step_max))
         target_frac = float(np.clip(state['torque'] + step, -t_cap_frac, t_cap_frac))
 
         state['target_frac'] = target_frac
-        state['tu_demand'] = target_frac if _tu_demand is None else _tu_demand
-        state['ramp_step'] = (target_frac - state['torque']) / spread_frames
-        state['ramp_frames'] = spread_frames
+        state['ramp_step'] = (target_frac - state['torque']) / SPREAD_FRAMES
+        state['ramp_frames'] = SPREAD_FRAMES
 
     # Contact learning (100 Hz, observe only): the servo-column gap under the
     # torque commanded last tick (state['torque'] has not advanced yet).
     # Guarded (ruling R12): an exception here must never break lateral.
-    _gap = float(getattr(CS, 'steeringAngleOffsetDeg', 0.0))
     try:
-      state['learner'].observe(_gap, state['torque'] * CCP.STEER_MAX,
-                               float(getattr(CS, 'steeringRateDeg', 0.0)),
-                               ok=active and not getattr(CS, 'steeringPressed', False))
+      state['learner'].observe(_gap, state['torque'] * CCP.STEER_MAX, _rate,
+                               ok=active and not _pressed)
     except Exception:
       pass
 
@@ -458,7 +410,6 @@ def on_lat_controller_init(result, lac, CP):
     # the remaining ramp re-aims at target_frac from that level.
     _ramp_held = False
     tu = state['takeup']
-    _pressed = bool(getattr(CS, 'steeringPressed', False))
     # Driver override: end the take-up and resume the held ramp (as on
     # handover) — driver-driven SZL motion must not confirm a contact and
     # hand over against the driver. No new take-up fires while pressed.
@@ -548,10 +499,10 @@ def on_lat_controller_init(result, lac, CP):
           'a_ref': float(state['a_ref']),                       # reference lateral accel (m/s^2)
           'relax_ticks': int(state['relax_ticks']),
           # Steering-side signals for drive analysis.
-          'angle': float(getattr(CS, 'steeringAngleDeg', 0.0)),            # wheel angle, deg, + = LEFT (BMW)
-          'servo_gap': float(getattr(CS, 'steeringAngleOffsetDeg', 0.0)),  # column - servo angle, deg: slack/windup
-          'steer_rate': float(getattr(CS, 'steeringRateDeg', 0.0)),
-          'pressed': bool(getattr(CS, 'steeringPressed', False)),
+          'angle': _angle,                                    # wheel angle, deg, + = LEFT (BMW)
+          'servo_gap': _gap,                                  # column - servo angle, deg: slack/windup
+          'steer_rate': _rate,
+          'pressed': _pressed,
           'lat_delay': float(lat_delay) if lat_delay else 0.0,             # s, as given by controlsd
           # Take-up (Direct spec §5). Contacts 0.0 = not known yet this drive.
           'tu_state': state['takeup'].state,                  # right / left (seated) / taking_up / unknown
@@ -561,8 +512,6 @@ def on_lat_controller_init(result, lac, CP):
           'tu_ms': float(state['takeup'].last_ms),            # last take-up duration
           'tu_timeouts': int(state['takeup'].timeouts),       # cumulative take-ups ended by TAKEUP_TIMEOUT_S
           'tu_guarded': int(state['guard'].suppressed),       # cumulative reversals held at 0 by the noise guard
-          'sl_bias': float(state['sl_bias']),                  # learned straight-road torque (Nm)
-          'sl_learn': bool(state['sl_learn']),                 # slope-bias learn gate open
           'kappa_pred': float(state['kappa_pred']),            # yaw predictor, added to measured in the P law (1/m)
         }
         state['lat_pub'].send(payload)

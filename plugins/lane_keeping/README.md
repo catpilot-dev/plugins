@@ -27,7 +27,11 @@ its own; the model still decides where the car goes.
 
 The BMW lateral controller is built for this reference and requires the
 plugin: with it disabled the stock openpilot steering controller runs
-instead. There is no toggle for it in the Driving panel.
+instead. The plugin cannot be switched off; the Driving-panel controls are two
+BMW-only toggles: "Arc Smooth" (default ON; OFF = raw model curvature for supervised
+evaluation of new driving models) and "Model Centring" (default OFF; adds the model's slow
+lane-centring correction on top of the Arc, for action-head models such as Cheddar).
+Both take effect on the next drive; see DESIGN.md.
 
 ## More
 

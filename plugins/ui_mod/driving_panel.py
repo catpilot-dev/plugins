@@ -40,19 +40,18 @@ def _osm_tiles_missing():
 
   Precise: speedlimitd's persisted OsmTilesMissing status (written from live
   tile queries). Coarse fallback when the daemon has never written it: do the
-  tile dirs contain any files at all?
+  offline_hw tile dir contain any files at all? (pfeifer's offline/ dir is
+  no longer read by speedlimitd, so it does not count.)
   """
   v = read_plugin_param('speedlimitd', 'OsmTilesMissing', '')
   if v != '':
     return v == '1'
-  for d in (os.path.join(MEDIA_DIR, '0/osm/offline_hw'),
-            os.path.join(MEDIA_DIR, '0/osm/offline')):
-    try:
-      for _root, _dirs, files in os.walk(d):
-        if files:
-          return False
-    except OSError:
-      pass
+  try:
+    for _root, _dirs, files in os.walk(os.path.join(MEDIA_DIR, '0/osm/offline_hw')):
+      if files:
+        return False
+  except OSError:
+    pass
   return True
 
 
@@ -150,6 +149,18 @@ class DrivingLayout(Widget):
     )
     items.append(self._personality)
 
+    # --- Pace Lift (if plugin enabled) ---
+    if _plugin_enabled('pace_lift'):
+      current = read_plugin_param('pace_lift', 'PaceLiftEnabled') == '1'
+      self._pace_lift = toggle_item(
+        "Pace Lift",
+        "In experimental mode, speeds up toward the speed target when the driving model is slower than it. "
+        "Strength follows Driving Personality: strongest on Aggressive, off on Relaxed.",
+        current,
+        callback=self._on_pace_lift,
+      )
+      items.append(self._pace_lift)
+
     # --- Lane Centering in Turns (if plugin enabled) ---
     if _plugin_enabled('lane_centering'):
       current = read_plugin_param('lane_centering', 'LaneCenteringEnabled') != '0'
@@ -183,7 +194,7 @@ class DrivingLayout(Widget):
 
       current_osm = read_plugin_param('speedlimitd', 'OsmDataIntegration') == '1'
       self._osm_integration = toggle_item(
-        "Mapd/OSM Data Integration",
+        "OSM Data Integration",
         "Use OpenStreetMap speed limits as the base speed limit when available. "
         "OSM data may be unreliable in some regions (e.g. China). Requires "
         "offline map tiles downloaded via Connect-on-Device.",
@@ -191,16 +202,6 @@ class DrivingLayout(Widget):
         callback=self._on_osm_integration,
       )
       items.append(self._osm_integration)
-
-      current_mc = read_plugin_param('speedlimitd', 'MapdCurveLookahead') == '1'
-      self._map_curve = toggle_item(
-        "Map Curve Look-ahead (G/S)",
-        "Slow down for curves ahead on G/S expressways using mapd's map path, "
-        "beyond what the camera can see. Off: the map cap is computed and logged only.",
-        current_mc,
-        callback=self._on_map_curve_lookahead,
-      )
-      items.append(self._map_curve)
 
       if current_osm and _osm_tiles_missing():
         items.append(ListItem(
@@ -256,6 +257,9 @@ class DrivingLayout(Widget):
   def _on_lane_centering(self, state):
     write_plugin_param('lane_centering', 'LaneCenteringEnabled', '1' if state else '0')
 
+  def _on_pace_lift(self, state):
+    write_plugin_param('pace_lift', 'PaceLiftEnabled', '1' if state else '0')
+
   def _on_speed_limit_sign(self, state):
     write_plugin_param('speedlimitd', 'ShowSpeedLimitSign', '1' if state else '0')
 
@@ -264,9 +268,6 @@ class DrivingLayout(Widget):
 
   def _on_osm_integration(self, state):
     write_plugin_param('speedlimitd', 'OsmDataIntegration', '1' if state else '0')
-
-  def _on_map_curve_lookahead(self, state):
-    write_plugin_param('speedlimitd', 'MapdCurveLookahead', '1' if state else '0')
 
   def _on_look_ahead(self, state):
     write_plugin_param('look_ahead', 'LookAheadEnabled', '1' if state else '0')
