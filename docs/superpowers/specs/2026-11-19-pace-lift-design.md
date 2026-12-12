@@ -43,7 +43,7 @@ R1 Hook. catpilot `longitudinal_planner.update`, inside the existing experimenta
   pre-hook value is kept. The hook row is added to catpilot `DESIGN.md`'s hook table.
 R2 Strength by personality: aggressive 0.40, standard 0.20, relaxed 0.0 m/s²; an unknown personality
   gives 0.0. Plugin params: `PaceLiftAggressive`, `PaceLiftStandard` (declared as string params,
-  parsed as float, clamped 0–0.6, defaults above), `PaceLiftEnabled` (bool, default true). Bad or
+  parsed as float, clamped 0–0.6, defaults above), `PaceLiftEnabled` (bool, default false since 2026-12-13: only an explicit '1' enables it). Bad or
   missing strength values fall back to the defaults. A param-reader failure other than a missing file
   counts as disabled, so `PaceLiftEnabled` off cannot silently stop working.
 R3 Law. gap = v_cruise − v_ego (m/s).
@@ -78,7 +78,7 @@ R10 Loading: `hook.py` loads `lift.py` by explicit file path (the `lane_keeping/
   never from sys.path. Params are re-read at most once per second.
 
 R11 Driving panel toggle (user, 2026-11-19): `ui_mod/driving_panel.py` shows a "Pace Lift" toggle right
-  after Personality, only when `_plugin_enabled('pace_lift')`. It reads `PaceLiftEnabled != '0'` and
+  after Personality, only when `_plugin_enabled('pace_lift')`. It reads `PaceLiftEnabled == '1'` (a missing value is off, since 2026-12-13) and
   writes '1'/'0' via `write_plugin_param('pace_lift', 'PaceLiftEnabled', …)` (the Lane Centering
   pattern). Description: "In experimental mode, speeds up toward the speed target when the driving
   model is slower than it. Strength follows Driving Personality: strongest on Aggressive, off on

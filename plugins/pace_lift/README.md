@@ -59,7 +59,7 @@ second, so a change applies within 1 s, also while driving.
 
 | Param | Type | Default | Meaning |
 |---|---|---|---|
-| `PaceLiftEnabled` | bool | true | `0` turns the lift off (Driving panel toggle "Pace Lift") |
+| `PaceLiftEnabled` | bool | false | off by default; only an explicit `1` turns the lift on (Driving panel toggle "Pace Lift"). A missing or empty value counts as off |
 | `PaceLiftAggressive` | string | `0.40` | strength on Aggressive, parsed as float, clamped 0 to 0.6 |
 | `PaceLiftStandard` | string | `0.20` | strength on Standard, same parsing |
 

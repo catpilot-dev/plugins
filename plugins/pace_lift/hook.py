@@ -80,7 +80,7 @@ def _parse_strength(raw, default):
 def _read_params():
   d = _law().STRENGTH_DEFAULT
   try:
-    enabled = read_plugin_param('pace_lift', 'PaceLiftEnabled') != '0'
+    enabled = read_plugin_param('pace_lift', 'PaceLiftEnabled') == '1'
     aggressive = _parse_strength(read_plugin_param('pace_lift', 'PaceLiftAggressive'), d['aggressive'])
     standard = _parse_strength(read_plugin_param('pace_lift', 'PaceLiftStandard'), d['standard'])
   except Exception:

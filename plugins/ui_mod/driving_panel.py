@@ -151,7 +151,7 @@ class DrivingLayout(Widget):
 
     # --- Pace Lift (if plugin enabled) ---
     if _plugin_enabled('pace_lift'):
-      current = read_plugin_param('pace_lift', 'PaceLiftEnabled') != '0'
+      current = read_plugin_param('pace_lift', 'PaceLiftEnabled') == '1'
       self._pace_lift = toggle_item(
         "Pace Lift",
         "In experimental mode, speeds up toward the speed target when the driving model is slower than it. "

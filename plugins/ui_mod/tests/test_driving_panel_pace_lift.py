@@ -23,7 +23,7 @@ DESCRIPTION = ("In experimental mode, speeds up toward the speed target when the
 def test_source_toggle_reads_and_writes_param():
   with open(DRIVING_PANEL) as f:
     src = f.read()
-  assert "read_plugin_param('pace_lift', 'PaceLiftEnabled') != '0'" in src
+  assert "read_plugin_param('pace_lift', 'PaceLiftEnabled') == '1'" in src
   assert "write_plugin_param('pace_lift', 'PaceLiftEnabled'" in src
   assert "_plugin_enabled('pace_lift')" in src
   assert 'callback=self._on_pace_lift' in src
@@ -132,10 +132,17 @@ def test_toggle_reflects_param(panel):
   assert items[_titles(items).index('Pace Lift')].action_item.get_state() is True
 
 
-def test_toggle_missing_param_is_on(panel):
+def test_toggle_missing_param_is_off(panel):
   _install(panel.runtime)
   _, items = panel.build()
-  assert items[_titles(items).index('Pace Lift')].action_item.get_state() is True
+  assert items[_titles(items).index('Pace Lift')].action_item.get_state() is False
+
+
+@pytest.mark.parametrize('raw,on', [('', False), ('0', False), ('true', False), ('1', True)])
+def test_toggle_only_explicit_1_is_on(panel, raw, on):
+  _install(panel.runtime, param=raw)
+  _, items = panel.build()
+  assert items[_titles(items).index('Pace Lift')].action_item.get_state() is on
 
 
 def test_toggle_writes_param(panel):

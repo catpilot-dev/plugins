@@ -24,7 +24,7 @@
   "params": {
     "PaceLiftEnabled": {
       "type": "bool",
-      "default": true,
+      "default": false,
       "label": "Pace Lift",
       "desc": "Lift the e2e accel ask toward the speed target in experimental mode"
     },

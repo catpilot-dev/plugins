@@ -25,6 +25,10 @@ def cfg(tmp_path, monkeypatch):
   monkeypatch.setattr(config, 'PLUGINS_RUNTIME_DIR', str(runtime))
   data = runtime / 'pace_lift' / 'data'
   data.mkdir(parents=True)
+  # Pace Lift is off by default (only an explicit '1' enables it), so the tests
+  # that exercise the lift start from an enabled device. The off-by-default
+  # tests delete this file.
+  (data / 'PaceLiftEnabled').write_text('1')
   return data
 
 
@@ -378,7 +382,23 @@ def test_param_reader_error_disables(hook, monkeypatch):
   assert last_gate(hook) == 'disabled'
 
 
-def test_missing_param_files_use_defaults(hook):
+def test_pace_lift_off_when_param_missing(hook, cfg):
+  (cfg / 'PaceLiftEnabled').unlink()
+  out = build_lift(hook, n=60)
+  assert out == 0.1 and hook._lift == 0.0
+  assert last_gate(hook) == 'disabled'
+
+
+@pytest.mark.parametrize('raw,on', [
+  ('1', True), ('0', False), ('', False), ('true', False), ('on', False), ('2', False), ('01', False),
+])
+def test_pace_lift_on_only_for_explicit_1(hook, cfg, raw, on):
+  (cfg / 'PaceLiftEnabled').write_text(raw)
+  tick(hook)
+  assert (last_gate(hook) != 'disabled') is on
+
+
+def test_missing_strength_files_use_defaults(hook):
   tick(hook)
   assert last_gate(hook) != 'disabled'
   assert hook._pub.sent[-1]['strength'] == pytest.approx(0.40)
@@ -443,7 +463,7 @@ def test_manifest():
   assert m['hooks']['planner.e2e_accel']['priority'] == 50
   assert m['hooks']['device.health_check']['priority'] == 50
   p = m['params']
-  assert p['PaceLiftEnabled']['type'] == 'bool' and p['PaceLiftEnabled']['default'] is True
+  assert p['PaceLiftEnabled']['type'] == 'bool' and p['PaceLiftEnabled']['default'] is False
   assert p['PaceLiftAggressive']['type'] == 'string' and p['PaceLiftAggressive']['default'] == '0.40'
   assert p['PaceLiftStandard']['type'] == 'string' and p['PaceLiftStandard']['default'] == '0.20'
 
