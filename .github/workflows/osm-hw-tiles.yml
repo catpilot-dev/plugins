@@ -24,6 +24,10 @@ on:
         description: 'Build, package and run the gates, but publish and prune nothing'
         type: boolean
         default: false
+      force:
+        description: 'Build even if Geofabrik has nothing newer than the live build'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -40,6 +44,8 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       DRY_RUN: ${{ inputs.dry_run }}
+      # Empty on a scheduled run (no inputs), which the steps treat as false.
+      FORCE: ${{ inputs.force }}
       TOOL: plugins/speedlimitd/tools/publish_hw_tiles.py
       GEOFABRIK_URL: https://download.geofabrik.de/asia/china-latest.osm.pbf
     steps:
@@ -117,6 +123,31 @@ jobs:
             echo "SKIP=$SKIP"
           } >> "$GITHUB_ENV"
 
+      # Skip the whole build when Geofabrik has nothing newer than the live
+      # build's osm_replication (the schedule can fire between extract
+      # refreshes). `curl -sIL` prints one header block per response, redirects
+      # included (china-latest.osm.pbf -> 301 -> 307 -> china-YYMMDD.osm.pbf);
+      # replication_from_headers takes the LAST block, the final 200. `force`
+      # overrides. A dry run ignores a `skip` so it can always test the build.
+      # (No GH_TOKEN here: this step only talks to Geofabrik.)
+      - name: Geofabrik freshness check
+        if: env.SKIP != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSIL --retry 5 --retry-delay 15 "$GEOFABRIK_URL" > "$T/head_headers.txt"
+          LAST_MODIFIED="$(python "$TOOL" replication --headers "$T/head_headers.txt")"
+          DECISION="$(python "$TOOL" freshness --last-modified "$LAST_MODIFIED" \
+            --live-manifest "$T/previous.json" --force "$([ "$FORCE" = true ] && echo true || echo false)")"
+          echo "extract Last-Modified: $LAST_MODIFIED; decision: $DECISION"
+          if [ "$DECISION" = skip ]; then
+            if [ "$DRY_RUN" = true ]; then
+              echo "::notice::dry run: extract not newer than the live build, building anyway to test the pipeline"
+            else
+              echo "SKIP=true" >> "$GITHUB_ENV"
+              echo "::notice::Geofabrik has nothing newer than the live build; no build"
+            fi
+          fi
+
       - name: Download the China extract and verify its md5
         if: env.SKIP != 'true'
         run: |
@@ -126,8 +157,10 @@ jobs:
             -o china-latest.osm.pbf "$GEOFABRIK_URL"
           curl -fSL --retry 5 --retry-delay 15 -o china-latest.osm.pbf.md5 "$GEOFABRIK_URL.md5"
           md5sum -c china-latest.osm.pbf.md5
-          # osm_replication = the extract's Last-Modified response header, which
-          # Geofabrik sets to the data timestamp of the extract.
+          # osm_replication = the Last-Modified of the FINAL response of this
+          # download (-D with -L writes every redirect's block; the tool takes
+          # the last one), which Geofabrik sets to the extract's data
+          # timestamp. It is what the next run's freshness check compares with.
           echo "OSM_REPLICATION=$(python "$GITHUB_WORKSPACE/$TOOL" replication --headers extract_headers.txt)" >> "$GITHUB_ENV"
           ls -l china-latest.osm.pbf
 
