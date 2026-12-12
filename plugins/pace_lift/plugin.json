@@ -1,7 +1,7 @@
 {
   "id": "pace_lift",
   "name": "Pace Lift",
-  "version": "0.11.2",
+  "version": "2026.12.13",
   "type": "hook",
   "author": "catpilot",
   "description": "In experimental mode, lifts the e2e accel ask toward the planner's speed target in proportion to the gap, scaled by driving personality.",
