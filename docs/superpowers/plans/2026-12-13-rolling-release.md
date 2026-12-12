@@ -23,7 +23,11 @@
 
 ## Decisions
 
-- Pace Lift default for this release: _pending user decision_ (on for all brands, or off by default).
+- Pace Lift default for this release: _pending user decision_.
+  - **ON (as on dev):** no code change.
+  - **OFF:** a dev code change first. Set the `plugin.json` default to `'0'` and change hook.py's `!= '0'` test to an
+    explicit `== '1'`. That needs an engineer task with tests, landed on dev before Task 2. A device that already has a
+    stored value keeps it.
 
 ## Goal
 
@@ -87,17 +91,11 @@ shipped (2026-11-09).
   All three ship in one session. Whatever the order, the states the user controls must all be safe:
   - (a) **new catpilot + old plugins + old COD:** the default after `updated` and a reboot. BLOCKING; must be verified.
   - (b) new catpilot + new plugins + old COD: tiles come from pfeifer only, so OSM is missing until COD is updated.
-  - (c) old catpilot + new plugins: the plugins must degrade safely, as below.
-  - Open question for the Director: how do community devices receive the catpilot update? Task 1 finds out. If catpilot
-    reaches devices more slowly than plugins (for example, catpilot needs `updated` plus a reboot, while plugins come via
-    plugind offroad), then dev plugins on old catpilot must degrade safely:
-    - a hook missing from the base means the plugin feature is simply inactive, not a crash;
-    - pace_lift and c3_compat filter are inert.
-
-    Task 1 verifies this.
+  - (c) old catpilot + new plugins: this can last days, because `updated` skips fetches on metered connections for up
+    to 3 days. A hook missing from the base must leave the feature inactive, not crash it.
 - **R2. OSM continuity:** devices whose only tiles are pfeifer `offline/` lose OSM limits once the new speedlimitd lands,
-  until they download `offline_hw` through the new COD. The release notes must say so. The new COD must reach them; COD
-  self-updates to the newest `v0.11.2-*`.
+  until they download `offline_hw` through the new COD. The release notes must say so. The new COD reaches them when the user clicks
+  COD's update, which offers the newest `v0.11.2-*`.
 - **R3.** Every changed plugin's `plugin.json` version is `2026.12.DD`; unchanged plugins keep theirs.
 - **R4. Tests:** the plugins suite passes on the merged release branch; catpilot hook tests pass; COD pytest and vitest
   pass; the COD tarball is built from the tag (`make_release.sh`).
@@ -135,7 +133,7 @@ shipped (2026-11-09).
    - catpilot: verify the ff and run the hook tests.
    - plugins: merge dev into `release-v0.11.2`; bump versions for changed plugins only, by diffing each plugin dir
      between the release and dev; run the full suite.
-   - COD: build the tarball from dev with `make_release.sh` and run the suites.
+   - COD: run the suites and a trial `make_release.sh` build. The shipped tarball is rebuilt on cut day at the tag.
    - Draft release notes for the plugins and COD GitHub releases. A catpilot release entry is optional; propose one.
 
    Verification: test output, the list of version bumps with reasons, the tarball md5 against the tree.
@@ -148,8 +146,8 @@ shipped (2026-11-09).
      parked.
 
    Required.
-   - **Sequence:** old release heads, then (a) new catpilot only (the `updated`-style swap plus a reboot), then a COD
-     click, then a plugins click, giving the new release.
+   - **Sequence:** old release heads, then (c) new plugins on old catpilot, then back to the old heads, then (a) new
+     catpilot only (the `updated`-style swap plus a reboot), then a COD click, then a plugins click, giving the new release.
    - **Pass criteria at each state:**
      - boots to the onroad-capable UI with no plugind / manager crash loop;
      - parked ignition-on engage works;
@@ -163,10 +161,10 @@ shipped (2026-11-09).
      the C3 back on dev.
 4. **Gate 2: Director** reviews the evidence.
 5. **Publish (PM, user go):**
-   1. push catpilot `release-v0.11.2` (ff);
-   2. push plugins `release-v0.11.2` and the tag `2026.12.DD`;
-   3. create the plugins GitHub release;
-   4. publish COD release `v0.11.2-2026.12.DD`.
+   1. check that `osm-hw-latest/manifest.json` is live;
+   2. build the COD tarball at the tagged commit on cut day and publish COD release `v0.11.2-2026.12.DD`;
+   3. push plugins `release-v0.11.2` and the tag `2026.12.DD`, then create the plugins GitHub release;
+   4. push catpilot `release-v0.11.2` (ff).
 
    Then verify: `install.catpilot.dev/` still serves `release-v0.11.2`; COD on a device sees the new tag; the plugins
    update_checker sees the new head. Also update `docs/RELEASE_PROCESS.md` with the exception.
@@ -174,7 +172,7 @@ shipped (2026-11-09).
 ## Risks
 
 - **Driving-behaviour changes reach 3X/4 users:** the modeld curvature thresholds, the gas-override boost removal and Pace
-  Lift. Their field verification is on one C3 / BMW only. Pace Lift default: confirm it is off or opt-in.
+  Lift. Their field verification is on one C3 / BMW only. Pace Lift default: see Decisions.
 - **Non-China users lose OSM speed limits** (mapd and pfeifer are both gone). The user accepted this; it must be stated
   plainly in the notes.
 - **Update-path skew** between catpilot and plugins (R1).
