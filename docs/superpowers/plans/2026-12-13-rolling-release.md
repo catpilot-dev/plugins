@@ -177,3 +177,21 @@ shipped (2026-11-09).
 - **Update-path skew** between catpilot and plugins (R1).
 - **The catpilot rule exception** sets a precedent; record it in RELEASE_PROCESS.md.
 - **Cost:** none (GitHub only).
+
+## Task 1 result (2026-12-13)
+
+No cell is UNSAFE; this comes from static analysis plus install.sh simulations.
+- **(a)** is SAFE on C3, 3X and 4.
+  - On the C3, the `updated` swap drops the boot patches and the build artifacts. The first boot re-patches and rebuilds
+    with scons; the time is unmeasured.
+  - There is no automatic fallback if the build fails.
+  - The swap was last seen on 0.11.1. Task 3 must time it.
+- **(b)** is DEGRADED: no OSM limits until COD is updated and tiles are downloaded.
+- **(c)** is DEGRADED: the SSD guard and Pace Lift are inert.
+- **Rollback in the R5 order** is SAFE after reboots.
+  - A plugins-only revert leaves `pace_lift` active, so the runbook adds `.disabled`.
+  - The mapd migration is reversible: old install.sh re-installs mapd. mapd `data/` is lost.
+- **Notes:**
+  - "reboot required" goes in the release notes: plugind respawns the deleted mapd until a reboot;
+  - the cut-day check must confirm there are no new LFS blobs;
+  - COD's fetch timeout is 15 s, against a 2.6 MiB fetch.
