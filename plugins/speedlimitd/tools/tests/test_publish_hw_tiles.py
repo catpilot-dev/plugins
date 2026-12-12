@@ -381,3 +381,75 @@ def test_cli_workflow_decisions(tmp_path, capsys):
   hdr.write_text('HTTP/2 200\r\nlast-modified: Thu, 10 Dec 2026 21:21:45 GMT\r\n\r\n')
   assert pub.main(['replication', '--headers', str(hdr)]) == 0
   assert capsys.readouterr().out.strip() == '2026-12-10T21:21:45Z'
+
+
+# ---- Geofabrik freshness --------------------------------------------------------
+
+def _live(osm_replication='2026-12-10T23:52:11Z', build='2026.12.12'):
+  m = _manifest(3, build=build)
+  m['osm_replication'] = osm_replication
+  return m
+
+
+def test_freshness_first_build_builds():
+  assert pub.freshness_decision('2026-12-12T00:19:26Z', None, False) == 'build'
+
+
+def test_freshness_newer_builds():
+  assert pub.freshness_decision('2026-12-12T00:19:26Z', _live(), False) == 'build'
+  # one second newer is enough
+  assert pub.freshness_decision('2026-12-10T23:52:12Z', _live(), False) == 'build'
+
+
+def test_freshness_same_or_older_skips():
+  assert pub.freshness_decision('2026-12-10T23:52:11Z', _live(), False) == 'skip'
+  assert pub.freshness_decision('2026-12-01T00:00:00Z', _live(), False) == 'skip'
+
+
+def test_freshness_force_builds():
+  assert pub.freshness_decision('2026-12-10T23:52:11Z', _live(), True) == 'build'
+  assert pub.freshness_decision('2026-12-01T00:00:00Z', _live(), True) == 'build'
+
+
+def test_freshness_unusable_live_replication_builds():
+  # cannot prove the extract is not newer -> build, never skip
+  assert pub.freshness_decision('2026-12-12T00:19:26Z', _live(osm_replication='garbage'), False) == 'build'
+  live = _live()
+  del live['osm_replication']
+  assert pub.freshness_decision('2026-12-12T00:19:26Z', live, False) == 'build'
+
+
+def test_replication_takes_last_header_block():
+  hdr = ('HTTP/2 301\r\nlocation: /asia/china/china-latest.osm.pbf\r\nLast-Modified: Mon, 01 Jan 2024 00:00:00 GMT\r\n\r\n'
+         'HTTP/2 307\r\nlocation: /asia/china/china-261211.osm.pbf\r\n\r\n'
+         'HTTP/2 200\r\ncontent-length: 5\r\nLast-Modified: Sat, 12 Dec 2026 00:19:26 GMT\r\n\r\n')
+  assert pub.replication_from_headers(hdr) == '2026-12-12T00:19:26Z'
+  # a Last-Modified on an earlier redirect block must not leak into a final
+  # response that has none
+  hdr = ('HTTP/2 301\r\nLast-Modified: Sat, 12 Dec 2026 00:19:26 GMT\r\n\r\n'
+         'HTTP/2 200\r\ncontent-length: 5\r\n\r\n')
+  with pytest.raises(ValueError):
+    pub.replication_from_headers(hdr)
+  # trailing blank lines after the final block are tolerated; LF-only too
+  assert pub.replication_from_headers('HTTP/2 200\nlast-modified: Sat, 12 Dec 2026 00:19:26 GMT\n\n\n') \
+      == '2026-12-12T00:19:26Z'
+
+
+def test_cli_freshness(tmp_path, capsys):
+  live = tmp_path / 'live.json'
+  live.write_text(json.dumps(_live()))
+  base = ['freshness', '--last-modified']
+  assert pub.main(base + ['2026-12-12T00:19:26Z', '--live-manifest', str(live), '--force', 'false']) == 0
+  assert capsys.readouterr().out.strip() == 'build'
+  assert pub.main(base + ['2026-12-10T23:52:11Z', '--live-manifest', str(live), '--force', 'false']) == 0
+  cap = capsys.readouterr()
+  assert cap.out.strip() == 'skip'
+  assert 'not newer than live build 2026.12.12 (2026-12-10T23:52:11Z); nothing to do. Use force to rebuild.' in cap.err
+  assert pub.main(base + ['2026-12-10T23:52:11Z', '--live-manifest', str(live), '--force', 'true']) == 0
+  assert capsys.readouterr().out.strip() == 'build'
+  assert pub.main(base + ['2026-12-10T23:52:11Z', '--none', '--force', 'false']) == 0
+  assert capsys.readouterr().out.strip() == 'build'
+  # a previous.json holding null means first build
+  live.write_text('null')
+  assert pub.main(base + ['2026-12-10T23:52:11Z', '--live-manifest', str(live), '--force', 'false']) == 0
+  assert capsys.readouterr().out.strip() == 'build'

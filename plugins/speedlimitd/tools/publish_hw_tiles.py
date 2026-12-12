@@ -18,6 +18,7 @@ Subcommands (all print failures on stderr and exit 1 on a failed check):
   release-state --returncode N --stderr-file F   (gh release view -> exists|absent)
   rerun       --build B --tag-state exists|absent --previous P   (stop|recreate|create)
   replication --headers H                        (extract Last-Modified -> ISO UTC)
+  freshness   --last-modified ISO (--live-manifest P | --none) --force true|false   (build|skip)
 
 Pure stdlib except the smoke gates, which parse tiles with pycapnp.
 """
@@ -341,22 +342,52 @@ def rerun_decision(tag_exists: bool, live_manifest: dict | None, new_build: str)
 def replication_from_headers(headers_text: str) -> str:
   """ISO-8601 UTC timestamp from the extract's Last-Modified response header.
 
-  Geofabrik sets Last-Modified to the extract's data timestamp. With redirects
-  the headers file holds several response blocks; the last header wins.
+  Geofabrik sets Last-Modified to the extract's data timestamp. `curl -L -D`
+  (and `curl -sIL`) emit one header block per response, redirects included;
+  only the LAST block (the final response) counts, so a Last-Modified on an
+  earlier redirect can never be picked up.
   """
+  from datetime import timezone
   from email.utils import parsedate_to_datetime
+  blocks = [b for b in re.split(r'\r?\n[ \t]*\r?\n', headers_text) if b.strip()]
   value = None
-  for line in headers_text.splitlines():
-    if line.lower().startswith('last-modified:'):
-      value = line.split(':', 1)[1].strip()
+  if blocks:
+    for line in blocks[-1].splitlines():
+      if line.lower().startswith('last-modified:'):
+        value = line.split(':', 1)[1].strip()
   if not value:
-    raise ValueError('no Last-Modified header in the extract download')
+    raise ValueError('no Last-Modified header in the final response of the extract download')
   try:
     dt = parsedate_to_datetime(value)
   except (TypeError, ValueError) as e:
     raise ValueError(f'unparseable Last-Modified {value!r}') from e
-  from datetime import timezone
   return dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _parse_iso_utc(value):
+  from datetime import datetime, timezone
+  try:
+    dt = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+  except ValueError:
+    return None
+  return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def freshness_decision(extract_last_modified_iso: str, live_manifest: dict | None, force: bool) -> str:
+  """'build' or 'skip' for the monthly run.
+
+  build when forced, when there is no live manifest (first build), or when the
+  Geofabrik extract is strictly newer than the live build's osm_replication.
+  A live osm_replication that is missing or unparseable cannot prove the extract
+  is not newer, so it also builds. Anything else is skip.
+  """
+  if force or not live_manifest:
+    return 'build'
+  live = _parse_iso_utc(live_manifest.get('osm_replication'))
+  extract = _parse_iso_utc(extract_last_modified_iso)
+  if live is None or extract is None:
+    return 'build'
+  return 'build' if extract > live else 'skip'
 
 
 # ---- CLI ---------------------------------------------------------------------
@@ -445,6 +476,13 @@ def main(argv=None) -> int:
   p = sub.add_parser('replication', help='prints the extract timestamp from curl -D headers')
   p.add_argument('--headers', required=True)
 
+  p = sub.add_parser('freshness', help='prints build|skip: is the Geofabrik extract newer than the live build?')
+  p.add_argument('--last-modified', required=True, help='extract timestamp, ISO UTC (see `replication`)')
+  g = p.add_mutually_exclusive_group(required=True)
+  g.add_argument('--live-manifest', help='file written by `previous` (live manifest or null)')
+  g.add_argument('--none', action='store_true', help='no live manifest (first build)')
+  p.add_argument('--force', required=True, choices=['true', 'false'])
+
   a = ap.parse_args(argv)
 
   if a.cmd == 'package':
@@ -497,6 +535,14 @@ def main(argv=None) -> int:
         print(replication_from_headers(f.read()))
     except ValueError as e:
       return _fail([str(e)])
+    return 0
+  if a.cmd == 'freshness':
+    live = None if a.none else _load_json(a.live_manifest)
+    decision = freshness_decision(a.last_modified, live, a.force == 'true')
+    if decision == 'skip':
+      print(f"Geofabrik extract {a.last_modified} is not newer than live build {live.get('build')} "
+            f"({live.get('osm_replication')}); nothing to do. Use force to rebuild.", file=sys.stderr)
+    print(decision)
     return 0
   return 2
 
