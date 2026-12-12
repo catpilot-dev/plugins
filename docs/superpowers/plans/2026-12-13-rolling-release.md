@@ -13,8 +13,7 @@
   It is now the primary blocking cell, checked on the C3 first. Known suspect: the release `boot_patch.sh` still fills
   `/data/pip_packages`, which the new launcher drops from PYTHONPATH.
 - **The C3 dry run (Task 3) is REQUIRED.** It has pass criteria and a recorded restore procedure.
-- **Pace Lift defaults ON** (`PaceLiftEnabled` defaults true, with no brand gate, and new plugins install enabled). This
-  is a user decision, recorded under Decisions.
+- **Pace Lift defaulted ON on dev.** The user chose **OFF** for the release; done in dev 1af581e (see Decisions).
 - **Rollback order** is defined in R5, and Task 3 proves it.
 - **COD publishes BEFORE plugins:** one COD click applies COD and then plugins, so nobody gets the new speedlimitd without
   the tile manager. Before COD publishes, `osm-hw-latest/manifest.json` must be live.
