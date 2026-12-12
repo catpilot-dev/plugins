@@ -23,7 +23,7 @@
 
 ## Decisions
 
-- Pace Lift default for this release: _pending user decision_.
+- Pace Lift default for this release: **OFF** (user, 2026-12-13). The engineer task (Task 0) lands on dev before Task 2.
   - **ON (as on dev):** no code change.
   - **OFF:** a dev code change first. Set the `plugin.json` default to `'0'` and change hook.py's `!= '0'` test to an
     explicit `== '1'`. That needs an engineer task with tests, landed on dev before Task 2. A device that already has a
