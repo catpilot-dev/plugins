@@ -195,3 +195,44 @@ No cell is UNSAFE; this comes from static analysis plus install.sh simulations.
   - "reboot required" goes in the release notes: plugind respawns the deleted mapd until a reboot;
   - the cut-day check must confirm there are no new LFS blobs;
   - COD's fetch timeout is 15 s, against a 2.6 MiB fetch.
+
+## Task 3 result (2026-12-13, C3 dry run)
+
+Local channel on the C3: bare repos holding `release-v0.11.2`, moved per stage; old COD v0.11.2 tarball
+installed, its releases URL pointed at a local fake API serving the trial tarball. 5 reboots.
+
+| Stage | Result |
+|---|---|
+| Old heads (catpilot d82af87dba, plugins ef8c84f, COD v0.11.2) | old install.sh 1.2 s |
+| (c) new plugins on old catpilot, panel path (fetch + reset + install.sh) | 1.7 s total; mapd migration removed mapd + slots + services; boot clean, plugind/UI stable, no plugin errors |
+| R5 plugins revert (revert 2ee7f15 + `-m 1` bf48385 + pace_lift stub with `.disabled`) | 2.9 s; mapd reinstalled `.enforced`, `mapdOut` 20 Hz alive; pace_lift disabled; tree = ef8c84f except pace_lift/ |
+| (a) real `updated` fetch (SIGHUP) of df8e4dc21a, reboot | fetch + finalize ~3 min; swap ran on 0.11.2; boot patches re-applied; scons rebuild ~1.5 min (cache hits); old plugins healthy on new catpilot |
+| COD click on old COD (fake API) | apply 2.3 s: COD -> 0.11.2-2026.12.13, plugins -> 2ee7f15; new tile manager sees the 27 installed cells as current; reboot clean; Pace Lift fresh default 0; SSD files present; mapd services 0 |
+| Restore | dev heads, origins, DisableUpdates=1, POP onnx restored (POP pkl active), PaceLiftEnabled=1, rootfs ro |
+
+Findings:
+- **A. Custom driving model reverts to stock after a catpilot update.** The updated swap resets the tree's
+  `driving_supercombo.onnx` to the shipped file; in state (a) the stock compiled pkl was active while the tracker
+  still said POP. Pre-existing update-path behaviour, but this is the first `updated` catpilot release on the
+  0.11.2 channel. Release note: "If you use Model Selector, re-select your model after updating." (A model_selector
+  fix is out of scope.)
+- **B.** Old install.sh at boot on the new catpilot injected the mapd services twice (duplicate dict keys, same
+  values; harmless). The new install.sh removes all of them.
+- **C.** Old COD's self-restart hit one `Address already in use`; the service wrapper respawned it within ~6 s.
+- **D.** A revert stub's `pace_lift/.disabled` survives a later re-release (install.sh keeps flags). Safe
+  direction; note in the runbook.
+- **Not done:** parked ignition-on engage per stage (needs the user in the car). The release code equals the dev
+  code the user drives daily, except the Pace Lift default and the version strings.
+
+## Gate 2 (Director, 2026-12-13): REVISE, narrow
+
+Release candidates sound, no rework. Before Task 5:
+1. State (a) on-car check (catpilot df8e4dc21a + plugins ef8c84f, ignition on, parked): fingerprint, no
+   persistent startup alerts, speedlimitd/bus_logger start once, one engage/disengage, zero `hook '…' failed`
+   in swaglog, mapd count in services.py stable across two boots; then restore. Or the user waives it.
+2. Finding A note lines: DONE (catpilot + plugins notes).
+3. Runbook: revert order 2ee7f15 then merge, finding D, stage only `.disabled`, moved into the repo: DONE
+   (docs/releases/2026.12.13/, dev 77f054b).
+4. Ship the tested COD tarball (md5 5f2f21bd…, tag at 7cc29d4), saved at
+   connect-on-device/dist/tested-2026.12.13/. All version strings stay 2026.12.13 whatever the cut day.
+If done with rc heads unchanged: APPROVE for Task 5 without resubmitting.
