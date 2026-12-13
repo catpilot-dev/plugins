@@ -71,7 +71,7 @@ does, those two features are present but inactive; nothing else is affected.
 
 ## Rolling back
 
-Revert catpilot first, then plugins. See docs/releases/2026.12.13/rollback-runbook.md.
+Revert catpilot first, then plugins. See the [rollback runbook](https://github.com/catpilot-dev/plugins/blob/dev/docs/releases/2026.12.13/rollback-runbook.md).
 
 Plugin versions bumped to 2026.12.13: bmw_e9x_e8x, c3_compat, lane_keeping,
 model_selector, pace_lift, speedlimitd, ui_mod. Unchanged: bus_logger,

@@ -86,6 +86,25 @@ features. Anything that needs a new hook call site or other catpilot-repo
 change waits for the next major release. The architecture enforces this:
 plugins can only reach hooks that exist in the installed base.
 
+### Exception: catpilot rolling update 2026.12.13
+
+The user chose to move catpilot's `release-v0.11.2` forward (a fast-forward of
+nine commits from `dev`: two new hook call sites, `selfdrived.not_running_filter`
+and `planner.e2e_accel`, plus framework cleanup and two upstream ports) together
+with plugins and COD `2026.12.13`. This is an explicit exception to the rule
+above, not a new cadence. What it took:
+
+- Ship order COD -> plugins -> catpilot, so one COD click never brings the new
+  speedlimitd without the tile manager.
+- Every update-path state was checked: catpilot is applied by openpilot's
+  updater at the next reboot without a click, plugins and COD only on a click.
+- A device dry run on the C3 (old heads -> new plugins -> revert -> real
+  `updated` swap -> COD click) and a rollback runbook
+  (`docs/releases/2026.12.13/rollback-runbook.md`): revert catpilot first, then
+  plugins; never force-push a channel branch.
+- The `updated` swap resets tracked files, so a Model Selector user's driving
+  model returns to the shipped one; the release notes must say so.
+
 ## Open items
 
 - ~~catpilot's GitHub default branch (`main`) still shows the pre-0.11 lineage~~
