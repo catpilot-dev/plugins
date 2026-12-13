@@ -240,3 +240,12 @@ If done with rc heads unchanged: APPROVE for Task 5 without resubmitting.
 User decisions after gate 2 (2026-12-13): the state (a) on-car check is **waived** (user); finding A (note now,
 Model Selector fix later) and the static/offroad-only coverage of (c) and the 3X/4 paths are **accepted**. With
 items 2–4 done and the rc heads unchanged, gate 2 counts as APPROVE. Task 5 still needs the user's go.
+
+## Task 5: PUBLISHED 2026-12-13
+
+- osm-hw-latest manifest live (build 2026.12.12, 310 cells).
+- COD release v0.11.2-2026.12.13 at 7cc29d4, tested tarball (download md5 5f2f21bd… verified); COD's channel pick lists it first.
+- plugins: dev pushed (40f8d56, pre-push suite 1476 passed); release-v0.11.2 ef8c84f -> 2ee7f15; tag 2026.12.13; GitHub release created.
+  Shallow fetch ef8c84f -> 2ee7f15 from GitHub: 4.4 s on the dev PC (COD limit 15 s).
+- catpilot: release-v0.11.2 d82af87dba -> df8e4dc21a (fast-forward). No catpilot GitHub release (optional, not created).
+- Installer stable pointer still release-v0.11.2. RELEASE_PROCESS.md records the exception (dev 40f8d56).
