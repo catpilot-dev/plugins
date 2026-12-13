@@ -236,3 +236,7 @@ Release candidates sound, no rework. Before Task 5:
 4. Ship the tested COD tarball (md5 5f2f21bd…, tag at 7cc29d4), saved at
    connect-on-device/dist/tested-2026.12.13/. All version strings stay 2026.12.13 whatever the cut day.
 If done with rc heads unchanged: APPROVE for Task 5 without resubmitting.
+
+User decisions after gate 2 (2026-12-13): the state (a) on-car check is **waived** (user); finding A (note now,
+Model Selector fix later) and the static/offroad-only coverage of (c) and the 3X/4 paths are **accepted**. With
+items 2–4 done and the rc heads unchanged, gate 2 counts as APPROVE. Task 5 still needs the user's go.
