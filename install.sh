@@ -45,6 +45,9 @@ err()  { echo "[install] ERROR: $*" >&2; exit 1; }
 # overlay_cereal below). Function definitions only.
 # shellcheck source=install.d/mapd_migration.sh
 source "$SCRIPT_DIR/install.d/mapd_migration.sh"
+# pyzmq delivery for the plugin bus (ensure_pyzmq, called before the final restart signal).
+# shellcheck source=install.d/pyzmq_check.sh
+source "$SCRIPT_DIR/install.d/pyzmq_check.sh"
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -381,6 +384,9 @@ restore_removed_overlays() {
 if ! $DRY_RUN; then
   restore_removed_overlays
 fi
+
+# pyzmq for the plugin bus: openpilot 1.0 dropped it from its lock (no-op when it matches)
+ensure_pyzmq
 
 # Clear stale .pyc caches for all overlaid directories
 if ! $DRY_RUN; then
