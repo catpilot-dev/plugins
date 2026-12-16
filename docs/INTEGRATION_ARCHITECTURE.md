@@ -199,19 +199,18 @@ openpilot manager
 
 Comma 3 hardware compatibility for AGNOS 12.8. Device filter: `tici`.
 
-**boot_patch.sh** (sourced by the launcher after the plugin install, before the build; openpilot 0.11.2 and above):
+**boot_patch.sh** (sourced by the launcher after the plugin install, before the build; openpilot 1.0; comma three only, a no-op on any other device):
 1. pycapnp pin and cache symlinks: `~/.cache/pip` + `~/.cache/tinygrad` → `/data/cache/` (100MB /home overlay)
-2. **venv_sync.py**: sync Python packages against local `uv.lock` (cached, <100ms when unchanged)
-3. Display on DRM: Adreno-linked raylib backend, Weston stopped, `NO_MASTER=1`
-4. PATH + PYTHONPATH for the scons build
-5. F4 panda: Python library, pandad.py, SPI disabled (USB-only), native USB transport and health packet
-6. Compiled comma three support: AR0231 camera sensor, Venus encoder wait, kernel UAPI headers, `tici` device type
+2. **venv_sync.py**: sync Python packages against local `uv.lock` (nanobind, `raylib_nb`, Cython, pyzmq, ...; cached, <100ms when unchanged; offline-safe)
+3. GPU/ION/DSP device permissions; display on DRM: Weston stopped (`NO_MASTER=1` comes from `launch_env.sh`)
+4. F4 panda: Python library, pandad.py, SPI disabled (USB-only), native USB transport (with the unplug check) and health packet
+5. Compiled comma three support: AR0231 camera sensor, Venus encoder wait, kernel UAPI headers, `tici` device type, the modem process
 
 Details per section: `plugins/c3_compat/DESIGN.md`.
 
 **venv_sync.py**:
 - Parses `uv.lock` TOML, walks dependency graph, filters PEP 508 markers
-- `--runtime-only` mode: 62 packages (boot default)
+- `--runtime-only` mode (boot default): runtime dependencies, the `comma-deps-*` wheels and `msgq-ipc`'s build extra
 - Hash cache at `plugin_data_dir("c3_compat") / ".venv_synced_hash"`
 
 ---

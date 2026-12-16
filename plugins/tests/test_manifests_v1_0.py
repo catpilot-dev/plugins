@@ -20,8 +20,7 @@ MANIFEST_PY = CAT_OP / 'selfdrive' / 'plugins' / 'manifest.py'
 if not MANIFEST_PY.is_file():
   pytest.skip(f'sibling catpilot checkout not found at {CAT}', allow_module_level=True)
 
-# c3_compat is retargeted to 1.0 separately (T4); every other plugin must be ready now.
-V1_PLUGINS = sorted(p.name for p in PLUGINS.iterdir() if (p / 'plugin.json').is_file() and p.name != 'c3_compat')
+V1_PLUGINS = sorted(p.name for p in PLUGINS.iterdir() if (p / 'plugin.json').is_file())
 ALL_PLUGINS = sorted(p.name for p in PLUGINS.iterdir() if (p / 'plugin.json').is_file())
 CALL_RE = re.compile(r"""(?:hooks\.run|hook_allows)\(\s*['"]([a-z0-9_.]+)['"]""")
 

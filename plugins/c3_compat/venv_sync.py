@@ -56,6 +56,15 @@ TARGET_ARCH = "aarch64"
 # commaai/dependencies wheels (native libs SConstruct imports) — always synced, even from optional groups
 NATIVE_DEPS_PREFIX = "comma-deps-"
 
+# The lock entry for openpilot itself (editable '.'): the root of the dependency walk
+ROOT_PACKAGE = "openpilot"
+
+# Workspace packages that scons builds from source on the device (v1.0: msgq became a nanobind
+# extension). They sit in openpilot's optional `submodules` group, but their `build` extra
+# (nanobind, scons) is needed to build, so a runtime-only walk follows exactly that extra.
+BUILD_INPUT_PACKAGES = {"msgq-ipc"}
+BUILD_EXTRA = "build"
+
 # pip install of one wheel on the C3: numpy took > 120 s on UFS (0.11.2 upgrade)
 PIP_INSTALL_TIMEOUT_S = 600
 
@@ -127,6 +136,10 @@ class PackageInfo:
 def _wheel_matches_target(url: str) -> bool:
     """Check if a wheel URL is compatible with C3 (cp312 + aarch64 + linux, or py3-none-any)."""
     filename = url.rsplit("/", 1)[-1]
+
+    # AGNOS is glibc: a musl wheel carries "aarch64" and "linux" too but cannot be imported
+    if "musllinux" in filename:
+        return False
 
     # Pure-python wheels work everywhere
     if "py3-none-any" in filename or "py2.py3-none-any" in filename:
@@ -303,7 +316,11 @@ def _walk_deps(packages: dict, needed: set, root: str | None = None,
     If include_optional=False, skip optional-dependencies (dev/testing/docs/tools)
     and only walk runtime dependencies.
     """
-    # Find root package (the one with optional-dependencies — usually 'openpilot')
+    # Find root package. openpilot's own lock entry is named 'openpilot'; the older heuristic
+    # (first package with optional-dependencies) picks msgq-ipc on a v1.0 lock, which sorts
+    # before it and also has a `build` extra, and the walk then covers one package.
+    if root is None and ROOT_PACKAGE in packages:
+        root = ROOT_PACKAGE
     if root is None:
         for candidate in packages:
             if packages[candidate].get("opt_deps"):
@@ -338,10 +355,16 @@ def _walk_deps(packages: dict, needed: set, root: str | None = None,
                 for dep in group_deps:
                     dep_name = dep["name"]
                     marker = dep.get("marker", "")
-                    if not include_optional and not dep_name.startswith(NATIVE_DEPS_PREFIX):
+                    if not include_optional and not (dep_name.startswith(NATIVE_DEPS_PREFIX)
+                                                     or dep_name in BUILD_INPUT_PACKAGES):
                         continue
                     if _marker_applies_to_c3(marker) and dep_name not in needed:
                         queue.append(dep_name)
+        elif name in BUILD_INPUT_PACKAGES:
+            for dep in pkg["opt_deps"].get(BUILD_EXTRA, []):
+                dep_name = dep["name"]
+                if _marker_applies_to_c3(dep.get("marker", "")) and dep_name not in needed:
+                    queue.append(dep_name)
 
 
 class PackageAction:
@@ -432,10 +455,31 @@ def _pip_spec(act: PackageAction) -> str:
     return act.wheel_url
 
 
+# pip's stderr when the network is the problem (offline boot, DNS down, captive portal): one such
+# failure means every further download would fail the same way, after the same retries.
+NETWORK_ERROR_MARKERS = (
+    "failed to establish a new connection", "temporary failure in name resolution",
+    "name or service not known", "network is unreachable", "no route to host",
+    "max retries exceeded", "connection refused", "connection reset", "connection broken",
+    "timed out", "connectionerror", "proxyerror", "ssl: ", "sslerror",
+)
+
+# per download: pip's own socket timeout and retry count (its defaults are 15 s and 5 retries,
+# minutes per package when offline); a slow link still gets PIP_INSTALL_TIMEOUT_S overall
+PIP_NETWORK_ARGS = ("--timeout", "15", "--retries", "1")
+
+
+def is_network_error(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(m in low for m in NETWORK_ERROR_MARKERS)
+
+
 def install_packages(actions: list[PackageAction], dry_run: bool = False) -> dict:
     """Install packages into the AGNOS 12.8 venv.
 
-    Remounts root rw, pip installs wheels, remounts ro.
+    Remounts root rw, pip installs wheels, remounts ro (always, also on an unexpected error).
+    The first network failure stops the pass: the remaining packages are reported as skipped
+    (offline: true) and the next boot tries again; nothing here ever blocks the boot for long.
     Returns summary dict.
     """
     if not actions:
@@ -443,6 +487,8 @@ def install_packages(actions: list[PackageAction], dry_run: bool = False) -> dic
 
     installed = []
     failed = []
+    skipped = []
+    offline = False
 
     if dry_run:
         for act in actions:
@@ -459,43 +505,52 @@ def install_packages(actions: list[PackageAction], dry_run: bool = False) -> dic
     # Use a tmpdir on the same filesystem as the venv to avoid cross-device link errors
     # (AGNOS /tmp is a 150MB tmpfs — pip can't os.rename() from tmpfs to root ext4)
     pip_tmpdir = "/usr/local/tmp/pip"
-    subprocess.run(["sudo", "mkdir", "-p", pip_tmpdir], capture_output=True, timeout=5)
+    try:
+        subprocess.run(["sudo", "mkdir", "-p", pip_tmpdir], capture_output=True, timeout=5)
 
-    # pip_env: set TMPDIR on the root filesystem, keep PATH for pip to find itself
-    pip_env = {**os.environ, "TMPDIR": pip_tmpdir}
+        # pip_env: set TMPDIR on the root filesystem, keep PATH for pip to find itself
+        pip_env = {**os.environ, "TMPDIR": pip_tmpdir}
 
-    for act in actions:
-        log.info("  Installing %s==%s (%s)", act.name, act.needed_version, act.action)
-        try:
-            # sudo required: venv is root-owned on read-only root filesystem
-            # No --target: install into venv normally so dist-info gets updated correctly
-            cmd = ["sudo", "-E", VENV_PIP, "install",
-                   "--no-deps", "--no-cache-dir", "-q", _pip_spec(act)]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=PIP_INSTALL_TIMEOUT_S,
-                                    env=pip_env)
-            if result.returncode == 0:
-                installed.append({"name": act.name, "version": act.needed_version, "action": act.action})
-                log.info("    OK")
-            else:
-                failed.append({"name": act.name, "version": act.needed_version,
-                               "error": result.stderr.strip()[:200]})
-                log.error("    FAILED: %s", result.stderr.strip()[:200])
-        except subprocess.TimeoutExpired:
-            failed.append({"name": act.name, "version": act.needed_version, "error": "timeout"})
-            log.error("    FAILED: timeout")
-        except Exception as e:
-            failed.append({"name": act.name, "version": act.needed_version, "error": str(e)})
-            log.error("    FAILED: %s", e)
+        for i, act in enumerate(actions):
+            log.info("  Installing %s==%s (%s)", act.name, act.needed_version, act.action)
+            try:
+                # sudo required: venv is root-owned on read-only root filesystem
+                # No --target: install into venv normally so dist-info gets updated correctly
+                cmd = ["sudo", "-E", VENV_PIP, "install", "--disable-pip-version-check",
+                       "--no-deps", "--no-cache-dir", *PIP_NETWORK_ARGS, "-q", _pip_spec(act)]
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=PIP_INSTALL_TIMEOUT_S,
+                                        env=pip_env)
+                if result.returncode == 0:
+                    installed.append({"name": act.name, "version": act.needed_version, "action": act.action})
+                    log.info("    OK")
+                else:
+                    failed.append({"name": act.name, "version": act.needed_version,
+                                   "error": result.stderr.strip()[:200]})
+                    log.error("    FAILED: %s", result.stderr.strip()[:200])
+                    if is_network_error(result.stderr):
+                        offline = True
+                        skipped = [{"name": a.name, "version": a.needed_version, "reason": "offline"}
+                                   for a in actions[i + 1:]]
+                        log.error("Network unreachable: %d package(s) not installed (%d not even tried). "
+                                  "Boot continues; the next boot retries.", len(failed) + len(skipped), len(skipped))
+                        break
+            except subprocess.TimeoutExpired:
+                failed.append({"name": act.name, "version": act.needed_version, "error": "timeout"})
+                log.error("    FAILED: timeout")
+            except Exception as e:
+                failed.append({"name": act.name, "version": act.needed_version, "error": str(e)})
+                log.error("    FAILED: %s", e)
+    finally:
+        # Clean up pip tmpdir, then re-seal the root filesystem whatever happened above
+        subprocess.run(["sudo", "rm", "-rf", pip_tmpdir], capture_output=True, timeout=10)
+        log.info("Remounting / read-only")
+        subprocess.run(["sudo", "mount", "-o", "remount,ro", "/"],
+                       capture_output=True, timeout=10)
 
-    # Clean up pip tmpdir
-    subprocess.run(["sudo", "rm", "-rf", pip_tmpdir], capture_output=True, timeout=10)
-
-    # Re-seal root filesystem
-    log.info("Remounting / read-only")
-    subprocess.run(["sudo", "mount", "-o", "remount,ro", "/"],
-                   capture_output=True, timeout=10)
-
-    return {"installed": installed, "failed": failed, "skipped": []}
+    result = {"installed": installed, "failed": failed, "skipped": skipped}
+    if offline:
+        result["offline"] = True
+    return result
 
 
 def ensure_venv(check_only: bool = False, dry_run: bool = False,

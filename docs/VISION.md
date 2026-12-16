@@ -138,7 +138,7 @@ lines of unmaintainable diff.
 
 Proven on Comma 3 (AGNOS 12.8) and Orange Pi 5 Plus (RK3588):
 - bmw_e9x_e8x (car interface + safety + DCC control)
-- c3_compat (AGNOS 12.8 compat: Raylib UI, venv_sync, boot patches, watchdog)
+- c3_compat (AGNOS 12.8 compat: DRM display, venv_sync, boot patches, watchdog)
 - lane_keeping (AC wander damper on the curvature hook — vehicle-agnostic)
 - speedlimitd (speed limit fusion + curve speed control; OSM data from its local
   tile reader. The separate mapd plugin was removed on 2026-11-21)

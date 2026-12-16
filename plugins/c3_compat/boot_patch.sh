@@ -2,20 +2,34 @@
 # c3_compat boot patcher — runs before openpilot build/launch on AGNOS 12.8
 # Sourced by launch_chffrplus.sh (inside launch()) to apply Comma 3 compatibility fixes
 #
-# Targets openpilot 0.11.2 and above (plugin.json min_openpilot); every anchor
-# below is written against that tree.
-# Patches are idempotent — safe to run multiple times.
+# Targets openpilot 1.0 (plugin.json min_openpilot); every anchor below is
+# written against that tree. Each patch is idempotent, keyed on a c3_compat
+# marker or on the code it adds, and fails loud (a WARNING line, file left
+# untouched) when its anchor is missing — it never half-applies a file.
 
 # NOTE: Do NOT use 'set -e' here — this script is sourced by launch_chffrplus.sh,
 # and set -e would propagate to the parent shell, killing the launch chain
 # on any non-zero exit from build.py, manager.py, etc.
 OPENPILOT_DIR="${1:-/data/openpilot}"
-# this plugin's runtime directory (artifacts under raylib_drm/ and src/ are addressed from here)
+# this plugin's runtime directory (artifacts under src/ are addressed from here)
 C3_COMPAT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 C3_SRC="$C3_COMPAT_DIR/src"
 
+# Comma three only. The plugin directory is installed on every device and the launcher
+# sources this file unconditionally; a 3X or four (AGNOS 20.x) must not get F4-panda,
+# AR0231 or DRM patches. C3_COMPAT_FORCE=1 is the test hook (a PC has no devicetree).
+if [ "${C3_COMPAT_FORCE:-0}" != "1" ] && ! grep -q "comma tici" /sys/firmware/devicetree/base/model 2>/dev/null; then
+  echo "[c3_compat] Not a comma three, no boot patches"
+  return 0 2>/dev/null || exit 0
+fi
+
+# C3_COMPAT_TREE_ONLY=1 (tests): patch only the openpilot tree under $OPENPILOT_DIR. Everything
+# that touches the device (sudo, mounts, systemd, /usr/local, /dev, venv) is skipped.
+_c3_system() { [ "${C3_COMPAT_TREE_ONLY:-0}" != "1" ]; }
+
 echo "[c3_compat] Applying AGNOS 12.8 patches to $OPENPILOT_DIR"
 
+if _c3_system; then
 # 1b. pycapnp: downgrade 2.2.2 → 2.1.0 to fix memory leak on C3
 #     pycapnp 2.2.2 leaks ~6MB/s in Event.new_message() (666k objects/10s).
 #     On C3 with 3.6GB RAM this causes OOM + panda SOM reset in ~60s on-road.
@@ -40,88 +54,36 @@ for subdir in pip tinygrad; do
   fi
 done
 
-# 2. Venv patching: install missing tools and packages directly into the venv
-#    AGNOS 12.8 root is read-only — remount rw, patch venv, remount ro.
-#    Everything lives in /usr/local/venv/ — the single source of truth.
-VENV_BIN="/usr/local/venv/bin"
-VENV_SITE="/usr/local/venv/lib/python3.12/site-packages"
-_venv_patched=0
-
-# 2a. msgfmt stub: AGNOS 12.8 lacks gettext — scons needs it for .po → .mo
-if [ ! -f "$VENV_BIN/msgfmt" ]; then
-  sudo mount -o remount,rw / 2>/dev/null
-  if sudo tee "$VENV_BIN/msgfmt" > /dev/null << 'STUB' && sudo chmod +x "$VENV_BIN/msgfmt"; then
-#!/bin/sh
-# Stub: c3_compat — produce valid empty .mo files (proper gettext binary format)
-# Octal escapes: /bin/sh may be dash, whose printf has no \x and would write the text literally.
-while [ $# -gt 0 ]; do
-  case "$1" in -o) shift; OUTPUT="$1" ;; esac
-  shift
-done
-[ -n "$OUTPUT" ] && printf '\336\022\004\225\000\000\000\000\000\000\000\000\034\000\000\000\034\000\000\000\000\000\000\000\034\000\000\000' > "$OUTPUT"
-STUB
-    echo "[c3_compat] Installed msgfmt stub to venv"
-  else
-    echo "[c3_compat] WARNING: msgfmt stub install failed"
-  fi
-  _venv_patched=1
-fi
-
-# 2b. venv_sync: ensure venv matches deployed branch's uv.lock BEFORE launch.
-#     Compares each package in uv.lock against what's installed in the venv.
-#     Installs anything missing or at wrong version. Fast path: if the uv.lock hash
-#     and the venv fingerprint match data/.venv_synced_hash, skip entirely (<100ms).
-#     This guarantees openpilot won't crash on import errors regardless of how
-#     the code was deployed (COD update, manual git checkout, AGNOS reflash).
-VENV_SYNC="/data/plugins-runtime/c3_compat/venv_sync.py"
-if [ -f "$VENV_SYNC" ] && [ -f /data/openpilot/uv.lock ]; then
+# 2. Python dependencies of the deployed tree. The comma three's venv (/usr/local/venv,
+#    root-owned, on the read-only rootfs) comes with AGNOS 12.8 and lacks what a newer
+#    release added (openpilot 1.0: nanobind for the msgq build, raylib_nb in the
+#    comma-deps-raylib wheel, Cython, ...). venv_sync.py installs exactly the versions
+#    /data/openpilot/uv.lock pins (hash-checked wheels), nothing else, and never touches
+#    pycapnp (held at 2.1.0 above). It is the one owner of those pins: pyzmq for the plugin
+#    bus is pinned in uv.lock too (and COD's requirements.txt carries the same version).
+#    Fast path (<100 ms) when the lock hash and the venv fingerprint match
+#    data/.venv_synced_hash. Offline at boot: pip fails, venv_sync stops at the first
+#    network error, logs it and boot continues; the next boot retries. It remounts / rw
+#    around the install and re-seals it itself.
+VENV_SYNC="${C3_COMPAT_VENV_SYNC:-/data/plugins-runtime/c3_compat/venv_sync.py}"
+if [ -f "$VENV_SYNC" ] && [ -f "$OPENPILOT_DIR/uv.lock" ]; then
   PYTHONPATH="/data/plugins-runtime${PYTHONPATH:+:$PYTHONPATH}" /usr/local/venv/bin/python3 "$VENV_SYNC" --runtime-only 2>&1 | while IFS= read -r line; do
     echo "[c3_compat] $line"
   done
 fi
 
-# Re-seal root filesystem
-if [ $_venv_patched -eq 1 ]; then
-  sudo mount -o remount,ro / 2>/dev/null || true
-fi
-
-# 2d. raylib 6 "comma" backend on the comma three. The comma-deps-raylib wheel
-#     (installed by 2b) links its backend against libEGL.so.1 / libGLESv2.so.2 /
-#     libgbm.so.1, which on AGNOS 12.8 resolve to Mesa (GLVND); Mesa's msm driver
-#     cannot drive the 4.9 downstream kernel, falls back to llvmpipe and segfaults
-#     on the first frame. The comma three renders through Qualcomm's libEGL_adreno /
-#     libGLESv2_adreno on Qualcomm's libgbm, whose GBM display offers the ABGR8888
-#     visual the backend asks for. The shipped module is the wheel's own file with
-#     three DT_NEEDED entries rewritten (patchelf --replace-needed; recipe in
-#     DESIGN.md), keyed on the wheel's sha256 so a wheel bump surfaces as a
-#     warning, never a swap.
-#     LD_PRELOAD cannot do this: the venv python carries cap_net_bind_service, so
-#     the loader runs in secure mode and ignores it.
-_cb="$VENV_SITE/raylib/_raylib_cffi_comma.abi3.so"
-_cb_src="$C3_COMPAT_DIR/raylib_drm/comma-6.0.0.1.post103/_raylib_cffi_comma.abi3.so"
-_cb_orig_sha="ebb0b6c4112a39d700e06fd40947023485d3c14c0d0ac36abef8c6a9551d7502"
-if [ -f "$_cb" ] && [ -f "$VENV_SITE/raylib/_backend.py" ] && [ -f "$_cb_src" ]; then
-  _cb_sha=$(sha256sum "$_cb" | cut -d' ' -f1); _cb_src_sha=$(sha256sum "$_cb_src" | cut -d' ' -f1)
-  if [ "$_cb_sha" = "$_cb_src_sha" ]; then
-    :  # already the Adreno-linked module
-  elif [ "$_cb_sha" = "$_cb_orig_sha" ]; then
-    sudo mount -o remount,rw / 2>/dev/null
-    sudo cp "$_cb" "$_cb.orig"
-    sudo cp "$_cb_src" "$_cb"
-    sudo mount -o remount,ro / 2>/dev/null || true
-    echo "[c3_compat] Installed Adreno-linked raylib comma backend (original kept as .orig)"
-  else
-    echo "[c3_compat] WARNING: raylib comma backend has unknown sha256 ${_cb_sha:0:12} (new comma-deps-raylib wheel?) — not swapped; UI will fall back to llvmpipe. Re-run the patchelf recipe in DESIGN.md"
+# 2c. GPU / DSP / ION device permissions. openpilot 1.0's agnos_init no longer sets them
+#     (AGNOS 16+ does it in udev); on AGNOS 12.8 udev sometimes loses the race with the
+#     launcher, and modeld (tinygrad QCOM runtime, /dev/kgsl-3d0) then cannot open the GPU.
+for _dev in /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0; do
+  if [ -e "$_dev" ]; then
+    sudo chgrp gpu "$_dev" 2>/dev/null
+    sudo chmod 660 "$_dev" 2>/dev/null
   fi
+done
 fi
 
-# 3. Multilang: patch to handle invalid/empty .mo files gracefully
-MULTILANG_FILE="$OPENPILOT_DIR/openpilot/system/ui/lib/multilang.py"
-if [ -f "$MULTILANG_FILE" ] && grep -q 'except FileNotFoundError' "$MULTILANG_FILE"; then
-  sed -i 's/except FileNotFoundError:/except Exception:/' "$MULTILANG_FILE"
-  echo "[c3_compat] Patched multilang.py to handle invalid .mo files"
-fi
-
+if _c3_system; then
 # 5. Display: DRM backend (no Weston compositor)
 #    Must stop Weston so raylib can get DRM master on /dev/dri/card0.
 #    Also replace weston-ready with a no-op stub to eliminate the 28s boot
@@ -150,95 +112,7 @@ WESTONEOF
   sudo mount -o remount,ro / 2>/dev/null || true
   echo "[c3_compat] Installed weston-ready stub (eliminates 28s boot delay)"
 fi
-
-# 6. PATH + PYTHONPATH: make venv tools and packages visible to scons
-#    scons at /usr/bin/scons uses #!/usr/bin/python3 which can't see venv packages.
-#    scons also shells out to cythonize, which lives in /usr/local/venv/bin/.
-#    DBC generator imports 'opendbc' — needs opendbc_repo on PYTHONPATH.
-#    capnpc: cereal/SConscript runs a bare `capnpc`; the C++ build links the
-#    comma-deps-capnproto wheel, whose capnpc must generate the headers (the
-#    AGNOS 12.8 system capnpc is another version -> "version mismatch"). Its
-#    bin dir goes first.
-#    A catpilot launcher that sets this up itself (its AGNOS < 16 block) already
-#    has the PATH line, and this step skips; it is here for trees that lack it.
-#    Guard: the launch script itself mentions c3_compat (it sources this file),
-#    so key on the PATH line this step writes.
-LAUNCH_FILE="$OPENPILOT_DIR/launch_chffrplus.sh"
-if [ -f "$LAUNCH_FILE" ] && ! grep -q 'export PATH=".*/usr/local/venv/bin' "$LAUNCH_FILE"; then
-  python3 - "$LAUNCH_FILE" "$VENV_SITE" << 'PYEOF'
-import sys
-path, venv_site = sys.argv[1], sys.argv[2]
-with open(path) as f:
-    content = f.read()
-# Add venv/bin (cythonize, scons tools) and the capnproto wheel's bin (capnpc) to PATH
-found = 'export PYTHONPATH="$PWD"' in content
-content = content.replace(
-    'export PYTHONPATH="$PWD"',
-    '# c3_compat: venv bin for cythonize, capnproto wheel bin for capnpc, venv site-packages + opendbc_repo for scons\n'
-    f'export PATH="{venv_site}/capnproto/install/bin:/usr/local/venv/bin:$PATH"\n'
-    f'export PYTHONPATH="$PWD:$PWD/opendbc_repo:{venv_site}"'
-)
-with open(path, 'w') as f:
-    f.write(content)
-if found:
-    print("[c3_compat] Patched launch_chffrplus.sh PATH + PYTHONPATH")
-else:
-    print("[c3_compat] WARNING launch_chffrplus.sh: 'export PYTHONPATH=\"$PWD\"' anchor not found, left untouched")
-PYEOF
 fi
-# The edit above reaches the next boot only: this file is sourced from inside the
-# launcher's launch(), which bash has already read. Put capnpc first on PATH for this
-# boot's build too. PYTHONPATH can't be fixed here: the launcher assigns it after this file.
-case ":$PATH:" in
-  *":$VENV_SITE/capnproto/install/bin:"*) ;;
-  *) export PATH="$VENV_SITE/capnproto/install/bin:$PATH" ;;
-esac
-
-# 7. launch_env.sh: remove Wayland env vars (DRM backend uses /dev/dri/card0 directly).
-#    Only a launch_env.sh that still carries the Wayland block is touched.
-#    Guard: the file itself mentions c3_compat (AGNOS policy comment), so key on
-#    the Wayland export this step removes.
-LAUNCH_ENV="$OPENPILOT_DIR/launch_env.sh"
-if [ -f "$LAUNCH_ENV" ] && grep -q 'export WAYLAND_DISPLAY=' "$LAUNCH_ENV" && ! grep -q 'c3_compat: DRM backend' "$LAUNCH_ENV"; then
-  python3 - "$LAUNCH_ENV" << 'PYEOF'
-import sys, re
-path = sys.argv[1]
-with open(path) as f:
-    content = f.read()
-# Replace the AGNOS < 16 Wayland block with Weston stop
-old_block = re.search(
-    r'if \[ "\$AGNOS_MAJOR" -lt 16 \].*fi\n',
-    content, re.DOTALL
-)
-if old_block:
-    new_block = """if [ "$AGNOS_MAJOR" -lt 16 ] 2>/dev/null; then
-  # c3_compat: DRM backend — stop Weston so raylib gets DRM master
-  sudo systemctl stop weston 2>/dev/null || true
-fi
-"""
-    content = content[:old_block.start()] + new_block + content[old_block.end():]
-    with open(path, 'w') as f:
-        f.write(content)
-    print("[c3_compat] Patched launch_env.sh for DRM backend (removed Wayland config)")
-else:
-    print("[c3_compat] WARNING launch_env.sh: AGNOS < 16 Wayland block anchor not found, left untouched")
-PYEOF
-fi
-
-# 7b. launch_env.sh: raylib 6's comma backend gets its DRM fd from a broker
-#     ("magic", /tmp/drmfd.sock, AGNOS 19) and otherwise only opens /dev/dri/card0
-#     itself when NO_MASTER is set. No broker on AGNOS 12.8 -> export it for the
-#     whole launch tree (manager -> ui). Skipped when launch_env.sh exports it itself.
-if [ -f "$LAUNCH_ENV" ] && ! grep -q 'export NO_MASTER=' "$LAUNCH_ENV"; then
-  if printf '\n# c3_compat: no DRM fd broker (magic) on AGNOS 12.8 — raylib comma backend opens /dev/dri/card0 itself\nexport NO_MASTER=1\n' >> "$LAUNCH_ENV"; then
-    echo "[c3_compat] Patched launch_env.sh: NO_MASTER=1 for the raylib comma backend"
-  else
-    echo "[c3_compat] WARNING launch_env.sh: could not append NO_MASTER=1"
-  fi
-fi
-# The launcher sourced launch_env.sh before this file, so the edit above reaches the
-# next boot only; export it into the running launch shell for this one.
-export NO_MASTER=1
 
 # 8. Panda: restore STM32F4 (Dos board) support for C3 internal panda
 #    v0.10.3 dropped F4 support — only H7 (red panda, tres, cuatro) remains
@@ -529,6 +403,7 @@ else:
 PYEOF
 fi
 
+if _c3_system; then
 # 10. SPI: disable for C3 (F4 panda) to force native pandad USB-only mode
 #     Native pandad's SPI protocol is incompatible with the STM32F4.
 #     Without this, native pandad crash-loops on SPI → SIGABRT → Python wrapper
@@ -538,6 +413,7 @@ fi
 if [ -e /dev/spidev0.0 ]; then
   sudo chmod 000 /dev/spidev0.0
   echo "[c3_compat] Disabled SPI device (F4 panda USB-only mode)"
+fi
 fi
 
 # 11. SPI Python: handle PermissionError when SPI device is blocked
@@ -571,9 +447,11 @@ else:
 PYEOF
 fi
 
-# 12. DFU Python: broaden spi_list() exception handler
-#     PandaDFU.spi_list() only catches PandaSpiException but PermissionError
-#     can cascade as ValueError from SpiDev cleanup. Catch all exceptions.
+# 12. DFU Python: broaden spi_list()'s exception handler
+#     PandaDFU.spi_list() only catches PandaSpiException; with SPI blocked (10) anything else from the
+#     SPI open (PermissionError cascades, SpiDev cleanup ValueError) must not escape either. 1.0's dfu.py
+#     has the same `except PandaSpiException:` in spi_connect() too, so the anchor includes the
+#     handler's body to hit spi_list() only.
 PANDA_DFU="$OPENPILOT_DIR/panda/python/dfu.py"
 if [ -f "$PANDA_DFU" ] && ! grep -q 'c3_compat' "$PANDA_DFU"; then
   python3 - "$PANDA_DFU" << 'PYEOF'
@@ -582,17 +460,21 @@ path = sys.argv[1]
 with open(path) as f:
     content = f.read()
 
-# Replace narrow exception handler with broad one
-old = '''    except PandaSpiException:'''
-new = '''    except Exception:  # c3_compat: catch PermissionError from disabled SPI'''
+old = """    except PandaSpiException:
+      pass
+    return []
+"""
+new = """    except Exception:  # c3_compat: catch PermissionError from disabled SPI
+      pass
+    return []
+"""
 
-if old in content:
-    content = content.replace(old, new, 1)  # only replace in spi_list, not elsewhere
+if content.count(old) == 1:
     with open(path, 'w') as f:
-        f.write(content)
+        f.write(content.replace(old, new, 1))
     print("[c3_compat] Patched dfu.py spi_list() exception handler")
 else:
-    print("[c3_compat] WARNING dfu.py: 'except PandaSpiException:' anchor not found, left untouched")
+    print("[c3_compat] WARNING dfu.py: spi_list() 'except PandaSpiException:' anchor not found (or not unique), left untouched")
 PYEOF
 fi
 
@@ -749,13 +631,11 @@ def patch(rel, pairs, marker='c3_compat'):
 
 patch('panda_comms.h', [(
     '#include <vector>\n',
-    '#include <vector>\n\n#include <libusb-1.0/libusb.h>  // c3_compat\n',
+    '#include <vector>\n\n#include <atomic>  // c3_compat\n#include <libusb-1.0/libusb.h>\n',
 ), (
     'class PandaSpiHandle {\n'
     'public:\n'
     '  std::string hw_serial;\n'
-    '  std::atomic<bool> connected = true;\n'
-    '  std::atomic<bool> comms_healthy = true;\n'
     '\n'
     '  PandaSpiHandle(std::string serial);\n'
     '  ~PandaSpiHandle();\n'
@@ -820,10 +700,25 @@ patch('panda_comms.h', [(
 patch('panda.h', [(
     '  std::unique_ptr<PandaSpiHandle> handle;',
     '  std::unique_ptr<PandaCommsHandle> handle;  // c3_compat: USB (comma three) or SPI',
+), (
+    '  std::string hw_serial();\n',
+    '  std::string hw_serial();\n'
+    '  bool connected();  // c3_compat: false once the USB panda is unplugged (1.0 removed it)\n',
 )])
 patch('panda.cc', [(
     '#include <vector>\n',
     '#include <vector>\n#include <algorithm>  // c3_compat\n',
+), (
+    'std::string Panda::hw_serial() {\n'
+    '  return handle->hw_serial;\n'
+    '}\n',
+    'std::string Panda::hw_serial() {\n'
+    '  return handle->hw_serial;\n'
+    '}\n'
+    '\n'
+    'bool Panda::connected() {  // c3_compat\n'
+    '  return handle->connected;\n'
+    '}\n',
 ), (
     '  handle = std::make_unique<PandaSpiHandle>(serial);\n'
     '  LOGW("connected to %s over SPI", serial.c_str());\n',
@@ -846,6 +741,32 @@ patch('panda.cc', [(
     '  }\n'
     '  return serials;\n',
 )])
+# openpilot 1.0 dropped the unplug check (Panda::connected(), check_connected in pandad.cc): with
+# USB the panda can vanish (safety fault reset, cable), and pandad would spin on a dead handle
+# forever instead of exiting so pandad.py reconnects. Put it back on the two pandad loops.
+patch('pandad.cc', [(
+    'void can_send_thread(Panda *panda, bool fake_send) {\n',
+    '// c3_compat: leave the loops when the USB panda is gone, pandad.py then starts a fresh pandad\n'
+    'static bool check_connected(Panda *panda) {\n'
+    '  if (!panda->connected()) {\n'
+    '    do_exit = true;\n'
+    '    return false;\n'
+    '  }\n'
+    '  return true;\n'
+    '}\n'
+    '\n'
+    'void can_send_thread(Panda *panda, bool fake_send) {\n',
+), (
+    '  // run as fast as messages come in\n'
+    '  while (!do_exit) {\n',
+    '  // run as fast as messages come in\n'
+    '  while (!do_exit && check_connected(panda)) {  // c3_compat\n',
+), (
+    '  // Main loop: receive CAN first, then process lower priority panda and peripheral state.\n'
+    '  while (!do_exit) {\n',
+    '  // Main loop: receive CAN first, then process lower priority panda and peripheral state.\n'
+    '  while (!do_exit && check_connected(panda)) {  // c3_compat\n',
+)])
 patch('SConscript', [(
     "  libs = [common, messaging, 'pthread']\n"
     "  panda = env.Library('panda', ['panda.cc', 'spi.cc'])",
@@ -858,15 +779,16 @@ PYEOF
   SCONSTRUCT="$OPENPILOT_DIR/SConstruct"
   if [ -f "$SCONSTRUCT" ] && ! grep -q "c3_compat: libusb" "$SCONSTRUCT"; then
     python3 - "$SCONSTRUCT" << 'PYEOF'
-import sys
+import re, sys
 path = sys.argv[1]
 with open(path) as f:
     s = f.read()
-old = "pkg_names = ['acados', 'capnproto', 'ffmpeg', 'json11', 'ncurses', 'zeromq', 'zstd']\n"
-new = "pkg_names = ['acados', 'capnproto', 'ffmpeg', 'json11', 'ncurses', 'zeromq', 'zstd', 'libusb']  # c3_compat: libusb for pandad USB\n"
-if old in s:
+# openpilot 1.0: pkg_names = ['acados', 'capnproto', 'ffmpeg', 'json11', 'ncurses', 'zstd'] (zeromq is gone)
+m = re.search(r"^pkg_names = \[([^\]\n]*)\]\n", s, re.M)
+if m and "'libusb'" not in m.group(1):
+    new = "pkg_names = [%s, 'libusb']  # c3_compat: libusb for pandad USB\n" % m.group(1)
     with open(path, 'w') as f:
-        f.write(s.replace(old, new, 1))
+        f.write(s[:m.start()] + new + s[m.end():])
     print("[c3_compat] Patched SConstruct: libusb vendored package")
 else:
     print("[c3_compat] WARNING SConstruct: pkg_names anchor not found, left untouched")
@@ -986,6 +908,7 @@ else:
 PYEOF
 fi
 
+if _c3_system; then
 # 18. Kernel UAPI headers for camerad / loggerd. openpilot 0.11.2 includes the
 #     Qualcomm camera and video headers from the system (#37993): media/cam_*.h,
 #     media/msm_camsensor_sdk.h, media/msm_media_info.h, and the VIDC control
@@ -1017,6 +940,7 @@ if [ -d "$HDR_SRC" ]; then
     sudo mount -o remount,ro / 2>/dev/null || true
     echo "[c3_compat] Installed kernel UAPI headers (media/*.h, linux/{ion,msm_ion,v4l2-controls}.h) to $HDR_DST"
   fi
+fi
 fi
 
 # 19. Native device type: openpilot 0.11.2 dropped "tici" from HardwareComma's
@@ -1070,6 +994,38 @@ if m == 2:
 else:
     print(f"[c3_compat] WARNING loggerd.h: {m}/2 anchors found, left untouched")
 PYEOF
+fi
+
+# 20. modem process. openpilot 1.0 deleted common/hardware/comma/modem.py and its manager
+#     entry (AGNOS 20.1 runs the modem itself); AGNOS 12.8 does not, and hardware.py's
+#     get_modem_state() / network type / IMEI / ICCID all read the /dev/shm/modem file that
+#     process writes. src/modem/modem.py is 0.11.2's file, byte for byte; it ran on the comma
+#     three with c3_compat on 0.11.2, so this keeps the behaviour. Its only openpilot import
+#     (common.esim.base.WEBBING_ICCID_PREFIX) is still in 1.0.
+MODEM_SRC="$C3_SRC/modem/modem.py"
+MODEM_DST="$OPENPILOT_DIR/openpilot/common/hardware/comma/modem.py"
+PROC_CFG="$OPENPILOT_DIR/openpilot/system/manager/process_config.py"
+if [ -f "$PROC_CFG" ] && [ -f "$MODEM_SRC" ] && [ -d "$(dirname "$MODEM_DST")" ]; then
+  if ! cmp -s "$MODEM_SRC" "$MODEM_DST"; then
+    cp "$MODEM_SRC" "$MODEM_DST"
+    echo "[c3_compat] Installed common/hardware/comma/modem.py"
+  fi
+  if ! grep -q 'openpilot.common.hardware.comma.modem' "$PROC_CFG"; then
+    python3 - "$PROC_CFG" << 'PYEOF'
+import sys
+path = sys.argv[1]
+with open(path) as f:
+    s = f.read()
+old = '  PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),\n'
+new = old + '  PythonProcess("modem", "openpilot.common.hardware.comma.modem", always_run, enabled=COMMA_HARDWARE),  # c3_compat: 1.0 deleted it\n'
+if old in s and 'COMMA_HARDWARE' in s:
+    with open(path, 'w') as f:
+        f.write(s.replace(old, new, 1))
+    print("[c3_compat] Patched process_config.py: modem process")
+else:
+    print("[c3_compat] WARNING process_config.py: hardwared / COMMA_HARDWARE anchor not found, left untouched")
+PYEOF
+  fi
 fi
 
 echo "[c3_compat] Boot patch pass complete"

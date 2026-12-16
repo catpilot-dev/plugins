@@ -8,9 +8,9 @@ boot-time patches** applied to the deployed openpilot tree plus one runtime
 health hook — no maintained fork, no source overlays of the affected files.
 
 `plugin.json`: `id = c3-compat`, `type = hook`, `device_filter = ["tici"]`,
-`min_openpilot 0.11.2` / `max_openpilot 0.11.99`, `params = {}` (no user params).
-The boot patcher is written against the openpilot 0.11.2 tree; it carries no
-paths for older releases. The registered hooks are:
+`min_openpilot 1.0.0` / `max_openpilot 1.0.99`, `params = {}` (no user params).
+The boot patcher is written against the openpilot 1.0 tree; it carries no
+paths for older releases (the 0.11.2 channel keeps its own copy of the plugin). The registered hooks are:
 
 | hook | module.fn | priority |
 |---|---|---|
@@ -26,21 +26,30 @@ overlay swap and the plugin install (so the patcher that runs is the copy
 
 ```
 launch_chffrplus.sh
-  └─ install.sh (refreshes /data/plugins-runtime), first-boot setup
+  └─ install.sh (refreshes /data/plugins-runtime, pyzmq check), first-boot setup
   └─ source /data/plugins-runtime/c3_compat/boot_patch.sh "$DIR"   # unless .disabled present
-       ├─ patch the openpilot tree (panda, pandad, spi, dfu, multilang, hardware)
-       ├─ copy src/ (AR0231 sensor, pandad USB transport) into the tree + hook them in
+       ├─ comma three only (devicetree "comma tici"); anything else: "Not a comma three", nothing patched
+       ├─ pycapnp 2.1.0 pin, cache symlinks
+       ├─ venv_sync.py --runtime-only   (sync the AGNOS 12.8 venv to uv.lock)
+       ├─ GPU/ION/DSP device permissions (kgsl-3d0 ...)
+       ├─ stop/mask Weston, install weston-ready stub
+       ├─ patch the openpilot tree (panda, pandad, spi, dfu, hardware, process_config)
+       ├─ copy src/ (AR0231 sensor, pandad USB transport, modem.py) into the tree + hook them in
        ├─ install the comma three kernel UAPI headers under /usr/local/include
-       ├─ venv_sync.py --runtime-only   (sync AGNOS 12.8 venv to uv.lock)
-       ├─ install msgfmt stub + Adreno-linked raylib backend into the venv
-       ├─ stop/mask Weston, install weston-ready stub, strip Wayland env
-       └─ disable SPI, symlink caches
+       └─ disable SPI
   └─ build.py (builder.py, scons), manager …
 ```
 
 A catpilot launcher that still sources the patcher before running `install.sh`
 runs the previously installed copy, so there a patcher update takes effect one
 boot after it is deployed.
+
+`C3_COMPAT_FORCE=1` skips the comma-three check and `C3_COMPAT_TREE_ONLY=1` skips every
+step that touches the device (sudo, mounts, systemd, `/usr/local`, `/dev`, the venv): the
+tests run the real script on a scratch copy of the v1.0 tree that way. Every tree patch is
+idempotent (a `c3_compat` marker or the code it adds), prints `Patched ...` / `Installed ...`
+only when it wrote something, and on a missing anchor prints
+`WARNING <file>: ... left untouched` and does not write the file at all.
 
 The `.disabled` marker in the plugin's runtime dir is the only opt-out, and it
 gates the boot patch at the launcher (`[ ! -f …/.disabled ]`). On a comma three
@@ -60,27 +69,42 @@ non-tici hardware the `device_filter` keeps the whole plugin dormant.
 
 Grouped by subsystem. Section numbers refer to `boot_patch.sh`.
 
-### Python environment / AGNOS 12.8 (`venv_sync.py`, boot §1c/2/2a/2b/6)
+### Python environment / AGNOS 12.8 (`venv_sync.py`, boot §2)
 
-catpilot's `uv.lock` is resolved for the AGNOS 16 venv; the comma three is capped
+catpilot's `uv.lock` is resolved for the AGNOS 20 venv; the comma three is capped
 at AGNOS 12.8 with a different, root-owned, read-only Python 3.12 venv at
 `/usr/local/venv`. `venv_sync.py` makes that venv match whatever code was
-deployed, by any path (COD update, manual `git checkout`, AGNOS reflash):
+deployed, by any path (COD update, manual `git checkout`, AGNOS reflash). It is the
+one owner of the comma three's Python pins: nanobind (the msgq build), `raylib_nb`
+(inside `comma-deps-raylib`), Cython, pyzmq and the rest all come from `uv.lock`,
+never from a list in this plugin. pyzmq (the plugin bus, which openpilot 1.0 dropped from
+its lock) is pinned in catpilot's `pyproject.toml`/`uv.lock`; COD's `requirements.txt` and
+the plugins' `install.sh` check carry the same version, so nothing reinstalls anything else.
 
 - Parses `/data/openpilot/uv.lock` (stdlib `tomllib`), walks the
-  dependency graph from the root package, and evaluates PEP 508 environment
+  dependency graph from the root package `openpilot`, and evaluates PEP 508 environment
   markers for the C3 target (`sys_platform = linux`, `platform_machine =
   aarch64`, `cp312`) so macOS/Windows/PyPy-only packages are skipped. Unknown
   markers default to "install" (safe). `--runtime-only` (the boot mode) drops the
-  dev/test/docs optional groups.
-- Selects only wheels compatible with `cp312` + `aarch64` + linux (or
-  `py3-none-any`, or `abi3` ≤ cp312), batch-checks installed versions in one
-  subprocess, then installs/upgrades the delta with
+  dev/test/docs optional groups, but keeps the `comma-deps-*` wheels (upstream lists
+  some only under optional groups) and the `build` extra of `msgq-ipc` (nanobind,
+  scons): since 1.0 msgq is a nanobind extension that scons builds on the device. The root
+  is found by name: the v1.0 lock lists `msgq-ipc` (which has a `build` extra) before
+  `openpilot`, and the older "first package with optional dependencies" rule then walked a
+  single package, silently.
+- Selects only wheels compatible with `cp312` + `aarch64` + glibc linux (or
+  `py3-none-any`, or `abi3` <= cp312; musllinux wheels are refused), batch-checks installed
+  versions in one subprocess, then installs/upgrades the delta with
   `pip install --no-deps --no-cache-dir <wheel url>#sha256=<lock hash>` **into** the
   venv; pip verifies the `#sha256=` fragment and refuses a wheel that doesn't match
   `uv.lock` (no fragment when the lock entry has no hash).
-- Wraps the install in `mount -o remount,rw /` … `remount,ro /` (root FS is
-  sealed read-only — see Device notes), and sets `TMPDIR` to a root-FS path
+- **Offline-safe.** pip runs with `--timeout 15 --retries 1`. The first network error
+  (DNS, unreachable, timeout) stops the pass: the failure and the packages not even tried are
+  logged (`Network unreachable: N package(s) not installed`), the result says `offline`, no
+  cache is written and boot goes on. The next boot retries. Without the network a missing
+  package (nanobind on a fresh 1.0 install) can only be fixed by a boot with one.
+- Wraps the install in `mount -o remount,rw /` ... `remount,ro /` (root FS is
+  sealed read-only — see Device notes; re-sealed in a `finally`), and sets `TMPDIR` to a root-FS path
   because AGNOS `/tmp` is a 150 MB tmpfs and pip can't `os.rename()` across
   filesystems.
 - **Fast path**: after a successful sync, the SHA-256 of `uv.lock` and a venv
@@ -93,33 +117,23 @@ deployed, by any path (COD update, manual `git checkout`, AGNOS reflash):
   persistent cache can't hide a changed venv. If `site-packages` can't be stat'ed
   the fast path is never taken; a cache file in the old hash-only format is a miss.
 - The native libraries scons links (`comma-deps-*` wheels: capnproto, ffmpeg,
-  zeromq, raylib, libusb, …) are ordinary `uv.lock` packages and are installed by
-  the same sync; the ones upstream lists only under optional groups are kept even
-  in `--runtime-only` mode.
+  libusb, ...) are ordinary `uv.lock` packages and are installed by
+  the same sync.
 
 Supporting boot patches:
 
-- **§1c cache symlinks** — `~/.cache/pip` and `~/.cache/tinygrad` → `/data/cache/`.
+- **cache symlinks** — `~/.cache/pip` and `~/.cache/tinygrad` → `/data/cache/`.
   `/home` is a 100 MB overlay that the tinygrad model-compile cache and pip cache
   would fill.
-- **§2a msgfmt stub** — AGNOS 12.8 has no gettext; scons needs `msgfmt` to build
-  `.po` → `.mo`. The stub writes a valid empty `.mo` (correct binary header).
-- **§6 PATH/PYTHONPATH** — patches `launch_chffrplus.sh` so scons sees the venv:
-  `/usr/local/venv/bin` on PATH (cythonize), venv site-packages + `opendbc_repo`
-  on PYTHONPATH (system `/usr/bin/scons` uses `/usr/bin/python3` and the DBC
-  generator imports `opendbc`). The comma-deps-capnproto wheel's
-  `capnproto/install/bin` goes first on PATH: `cereal/SConscript` runs a bare
-  `capnpc`, and the headers it generates must match the wheel's
-  libcapnp the build links, not the AGNOS 12.8 system capnpc. Keyed on the PATH
-  line it writes (the launch script mentions c3_compat itself), so it is skipped
-  on a catpilot launcher that sets all of this itself (its AGNOS < 16 block). The file edit takes
-  effect from the **next** boot: `boot_patch.sh` is sourced from inside the
-  launcher's `launch()`, which bash has already read. So the step also prepends
-  `capnproto/install/bin` to the running shell's `PATH` on every pass, which covers the
-  current boot's build. PYTHONPATH can't be fixed that way (the launcher assigns it
-  after sourcing `boot_patch.sh`): on a tree whose launcher doesn't set them itself,
-  the first boot after the tree is replaced runs without the venv site-packages /
-  `opendbc_repo` entries.
+- **GPU / ION / DSP permissions** — `chgrp gpu` + `chmod 660` on `/dev/kgsl-3d0`,
+  `/dev/ion`, `/dev/adsprpc-smd`. openpilot 1.0's `agnos_init` no longer sets them (AGNOS 16+
+  does it in udev); on AGNOS 12.8 udev sometimes loses the race with the launcher and modeld's
+  tinygrad QCOM runtime then cannot open the GPU.
+- **PATH/PYTHONPATH for scons** — no longer patched here: catpilot's `launch_env.sh` puts
+  `/usr/local/venv/bin` on PATH and `launch_chffrplus.sh` (AGNOS < 16 block) adds the capnproto
+  wheel's `capnpc`, the venv site-packages and `opendbc_repo`.
+- **msgfmt stub and multilang patch** — gone: 1.0 reads the `.po` files directly, there is no `.mo`
+  step.
 
 ### pycapnp / messaging-layer memory leak (boot §1b, `venv_sync` SKIP set)
 
@@ -131,52 +145,24 @@ pycapnp==2.1.0` → remount ro), and `pycapnp` is in `venv_sync`'s `SKIP_PACKAGE
 so the sync never re-upgrades it back to the lockfile version. This is the
 messaging-layer fix; there is no separate MSGQ patch in this plugin.
 
-### Display — DRM instead of Wayland/Weston (boot §2d/5/7/7b, `raylib_drm/`)
+### Display — DRM instead of Wayland/Weston (boot §5)
 
-The comma three renders the raylib UI directly on `/dev/dri/card0`, not through
-the Wayland/Weston compositor AGNOS 12.8 starts. The UI's raylib is
-`comma-deps-raylib` 6 (installed by venv_sync), whose "comma" backend
-(GLES/EGL/gbm/drm, selected when `/AGNOS` exists) draws on DRM.
+The comma three renders the UI directly on `/dev/dri/card0`, not through the
+Wayland/Weston compositor AGNOS 12.8 starts. openpilot 1.0 draws the UI on the CPU
+(`raylib_nb`, `comma-deps-raylib` post115): its "comma" backend blits the software
+framebuffer to DRM. There is no EGL/GLES any more, so the old Adreno-linked backend swap
+(`raylib_drm/`, patchelf'd `DT_NEEDED` entries) is gone with the render texture.
 
-- **§2d Adreno-linked comma backend** — comma-deps-raylib 6's
-  `_raylib_cffi_comma.abi3.so` links `libEGL.so.1`/`libGLESv2.so.2`/`libgbm.so.1`, which
-  on AGNOS 12.8 are Mesa (GLVND). Mesa's msm driver cannot drive the 4.9 downstream
-  kernel, so EGL lands on llvmpipe, which segfaults on the first frame (threads
-  `llvmpipe-N`, `libgallium-24.2.8`). The comma three renders through Qualcomm's
-  `libEGL_adreno.so` + `libGLESv2_adreno.so` on Qualcomm's `libgbm.so` (backend
-  `msm_drm`), and that EGL offers
-  the ABGR8888 (`AB24`) visual the backend asks for, so no format change is needed.
-  `raylib_drm/comma-<wheel version>/_raylib_cffi_comma.abi3.so` is the wheel's own file
-  with three `DT_NEEDED` entries rewritten:
-  `patchelf --replace-needed libEGL.so.1 libEGL_adreno.so --replace-needed libGLESv2.so.2
-  libGLESv2_adreno.so --replace-needed libgbm.so.1 libgbm.so <file>` (symbols are
-  unversioned). Boot swaps it in only when the venv file's sha256 is the known wheel
-  original (kept as `.orig`); an unknown hash (wheel bump) logs a WARNING and leaves the
-  venv alone — re-run the recipe and update the hash. Dead ends worth remembering:
-  `LD_PRELOAD` is ignored because the venv python has `cap_net_bind_service` (secure-exec
-  mode); binary-patching the backend's `GBM_FORMAT_ABGR8888` immediates to ARGB8888 does
-  make Mesa's config search pass but still ends on llvmpipe.
-- **§7b `NO_MASTER=1`** (launch_env.sh) — the comma backend takes its DRM fd from a broker
-  (`magic`, `/tmp/drmfd.sock`, AGNOS 19) and otherwise opens `/dev/dri/card0` itself only
-  when `NO_MASTER` is set (`DRM_FD=<inherited fd>` is the other option). No broker on
-  AGNOS 12.8, so the launch tree exports it. The launcher has already sourced
-  `launch_env.sh` when `boot_patch.sh` runs, so the file edit (like §7's) takes effect
-  from the next boot; `boot_patch.sh` also does `export NO_MASTER=1` in the running
-  launch shell on every pass, which covers the current one. Touch is `/dev/input/event2` (Samsung
-  Touchscreen here, matches), backlight `panel0-backlight`, `som_id` 8 → 90° rotation.
-- **§5 Weston** — `systemctl stop weston` + `mask weston` so raylib can take DRM
+- **`NO_MASTER=1`** — exported by catpilot's `launch_env.sh` for AGNOS < 16: the backend gets its DRM
+  fd from a broker (`magic`, `/tmp/drmfd.sock`, AGNOS 19) and otherwise opens `/dev/dri/card0` itself
+  only when `NO_MASTER` is set. No broker on AGNOS 12.8. Touch is `/dev/input/event2` (Samsung
+  Touchscreen here), backlight `panel0-backlight`, `som_id` 8 → 90° rotation.
+- **§5 Weston** — `systemctl stop weston` + `mask weston` so the UI can take DRM
   master. The stock `weston-ready.service` is replaced with a `oneshot` /
   `RemainAfterExit=yes` `/bin/true` stub: AGNOS `comma.sh` polls
   `systemctl is-active weston-ready` up to ~200×; a masked service stays
   "inactive" (28 s timeout), the stub reports "active" immediately (~1 s boot).
-- **§7 launch_env.sh** — the AGNOS < 16 Wayland env block is replaced with a
-  plain `systemctl stop weston`, removing `WAYLAND_DISPLAY` etc. Keyed on the
-  `export WAYLAND_DISPLAY=` line (the file mentions c3_compat itself). catpilot's
-  `launch_env.sh` no longer carries that block and exports `NO_MASTER` itself; §7
-  and §7b's file edits skip there.
-- **§3 multilang** — `multilang.py`'s `.mo` loader has its `except
-  FileNotFoundError` broadened to `except Exception` so the empty stub `.mo`
-  files (from the msgfmt stub) don't crash the UI.
+- `launch_env.sh` itself is no longer patched: it carries no Wayland block and exports `NO_MASTER`.
 
 ### Audio — no patch
 
@@ -213,15 +199,17 @@ the panda library and pandad about F4:
 - **§10–12 SPI off (USB-only)** — native `pandad`'s SPI protocol is
   incompatible with the F4 and crash-loops on it. Boot `chmod 000
   /dev/spidev0.0`; `spi.py` maps the resulting `PermissionError` from its
-  `open(DEV_PATH)` → `PandaSpiUnavailable`, and `dfu.py`'s `spi_list()` handler is
-  broadened to `except Exception`, so the Python panda code cleanly falls back to
+  `open(DEV_PATH)` → `PandaSpiUnavailable` (a `PandaSpiException`, which 1.0's
+  `dfu.py` `spi_connect()` / `spi_list()` already catch), and `dfu.py`'s `spi_list()` handler is
+  additionally broadened to `except Exception` (anchored on its body: 1.0 has the same
+  `except PandaSpiException:` earlier in `spi_connect()`), so the Python panda code cleanly falls back to
   USB. Native `pandad` gets its USB transport from §16.
 - **§13** — clears `panda/python/__pycache__` so the patched sources take effect.
 
 ### Native device type (boot §19)
 
 openpilot 0.11.2 dropped `tici` from `HardwareComma::get_device_type()`'s map
-(`common/hardware/comma/hardware.h`), so native pandad asserted right after connecting to
+(`common/hardware/comma/hardware.h`; still dropped in 1.0), so native pandad asserted right after connecting to
 the panda (`Assertion it != device_map.end()`); loggerd/camerad would follow. §19 restores
 the 0.11.1 entries: `{"tici", TICI}` in the map, IR LEDs left alone on tici (as on tizi), and
 loggerd.h's livestream encoder size for tici = tizi's 1152x720 (same 1928x1208 road camera).
@@ -230,7 +218,7 @@ loggerd.h's livestream encoder size for tici = tizi's 1152x720 (same 1928x1208 r
 
 **F4 health packet (§16c, `src/pandad/health_f4.h`).** The BMW plugin's F4 firmware answers USB 0xd2 with
 health v16 (58 bytes: uint32 voltage/current, one byte per boolean, float interrupt load). 0.11.2's
-`health_t` is 48 bytes with uint16 voltage/current and a `flags_pkt` bitfield, so a straight read shifts
+`health_t` (unchanged in 1.0 apart from one new flag bit) is 48 bytes with uint16 voltage/current and a `flags_pkt` bitfield, so a straight read shifts
 every field after `uptime`: ignition_line landed in safety_param, flags were read out of faults_pkt
 (always 0) and the car never went onroad (first 0.11.2 drive attempt: VBAT 15.3 V, ignitionLine False,
 safety 'silent', alternativeExperience 4864 = harness/safety bytes). `Panda::get_state()` now reads
@@ -240,6 +228,10 @@ The Python library (`Panda.health()`) is not taught the v16 layout: §8b only sk
 on the F4 its fields after `uptime` are wrong. Its one on-device caller, pandad.py's lost-heartbeat check,
 is skipped for the F4 (§9c).
 
+The F4's `faults_pkt` bits keep the old firmware's numbering; 1.0 added fault types in the middle of the
+cereal `PandaState.FaultType` enum, so a set fault can show under a different name in `pandaStates`. Only
+`relayMalfunction` (bit 0, unchanged) is acted on by openpilot.
+
 **AR0231 BPS IO-config blob (§15, `src/camerad/bps_cfg_ar0231.inc`).** 0.11.2's auto-generated
 `cameras/bps_blobs.h` ships `bps_cfg[1]` (cereal `ImageSensor::ar0231`) as an empty placeholder.
 The cabin camera runs the BPS/ICP pipeline, so `configICP()` handed the ICP firmware an all-zero
@@ -247,7 +239,7 @@ IO config: A5 watchdog 3 ms after the firmware download, `SFR: Assertion Failure
 acquire timeout, `assert(h)` in camerad. §15 writes 0.11.1's 768-byte entry back (the OX03C10
 entry is byte-identical across the two releases, so the blob format is unchanged).
 
-Three pieces of comma-three support were never boot patches: upstream removed
+Four pieces of comma-three support were never boot patches: upstream removed
 them with the comma three and catpilot carried them as in-repo C++ (commit
 `7a4e44e1f`) until the openpilot 0.11.2 rebase dropped that commit. Since
 0.11.2 they live here: the plugin ships the sources under `src/` and boot copies
@@ -261,7 +253,9 @@ the stock files (guarded by `c3_compat` markers like every other section).
   `spectra.cc::openSensor`, the encoder-aligned NV12 buffer size in
   `camera_common.cc` (Venus needs more than `VENUS_BUFFER_SIZE` above 1344 px),
   and the AR0231 exposure target / wide-camera AE rectangle in `camera_qcom2.cc`.
-  `SensorInfo` is unchanged since the driver last built upstream.
+  1.0 removed `SensorInfo::registers_offset` / `stats_offset` (nothing read them) and the stop
+  register arrays; `ar0231.cc` no longer sets the two offsets. Camerad's 1.0 frame sync additionally
+  requires each camera's frames to arrive one 50 ms period apart (+-0.2 ms) before it syncs.
 - **§16 pandad over USB** — 0.11.2's native `pandad` is SPI-only
   (`PandaSpiHandle`; `Panda::list()` is the SPI list) and §10 blocks SPI.
   `src/pandad/panda_usb.cc` is a libusb `PandaUsbHandle`; `panda_comms.h` gains
@@ -269,11 +263,23 @@ the stock files (guarded by `c3_compat` markers like every other section).
   base, connects USB first and falls back to SPI, and lists USB then SPI pandas.
   SConstruct links only libraries a vendored package provides, so `libusb` joins
   `pkg_names` (the comma-deps-libusb wheel from uv.lock supplies include + lib
-  dirs) and the pandad `SConscript` adds `panda_usb.cc` and `usb-1.0`.
+  dirs; the 1.0 line has no `zeromq` entry any more) and the pandad `SConscript` adds `panda_usb.cc` and
+  `usb-1.0`. 1.0 deleted `Panda::connected()` / `comms_healthy()` and the `check_connected()` exit in
+  pandad.cc (SPI never reports an unplug); with USB the panda can vanish, so the patch puts
+  `Panda::connected()` back (the USB handle sets it on `LIBUSB_ERROR_NO_DEVICE`) and
+  `check_connected()` on pandad's two loops: pandad exits and `pandad.py` starts a fresh one. 1.0 also sends
+  CAN with the default `bulk_write` timeout (0 = block forever) where 0.11.2 passed 5 ms: the USB handle
+  keeps a 5 ms bound so a full panda TX buffer cannot stall the send thread under `hw_lock`.
+  `comms_healthy` (USB RX overflow) is no longer consulted by pandad.
 - **§17 loggerd v4l_encoder** — on AGNOS 12.8 the VIDC device node exists
   before the Venus firmware is loaded; the stock constructor asserts on the
   first failed `VIDIOC_QUERYCAP` and encoderd crash-loops at boot. The open is
   retried every 500 ms for ~15 s instead.
+- **§20 modem** — 1.0 deleted `common/hardware/comma/modem.py` and its manager process (AGNOS 20.1
+  runs the modem itself). AGNOS 12.8 does not, and `hardware.py` reads the `/dev/shm/modem` state that
+  process writes (network type, IMEI, ICCID, data usage, modem temperature). `src/modem/modem.py` is the
+  0.11.2 file byte for byte; boot copies it back and re-adds `PythonProcess("modem", ...,
+  always_run, enabled=COMMA_HARDWARE)` to `process_config.py`.
 - **§18 kernel UAPI headers** — 0.11.2 takes the Qualcomm camera/video headers
   from the system (#37993): `media/cam_*.h`, `media/msm_camsensor_sdk.h`,
   `media/msm_media_info.h`, the VIDC control IDs in `linux/v4l2-controls.h`, and the ION
@@ -285,13 +291,19 @@ mainline Linux in 5.11, so Ubuntu's headers never had them).
   against there), installed under `/usr/local/include`, which the compiler
   searches before `/usr/include`, so no build-system change is needed.
 
-Verified off-device: the patched `pandad` builds and links on x86 against the
-0.11.2 tree; `spectra.cc`, `camera_qcom2.cc`, `camera_common.cc`, `ar0231.cc`
+Verified off-device against the 1.0 tree: the patched `pandad` builds and links on x86 with scons (USB
+handle, F4 health, `libusb` from the vendored wheel); `tests/test_boot_patch_v10.py` runs the whole
+script on a scratch copy of the tree (every patch applies, a second pass changes nothing, a missing anchor
+warns and leaves its file byte-identical) and syntax-checks the patched C++. Earlier: `spectra.cc`, `camera_qcom2.cc`, `camera_common.cc`, `ar0231.cc`
 and `v4l_encoder.cc` pass `clang++ -fsyntax-only` with the §18 header set
 (camerad itself only builds for `comma_arm64`). The device build is the gate.
 
 Build-system items also handled: the comma-deps-* wheels (venv_sync installs
-them from uv.lock), and the capnproto wheel's `capnpc` first on PATH (§6).
+them from uv.lock); the capnproto wheel's `capnpc` first on PATH is the launcher's job.
+
+Dropped with 1.0: `QCOM_PRIORITY=12` (launch_env.sh used it to let the GPU-drawn UI preempt the models;
+the UI is drawn on the CPU now and tinygrad's KGSL context priority is fixed), the msgfmt stub, the
+multilang `.mo` patch, the Wayland/`launch_env.sh` patches and the Adreno-relinked raylib backend.
 
 ## Runtime hook — `compat.py`
 
@@ -370,7 +382,7 @@ callback also catches internally and returns its input. It logs
 **UI (`ssd_overlay.py`).** Silent, no flashing. Red `down` -> "SSD lost - reboot
 to recover"; grey (`ssd` not down, a RECORDING_PROC `shouldBeRunning` and not
 `running` in `managerState`, onroad only) -> "Not recording". Onroad the icon is
-a pill to the left of the experimental-mode button (`ui.render_overlay`);
+a pill in the top-right corner, where the experimental-mode button sat before openpilot 1.0 removed it (`ui.render_overlay`);
 offroad, red only, a 48 px banner across the top margin right of the sidebar
 (`ui.pre_end_drawing`). Red only is tappable: the stock `ConfirmDialog`
 ("SSD lost. Reboot the C3 now?"; while engaged: "openpilot will disengage
@@ -410,14 +422,14 @@ c3_compat/
   recording_filter.py  # selfdrived.not_running_filter callback
   ssd_overlay.py   # onroad icon + offroad banner
   watchdog.sh      # on-demand vitals/dmesg snapshotter → /data/crash_diag/
-  raylib_drm/      # comma-<wheel version>/: Adreno-relinked raylib 6 comma backend (Git LFS)
   src/camerad/     # AR0231 sensor driver (ar0231.cc, ar0231_registers.h) -> system/camerad/sensors/
   src/pandad/      # panda_usb.cc (libusb PandaUsbHandle), health_f4.h (F4 health v16) -> selfdrive/pandad/
+  src/modem/       # modem.py (0.11.2's, deleted upstream in 1.0) -> common/hardware/comma/
   src/linux_include/  # comma three kernel UAPI headers (media/*.h, linux/{ion,msm_ion,v4l2-controls}.h) -> /usr/local/include
   __init__.py      # package marker (empty; the tests import plugins.c3_compat.*)
   tests/test_compat.py
   tests/test_ssd_health.py, test_recording_filter.py, test_ssd_overlay.py
-  tests/test_venv_sync.py
+  tests/test_venv_sync.py, tests/test_boot_patch_v10.py
   tests/test_health_f4.py   # host-compiles src/pandad/health_f4.h
 ```
 
@@ -433,7 +445,7 @@ runtime dir on every boot. Path resolution goes through `config.py`
 ## Device notes
 
 - **Root FS is sealed read-only.** Every venv write (venv_sync, pycapnp
-  downgrade, msgfmt stub, raylib backend swap) does `mount -o remount,rw /` … work …
+  downgrade) does `mount -o remount,rw /` … work …
   `mount -o remount,ro /`, and re-seals in a `finally`/guard. The venv is
   root-owned, so installs go through `sudo`.
 - **Persistence.** The systemd changes (Weston mask, `weston-ready` stub) and the

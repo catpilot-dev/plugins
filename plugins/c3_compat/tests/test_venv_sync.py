@@ -223,3 +223,258 @@ def test_lock_hash_reaches_pip_command(vs, monkeypatch):
   pip = [c for c in cmds if vs.VENV_PIP in c]
   assert len(pip) == 1
   assert pip[0][-1] == "https://files.example/numpy-2.5.3-cp312-cp312-manylinux_2_28_aarch64.whl#sha256=aa"
+
+
+# --- openpilot 1.0 ------------------------------------------------------------------------------
+# v1.0's lock has msgq-ipc (a `build` extra: nanobind, scons) sorting before `openpilot`, and nanobind
+# is only reachable through it. The pre-1.0 root detection (first package with optional-dependencies)
+# picked msgq-ipc and the sync covered ONE package: no nanobind, no pyzmq, silently.
+
+LOCK_V10 = '''
+version = 1
+
+[[package]]
+name = "comma-deps-raylib"
+version = "6.0.0.1.post115"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [{ name = "cffi" }]
+wheels = [
+  { url = "https://files.example/comma_deps_raylib-6.0.0.1.post115-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:01" },
+  { url = "https://files.example/comma_deps_raylib-6.0.0.1.post115-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:02" },
+]
+
+[[package]]
+name = "cffi"
+version = "2.1.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://files.example/cffi-2.1.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:03" }]
+
+[[package]]
+name = "msgq-ipc"
+version = "1.1"
+source = { virtual = "msgq_repo" }
+
+[package.optional-dependencies]
+build = [{ name = "nanobind" }, { name = "scons" }]
+
+[[package]]
+name = "nanobind"
+version = "3.1.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://files.example/nanobind-3.1.0-py3-none-any.whl", hash = "sha256:04" }]
+
+[[package]]
+name = "openpilot"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+  { name = "comma-deps-raylib" },
+  { name = "cython" },
+  { name = "numpy" },
+  { name = "pycapnp" },
+  { name = "pyzmq" },
+  { name = "scons" },
+]
+
+[package.optional-dependencies]
+submodules = [{ name = "msgq-ipc" }]
+testing = [{ name = "pytest" }]
+
+[[package]]
+name = "cython"
+version = "3.3.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+  { url = "https://files.example/cython-3.3.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:05" },
+  { url = "https://files.example/cython-3.3.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:06" },
+]
+
+[[package]]
+name = "numpy"
+version = "2.5.3"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://files.example/numpy-2.5.3-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:07" }]
+
+[[package]]
+name = "pycapnp"
+version = "2.1.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://files.example/pycapnp-2.1.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:08" }]
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://files.example/pytest-8.0.0-py3-none-any.whl", hash = "sha256:09" }]
+
+[[package]]
+name = "pyzmq"
+version = "27.2.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+  { url = "https://files.example/pyzmq-27.2.0-cp312-abi3-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:0a" },
+  { url = "https://files.example/pyzmq-27.2.0-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:0b" },
+]
+
+[[package]]
+name = "scons"
+version = "4.11.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [{ url = "https://files.example/scons-4.11.1-py3-none-any.whl", hash = "sha256:0c" }]
+'''
+
+# what the comma three's venv has after the 0.11.2 sync (T1 device evidence: numpy 2.5.3, pycapnp 2.1.0)
+C3_VENV_0112 = {'numpy': '2.5.3', 'pycapnp': '2.1.0', 'pyzmq': '27.2.0', 'cffi': '2.1.1', 'scons': '4.11.1',
+                'comma-deps-raylib': '6.0.0.1.post103', 'cython': '3.2.0'}
+
+
+def _actions_for(vs, installed, lock=LOCK_V10):
+  pkgs = vs.parse_lock_packages(lock, runtime_only=True)
+  vs._batch_get_installed_versions = lambda names: {n: installed.get(n) for n in names}
+  return pkgs, {a.name: a for a in vs.find_actions(pkgs)}
+
+
+def test_v10_walk_is_rooted_at_openpilot_not_at_msgq(vs):
+  pkgs = vs.parse_lock_packages(LOCK_V10, runtime_only=True)
+  assert {'comma-deps-raylib', 'nanobind', 'cython', 'pyzmq', 'numpy', 'scons', 'cffi'} <= set(pkgs)
+  assert 'pytest' not in pkgs          # runtime-only: the testing group stays out
+  assert len(pkgs) > 5
+
+
+def test_v10_installs_what_the_0112_venv_lacks_with_the_locked_pins(vs):
+  pkgs, acts = _actions_for(vs, C3_VENV_0112)
+  assert set(acts) == {'nanobind', 'comma-deps-raylib', 'cython'}
+  assert acts['nanobind'].needed_version == '3.1.0' and acts['nanobind'].action == 'install'
+  assert acts['comma-deps-raylib'].action == 'upgrade' and acts['comma-deps-raylib'].needed_version == '6.0.0.1.post115'
+  assert acts['cython'].wheel_url.endswith('manylinux_2_28_aarch64.whl')      # never the musl wheel listed first
+  assert 'musllinux' not in acts['cython'].wheel_url
+  assert acts['nanobind'].wheel_hash == '04'                                   # pip checks the lock's sha256
+
+
+def test_v10_never_touches_pycapnp_or_a_matching_pyzmq(vs):
+  _, acts = _actions_for(vs, {**C3_VENV_0112, 'pycapnp': '2.2.2'})
+  assert 'pycapnp' not in acts                      # held at 2.1.0 by boot_patch (6 MB/s leak in 2.2.2)
+  _, acts = _actions_for(vs, C3_VENV_0112)
+  assert 'pyzmq' not in acts                        # same pin as the lock: no reinstall
+  _, acts = _actions_for(vs, {**C3_VENV_0112, 'pyzmq': None})
+  assert acts['pyzmq'].needed_version == '27.2.0' and 'musllinux' not in acts['pyzmq'].wheel_url
+
+
+def test_v10_second_run_is_a_no_op(vs, tmp_path):
+  installed = dict(C3_VENV_0112)
+  _, acts = _actions_for(vs, installed)
+  for a in acts.values():
+    installed[a.name] = a.needed_version
+  _, acts = _actions_for(vs, installed)
+  assert acts == {}
+
+
+class _Run:
+  """Records subprocess.run calls; pip installs succeed/fail as scripted."""
+  def __init__(self, pip_results):
+    self.calls = []
+    self.pip_results = list(pip_results)
+
+  def __call__(self, cmd, **kw):
+    self.calls.append(cmd)
+    if 'pip' in ' '.join(cmd) and 'install' in cmd:
+      rc, err = self.pip_results.pop(0)
+      return subprocess.CompletedProcess(cmd, rc, '', err)
+    return subprocess.CompletedProcess(cmd, 0, '', '')
+
+  def pips(self):
+    return [c for c in self.calls if 'install' in c]
+
+
+def _three_actions(vs):
+  _, acts = _actions_for(vs, C3_VENV_0112)
+  return list(acts.values())
+
+
+def test_offline_stops_at_the_first_network_error_and_boot_goes_on(vs, monkeypatch):
+  acts = _three_actions(vs)
+  run = _Run([(1, "WARNING: Retrying ... Failed to establish a new connection: [Errno -3] Temporary failure in name resolution")])
+  monkeypatch.setattr(vs.subprocess, 'run', run)
+  res = vs.install_packages(acts)
+  assert res['offline'] is True
+  assert len(run.pips()) == 1                              # no retries storm: the rest was not even tried
+  assert len(res['failed']) == 1 and len(res['skipped']) == len(acts) - 1
+  assert all(s['reason'] == 'offline' for s in res['skipped'])
+  # the root fs is re-sealed whatever happened, and the pip call is bounded
+  assert run.calls[-1][:4] == ['sudo', 'mount', '-o', 'remount,ro']
+  assert '--timeout' in run.pips()[0] and '--retries' in run.pips()[0]
+
+
+def test_a_non_network_failure_does_not_stop_the_other_packages(vs, monkeypatch):
+  acts = _three_actions(vs)
+  run = _Run([(1, "ERROR: THESE PACKAGES DO NOT MATCH THE HASHES"), (0, ''), (0, '')])
+  monkeypatch.setattr(vs.subprocess, 'run', run)
+  res = vs.install_packages(acts)
+  assert 'offline' not in res and len(run.pips()) == 3
+  assert len(res['failed']) == 1 and len(res['installed']) == 2
+
+
+def test_root_fs_is_resealed_even_if_the_install_loop_raises(vs, monkeypatch):
+  acts = _three_actions(vs)
+  run = _Run([])
+  def boom(act):
+    raise RuntimeError('bug')
+  monkeypatch.setattr(vs, '_pip_spec', boom)
+  monkeypatch.setattr(vs.subprocess, 'run', run)
+  res = vs.install_packages(acts)          # per-package errors are caught and recorded
+  assert len(res['failed']) == 3
+  assert run.calls[-1][:4] == ['sudo', 'mount', '-o', 'remount,ro']
+
+
+def test_offline_run_is_not_cached_so_the_next_boot_retries(vs, tmp_path, monkeypatch):
+  site = tmp_path / 'site'
+  site.mkdir()
+  vs.VENV_SITE = str(site)
+  (tmp_path / 'uv.lock').write_text(LOCK_V10)
+  vs.LOCAL_LOCK = str(tmp_path / 'uv.lock')
+  vs._batch_get_installed_versions = lambda names: {n: C3_VENV_0112.get(n) for n in names}
+  monkeypatch.setattr(vs.subprocess, 'run', _Run([(1, 'Network is unreachable')]))
+  res = vs.ensure_venv(runtime_only=True)
+  assert res['synced'] is False and res['offline'] is True
+  assert not os.path.exists(vs.HASH_CACHE)
+
+
+# --- one pin: uv.lock, COD's requirements.txt and the plugins' install.sh agree on pyzmq ----------
+
+CAT = __import__('pathlib').Path(__file__).resolve().parents[4] / 'catpilot'
+COD = __import__('pathlib').Path(__file__).resolve().parents[4] / 'connect-on-device'
+
+
+def _lock_pin(lock_text, name):
+  import tomllib
+  return next(p['version'] for p in tomllib.loads(lock_text)['package'] if p['name'] == name)
+
+
+@pytest.mark.skipif(not (CAT / 'uv.lock').is_file(), reason='sibling catpilot checkout not found')
+def test_real_v10_lock_is_walked_and_yields_the_expected_pins(vs):
+  text = (CAT / 'uv.lock').read_text()
+  pkgs = vs.parse_lock_packages(text, runtime_only=True)
+  for name in ('pyzmq', 'nanobind', 'comma-deps-raylib', 'cython', 'numpy', 'comma-deps-libusb', 'scons'):
+    assert name in pkgs, name
+    assert pkgs[name].wheel_url, f'{name} has no wheel the C3 can use'
+  assert pkgs['pyzmq'].version == _lock_pin(text, 'pyzmq')
+  assert pkgs['nanobind'].wheel_url.endswith('py3-none-any.whl')
+  assert pkgs['comma-deps-raylib'].version.endswith('post115')
+  assert pkgs['pycapnp'].version == '2.1.0'
+
+
+@pytest.mark.skipif(not ((CAT / 'uv.lock').is_file() and (COD / 'requirements.txt').is_file()),
+                    reason='sibling catpilot / connect-on-device checkouts not found')
+def test_pyzmq_pin_is_the_same_in_the_lock_and_in_cods_requirements():
+  import re
+  lock = _lock_pin((CAT / 'uv.lock').read_text(), 'pyzmq')
+  cod = re.search(r'^pyzmq==([\w.]+)\s*$', (COD / 'requirements.txt').read_text(), re.M).group(1)
+  assert lock == cod, f'uv.lock pins pyzmq {lock}, COD requirements.txt {cod}: they would reinstall each other every boot'
+
+
+@pytest.mark.skipif(not (CAT / 'uv.lock').is_file(), reason='sibling catpilot checkout not found')
+def test_install_sh_reads_its_pyzmq_pin_from_the_lock():
+  repo = __import__('pathlib').Path(__file__).resolve().parents[3]
+  out = subprocess.run(['bash', '-c', f'warn(){{ :; }}; log(){{ :; }}; source "{repo}/install.d/pyzmq_check.sh"; '
+                       f'pyzmq_locked_version "{CAT}/uv.lock"'], capture_output=True, text=True, timeout=30)
+  assert out.stdout.strip() == _lock_pin((CAT / 'uv.lock').read_text(), 'pyzmq')

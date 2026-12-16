@@ -1,4 +1,4 @@
-"""ssd_overlay: onroad SSD / recording icon and offroad banner (pyray and UI state mocked)."""
+"""ssd_overlay: onroad SSD / recording icon and offroad banner (raylib_nb and UI state mocked)."""
 import ast
 import importlib
 import json
@@ -24,7 +24,7 @@ class Rect:
 
 
 class FakeRl:
-  """Just enough of pyray: real-valued Rectangle/Vector2/Color, mock draw calls."""
+  """Just enough of raylib_nb: real-valued Rectangle/Vector2/Color, mock draw calls."""
   Rectangle = Rect
 
   def __init__(self):
@@ -88,7 +88,7 @@ def env(monkeypatch):
     measure=lambda font, text, size: SimpleNamespace(x=len(text) * size * 0.55, y=size),
   )
   mods = {
-    'pyray': rl,
+    'raylib_nb': rl,
     'fonts': fonts,
     'openpilot': MagicMock(),
     'openpilot.common': MagicMock(),
@@ -291,22 +291,23 @@ def test_icon_rect_avoids_other_hud(env, scenario):
     env.ui.sm = FakeSm([proc("loggerd", running=False)])
   env.mod.on_render_overlay("d", cr)
   r = _pill(env)
-  # ExpButton: 192 square, border_size 30 in from the content's top-right
-  exp = Rect(cr.x + cr.width - 30 - 192, cr.y + 30, 192, 192)
   # MAX/set-speed block + speed-limit sign column (top-left), generous bounds
   left_col = Rect(cr.x, cr.y, 60 + 200 + 40, 700)
   # current-speed text (centred) incl. a 3-digit value at 176 px, and its unit
   speed = Rect(cr.x + cr.width / 2 - 200, cr.y, 400, 320)
   # bottom band: driver monitoring icon, screen_capture, road info, BMW temps, alerts
   bottom = Rect(cr.x, cr.y + cr.height - 300, cr.width, 300)
-  for other in (exp, left_col, speed, bottom):
+  for other in (left_col, speed, bottom):
     assert not overlaps(r, other)
   assert r.x >= cr.x and r.x + r.width <= cr.x + cr.width and r.y >= cr.y
+  # openpilot 1.0 removed the experimental-mode button: the pill takes its corner, inset 30
+  assert r.x + r.width == cr.x + cr.width - 30
+  assert r.y + r.height / 2 == cr.y + 30 + 192 / 2
 
 
 def test_long_label_shrinks_to_fit(env):
   cr = content_rect()
-  env.fonts.measure = lambda font, text, size: SimpleNamespace(x=len(text) * size * 0.7, y=size)
+  env.fonts.measure = lambda font, text, size: SimpleNamespace(x=len(text) * size * 0.9, y=size)
   env.mod._monitor = FakeMonitor("down", "x")
   env.mod.on_render_overlay("d", cr)
   assert env.rl.draw_text_ex.call_args.args[3] < env.mod.FONT_SIZE
@@ -567,7 +568,7 @@ def test_cancel_logs_nothing(env):
 def test_module_import_has_no_ui_imports():
   with open(os.path.join(_PLUGIN_DIR, 'ssd_overlay.py')) as f:
     tree = ast.parse(f.read())
-  banned = ('pyray', 'fonts', 'openpilot.system.ui', 'openpilot.selfdrive.ui')
+  banned = ('raylib_nb', 'fonts', 'openpilot.system.ui', 'openpilot.selfdrive.ui')
   for node in tree.body:   # module level only
     names = []
     if isinstance(node, ast.Import):
@@ -579,7 +580,7 @@ def test_module_import_has_no_ui_imports():
 
 
 def test_module_imports_without_ui_modules(monkeypatch):
-  for k in ('pyray', 'fonts', 'openpilot.system.ui.lib.application', 'openpilot.selfdrive.ui.ui_state'):
+  for k in ('raylib_nb', 'fonts', 'openpilot.system.ui.lib.application', 'openpilot.selfdrive.ui.ui_state'):
     monkeypatch.setitem(sys.modules, k, None)   # import raises ImportError
   for k in ('openpilot', 'openpilot.common', 'openpilot.common.swaglog'):
     monkeypatch.setitem(sys.modules, k, MagicMock())

@@ -1,9 +1,10 @@
 // c3_compat: USB transport for the native pandad (comma three, STM32F4 "Dos" panda).
 //
-// openpilot 0.11.2's pandad talks to the panda over SPI only (PandaSpiHandle);
+// openpilot's pandad (0.11.2 and 1.0) talks to the panda over SPI only (PandaSpiHandle);
 // the comma three's internal panda is USB-only. boot_patch.sh copies this file
 // into openpilot/selfdrive/pandad/ and adds PandaCommsHandle / PandaUsbHandle to
-// panda_comms.h, so Panda tries USB first and falls back to SPI. Lineage: the
+// panda_comms.h, so Panda tries USB first and falls back to SPI, and re-adds the
+// unplug check (Panda::connected(), pandad.cc check_connected) that 1.0 removed. Lineage: the
 // upstream PandaUsbHandle removed with comma-three support (last carried in
 // catpilot 7a4e44e1f).
 #include "selfdrive/pandad/panda_comms.h"
@@ -194,6 +195,13 @@ int PandaUsbHandle::bulk_write(unsigned char endpoint, unsigned char* data, int 
 
   if (!connected) {
     return 0;
+  }
+
+  // openpilot 0.11.2 sent with an explicit 5 ms timeout; 1.0 passes the default (0 = block
+  // forever), which is fine on SPI but would let a full panda TX buffer stall the send thread
+  // while it holds hw_lock. Keep the 5 ms bound: a full buffer is logged and the frame dropped.
+  if (timeout == 0) {
+    timeout = 5;
   }
 
   std::lock_guard lk(hw_lock);

@@ -19,9 +19,8 @@ try:
 except Exception:
   pytest.skip('catpilot v1.0 tree / raylib_nb not importable', allow_module_level=True)
 
-# c3_compat is retargeted to 1.0 separately; it is excluded by its own manifest bounds until then.
-EXPECTED = {'bmw-e9x-e8x', 'bus_logger', 'lane_keeping', 'model_selector', 'pace_lift', 'screen_capture',
-            'speedlimitd', 'ui_mod'}
+EXPECTED = {'bmw-e9x-e8x', 'bus_logger', 'c3-compat', 'lane_keeping', 'model_selector', 'pace_lift',
+            'screen_capture', 'speedlimitd', 'ui_mod'}
 
 
 @pytest.fixture(scope='module')

@@ -17,13 +17,13 @@ Guards: while engaged the prompt says openpilot will disengage; while the UI is 
 like Cancel; the confirmed reboot is logged to swaglog (on /data, it survives the SSD loss) as
 `c3_ssd_reboot` just before DoReboot is set.
 
-ALL UI imports (pyray, openpilot.system.ui.*, ui_state, fonts) stay inside functions: every
+ALL UI imports (raylib_nb, openpilot.system.ui.*, ui_state, fonts) stay inside functions: every
 process that runs plugin hooks imports this module. Both callbacks return `default` and never raise.
 
 Placement (screen 2160x1080, content rect = screen inset by the 30 px UI border). The icon is a
-dark pill whose right edge sits 24 px left of the experimental-mode button (192 px square at the
-content's top-right, inset 30) and whose vertical centre is the button's. The pill grows leftwards
-and is kept right of centre + 200 px (the current-speed text). Everything else on the road view is
+dark pill in the content's top-right corner, right edge inset 30, vertically centred in the 192 px
+row the experimental-mode button used to occupy (openpilot 1.0 removed the button, so the corner is
+free). The pill grows leftwards and is kept right of centre + 200 px (the current-speed text). Everything else on the road view is
 elsewhere: MAX/set-speed block and speed-limit sign (top-left column), driver-monitoring icon,
 screen_capture icon, road-info text, BMW temperature block and LKA badge, alerts (all bottom).
 The offroad banner is the top 48 px, right of the 300 px sidebar: the home header starts at y=40
@@ -39,8 +39,7 @@ LABEL_GREY = "Not recording"
 
 # Onroad icon layout
 BORDER = 30            # UI_BORDER_SIZE / hud border_size
-EXP_BUTTON = 192       # experimental-mode button, hud_renderer UIConfig.button_size
-GAP = 24               # between the pill and the experimental-mode button
+TOP_ROW = 192          # height of the top-right row (where the experimental-mode button sat before 1.0)
 PILL_H = 96
 PAD = 20
 GLYPH_W, GLYPH_H = 64, 44
@@ -101,10 +100,10 @@ def _current(ui_state):
 
 
 def icon_rect(content_rect, text_w):
-  """Pill rect: right edge GAP left of the experimental-mode button, centred on it vertically."""
+  """Pill rect: top-right corner of the content, inset BORDER, centred in the TOP_ROW."""
   w = PAD + GLYPH_W + PAD // 2 + text_w + PAD
-  right = content_rect.x + content_rect.width - BORDER - EXP_BUTTON - GAP
-  cy = content_rect.y + BORDER + EXP_BUTTON / 2
+  right = content_rect.x + content_rect.width - BORDER
+  cy = content_rect.y + BORDER + TOP_ROW / 2
   return right - w, cy - PILL_H / 2, w, PILL_H
 
 
@@ -197,7 +196,7 @@ def _draw_icon(rl, content_rect, kind, gui_app):
     return   # fonts not ready yet, retry next frame
   color, label = (RED, LABEL_RED) if kind == "red" else (GREY, LABEL_GREY)
   chrome = PAD + GLYPH_W + PAD // 2 + PAD
-  right = content_rect.x + content_rect.width - BORDER - EXP_BUTTON - GAP
+  right = content_rect.x + content_rect.width - BORDER
   max_text_w = right - (content_rect.x + content_rect.width / 2 + CENTER_CLEAR) - chrome
   size = FONT_SIZE
   while size > MIN_FONT_SIZE and measure(font, label, size).x > max_text_w:
@@ -234,7 +233,7 @@ def _draw_banner(rl, gui_app):
 def on_render_overlay(default, content_rect):
   """Onroad icon. Offroad is the banner's job (on_pre_end_drawing)."""
   try:
-    import pyray as rl
+    import raylib_nb as rl
     from openpilot.selfdrive.ui.ui_state import ui_state
     from openpilot.system.ui.lib.application import gui_app
     kind, started = _current(ui_state)
@@ -248,7 +247,7 @@ def on_render_overlay(default, content_rect):
 def on_pre_end_drawing(default):
   """Offroad banner, only for the red state."""
   try:
-    import pyray as rl
+    import raylib_nb as rl
     from openpilot.selfdrive.ui.ui_state import ui_state
     from openpilot.system.ui.lib.application import gui_app
     _check_dialog_timeout(gui_app, ui_state)

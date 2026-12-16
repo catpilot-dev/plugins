@@ -27,8 +27,10 @@ no manual setup.
 Everything below is applied automatically at every boot:
 
 + the AGNOS 12.8 Python environment, kept in sync with whichever catpilot
-  version is installed
+  version is installed (an online boot is needed after an update that adds
+  packages; without the network the boot continues and retries next time)
 + the display, drawn directly on the screen without the Wayland compositor
++ the cellular modem service, which openpilot 1.0 no longer starts on AGNOS 12.8
 + the comma three's panda (STM32F4) over USB, including its health reporting
 + the road and cabin cameras (AR0231 sensor) and video recording
 
@@ -39,8 +41,7 @@ sometimes drops, most often a short while after a cold start. When that happens
 the drive's filesystem aborts and `loggerd` dies. Recovering the SSD needs a
 **reboot**: the kernel will not re-attach the device without one.
 
-+ **Red SSD icon** (onroad, at the top right next to the experimental-mode
-  button) or a **red banner across the top** (parked): "SSD lost - reboot to
++ **Red SSD icon** (onroad, at the top right) or a **red banner across the top** (parked): "SSD lost - reboot to
   recover". Nothing is being recorded until you reboot.
 + **Grey icon** "Not recording" (onroad): the SSD is fine but a recording
   process (`loggerd`, `encoderd`, `deleter` or `uploader`) has stopped.

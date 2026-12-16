@@ -70,3 +70,33 @@ def test_off_car_packet_has_no_ignition(tmp_path):
   flags, harness = out[8], out[9]
   assert flags == (1 << 3)      # only power save
   assert harness == 0
+
+
+CAT_HEALTH_H = os.path.join(os.path.dirname(__file__), '..', '..', '..', '..', 'catpilot', 'panda', 'board', 'health.h')
+
+
+@pytest.mark.skipif(not os.path.isfile(CAT_HEALTH_H), reason='sibling catpilot checkout not found')
+def test_translation_compiles_against_the_real_health_t_of_the_catpilot_tree(tmp_path):
+  """openpilot 1.0's panda/board/health.h: same 48-byte layout and flag bits the translation writes."""
+  gxx = shutil.which('g++') or shutil.which('clang++')
+  if gxx is None:
+    pytest.skip('no C++ compiler')
+  src = tmp_path / 'real.cc'
+  src.write_text(r'''
+#include <cstdint>
+#include <cstring>
+#include "panda/board/health.h"
+#include "health_f4.h"
+static_assert(sizeof(health_t) == 48, "health_t layout changed: re-check health_from_f4");
+static_assert(HEALTH_FLAG_IGNITION_LINE == HEALTH_F4_FLAG_IGNITION_LINE);
+static_assert(HEALTH_FLAG_IGNITION_CAN == HEALTH_F4_FLAG_IGNITION_CAN);
+static_assert(HEALTH_FLAG_CONTROLS_ALLOWED == HEALTH_F4_FLAG_CONTROLS_ALLOWED);
+static_assert(HEALTH_FLAG_POWER_SAVE_ENABLED == HEALTH_F4_FLAG_POWER_SAVE_ENABLED);
+static_assert(HEALTH_FLAG_HEARTBEAT_LOST == HEALTH_F4_FLAG_HEARTBEAT_LOST);
+static_assert(HEALTH_FLAG_SAFETY_RX_CHECKS_INVALID == HEALTH_F4_FLAG_SAFETY_RX_CHECKS_INVALID);
+static_assert(HEALTH_FLAG_SOM_RESET_TRIGGERED == HEALTH_F4_FLAG_SOM_RESET_TRIGGERED);
+int main() { health_f4_t v{}; health_t h{}; health_from_f4(h, v); return h.flags_pkt; }
+''')
+  inc_root = os.path.normpath(os.path.join(os.path.dirname(CAT_HEALTH_H), '..', '..'))
+  subprocess.run([gxx, '-std=c++17', '-Wall', '-Werror', f'-I{inc_root}', f'-I{os.path.dirname(HEADER)}', str(src),
+                  '-o', str(tmp_path / 'real')], check=True)
