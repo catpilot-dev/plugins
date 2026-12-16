@@ -109,7 +109,9 @@ def on_post_actuators(default, actuators, CS, long_plan):
 
 # Set speed for an engagement that restores nothing (first of the drive, or memory off).
 # openpilot 0.11.2 dropped the 105 km/h experimental-mode start (#39077) and starts at
-# max(vEgo, 40 km/h); speedlimitd caps the actual target from vision, so a high
+# max(vEgo, 40 km/h); openpilot 1.0 makes that start a setting (InitialCruiseSpeedKph,
+# default 40) which this hook deliberately overrides, since it runs right after stock's
+# initialize_v_cruise. speedlimitd caps the actual target from vision, so a high
 # ceiling is the right default and saves an adjustment every drive.
 INITIAL_ENGAGE_KPH = 100
 _CEILING_RANGE_KPH = (30, 145)

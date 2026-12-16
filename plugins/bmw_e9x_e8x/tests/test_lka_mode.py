@@ -30,6 +30,7 @@ class EventName(IntEnum):
   pcmDisable = 6
   gasPressedOverride = 7
   resumeBlocked = 8
+  startupCruiseCanceled = 9
 
 
 class ButtonType(IntEnum):
@@ -336,7 +337,7 @@ class TestLkaUiStatus:
 
   @pytest.fixture(autouse=True)
   def mock_ui_deps(self, monkeypatch):
-    for mod in ('pyray', 'fonts', 'openpilot.system.ui.lib.application'):
+    for mod in ('raylib_nb', 'fonts', 'openpilot.system.ui.lib.application'):
       monkeypatch.setitem(sys.modules, mod, MagicMock())
     self.ui_status = SimpleNamespace(ENGAGED='engaged', OVERRIDE='override',
                                      DISENGAGED='disengaged')
@@ -383,7 +384,7 @@ class TestLkaBadgePredicate:
   def bmw_ui_overlay(self, monkeypatch):
     """Load THIS plugin's ui_overlay by path — the flat module name collides
     with other plugins' ui_overlay in sys.modules when the whole suite runs."""
-    for mod in ('pyray', 'fonts', 'openpilot.system.ui.lib.application',
+    for mod in ('raylib_nb', 'fonts', 'openpilot.system.ui.lib.application',
                 'openpilot.selfdrive.ui.ui_state'):
       monkeypatch.setitem(sys.modules, mod, MagicMock())
     import importlib.util
@@ -521,3 +522,42 @@ class TestHookCallback:
     result = lka_mode.on_events_filter(None, events, make_cs(dcc_on=True), make_cs(), True)
     assert result is None
     assert events.events == []
+
+
+class TestStartupCruiseCanceled:
+  """openpilot 1.0 adds a PERMANENT "Cruise Canceled / Cruise was on at startup" alert (with the
+  disengage chime) when cruiseState.enabled is already true on selfdrived's first valid frame.
+  On this car cruiseState.enabled is DCC's CruiseActive and openpilot never cancels DCC, so the
+  alert is false and must not show, in any LKA state, with or without a servo."""
+
+  @pytest.mark.parametrize('servo', [True, False])
+  @pytest.mark.parametrize('op_enabled', [True, False])
+  @pytest.mark.parametrize('dcc_on', [True, False])
+  def test_stripped_in_every_state(self, servo, op_enabled, dcc_on):
+    import lka_mode
+    f = lka_mode.LkaModeFilter(servo=servo)
+    evs = FakeEvents([EventName.startupCruiseCanceled])
+    f.filter(evs, make_cs(dcc_on=dcc_on, v_ego=20.0), make_cs(), op_enabled=op_enabled)
+    assert EventName.startupCruiseCanceled not in evs.events
+
+  def test_other_events_are_left_alone(self, filt):
+    evs = FakeEvents([EventName.startupCruiseCanceled, EventName.doorOpen, EventName.steerSaturated])
+    filt.filter(evs, make_cs(dcc_on=True, v_ego=20.0), make_cs(), op_enabled=False)
+    assert evs.events == [EventName.doorOpen, EventName.steerSaturated]
+
+  def test_all_copies_are_stripped(self, filt):
+    evs = FakeEvents([EventName.startupCruiseCanceled, EventName.startupCruiseCanceled])
+    filt.filter(evs, make_cs(dcc_on=True, v_ego=20.0), make_cs(), op_enabled=False)
+    assert evs.events == []
+
+  def test_hook_entry_point_strips_it(self, monkeypatch):
+    import lka_mode
+    monkeypatch.setattr(lka_mode, '_filter', lka_mode.LkaModeFilter(servo=True))
+    evs = FakeEvents([EventName.startupCruiseCanceled])
+    assert lka_mode.on_events_filter('d', evs, make_cs(dcc_on=True), make_cs(), True) == 'd'
+    assert evs.events == []
+
+  def test_no_startup_event_no_change(self, filt):
+    evs = FakeEvents([EventName.doorOpen])
+    filt.filter(evs, make_cs(), make_cs(), op_enabled=False)
+    assert evs.events == [EventName.doorOpen]

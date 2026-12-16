@@ -41,6 +41,14 @@ import numpy as np
 from opendbc.car.structs import CarParams
 from opendbc.safety.tests.libsafety import libsafety_py
 import opendbc.safety.tests.common as common
+# opendbc 66b40028 (openpilot v1.0) renamed PandaCarSafetyTest/CANPackerPanda to
+# CarSafetyTest/CANPackerSafety and moved to dual-computation safety. bmw.h is not
+# ported to that API (the F4 image is built from the pinned old workspace, see the
+# rebase plan R7), so this suite only runs in that workspace.
+if not hasattr(common, "PandaCarSafetyTest"):
+  pytest.skip("opendbc safety test API is newer than bmw.h (v1.0 dual-computation); "
+              "run via safety/build_firmware.sh in the pinned firmware workspace",
+              allow_module_level=True)
 from opendbc.safety.tests.common import CANPackerPanda, RT_INTERVAL
 
 # REMOVED: SAMPLING_FREQ = 100 - only needed for angle control tests

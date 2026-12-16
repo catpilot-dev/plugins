@@ -16,8 +16,9 @@ Stage-2 detection keys on the cancel press's RISING edge: buttonCancel fires on
 both press and release edges, and the stage-1 release lands after DCC has
 already dropped — acting on the release would cascade straight to OFF.
 
-On the entry side the filter clears exactly one event, resumeBlocked, on the
-sub-30 stalk engage gesture; see the note in filter().
+On the entry side the filter clears resumeBlocked on the sub-30 stalk engage
+gesture (see the note in filter()) and, in every state, openpilot 1.0's
+startupCruiseCanceled, whose "Cruise Canceled" message is false on this car.
 
 Everything else (DM escalation, doors, seatbelt, steering faults, soft
 disables) passes through untouched and still fully disengages. Stripping
@@ -70,6 +71,15 @@ class LkaModeFilter:
     from openpilot.cereal import log
     from opendbc.car.structs import car
     EventName = log.OnroadEvent.EventName
+
+    # openpilot 1.0 startupCruiseCanceled ("Cruise Canceled: Cruise was on at startup", PERMANENT,
+    # with the disengage chime) fires when cruiseState.enabled is already true on selfdrived's first
+    # valid frame. Here cruiseState.enabled is DCC's CruiseActive and openpilot never cancels DCC, so
+    # the alert is false. It can still happen (selfdrived restarting mid-drive with DCC engaged), so
+    # strip it in every state, before the early returns below.
+    startup = getattr(EventName, 'startupCruiseCanceled', None)
+    if startup is not None and startup in events.events:
+      events.events[:] = [e for e in events.events if e != startup]
 
     if not self.servo:
       # No LKA: openpilot follows DCC. Brake and cancel already disengage as

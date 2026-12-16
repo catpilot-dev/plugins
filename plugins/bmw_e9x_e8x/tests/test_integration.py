@@ -3,9 +3,9 @@
 Run with: python -m pytest plugins/bmw_e9x_e8x/tests/test_integration.py -v
 Skip reason: 'opendbc.car not available' when running standalone.
 
-The TestBmwUpstream class delegates to the upstream test_car_interfaces.py test body
-via hypothesis.inner_test, so any assertions upstream adds in future releases (e.g.
-v0.14.0) are automatically picked up without modifying this file.
+The TestBmwUpstream class builds the upstream test_car_interfaces.py per-platform
+fuzzy test (``_make_car_test``) for BMW, so any assertions upstream adds in future
+releases are automatically picked up without modifying this file.
 """
 import os
 import sys
@@ -30,14 +30,28 @@ BMW_PLATFORMS = ['BMW_E82', 'BMW_E90']
 # Fixtures
 # ============================================================
 
-@pytest.fixture(scope="session", autouse=True)
+def _purge_plugin_modules():
+  """Forget every cached copy of the plugin's modules.
+
+  The other BMW suites import `register` / `bmw.*` under mocked opendbc and leave them cached in
+  sys.modules; reloading such a copy here would write mock-built FW query configs into the REAL
+  opendbc registries and break upstream's own fuzz test. Purge before (so the integration tests
+  import against real opendbc) and after (so the mock-based suites that follow re-import under
+  their own mocks, not against these real-opendbc copies)."""
+  for name in list(sys.modules):
+    if name == 'register' or name == 'bmw' or name.startswith('bmw.'):
+      del sys.modules[name]
+
+
+@pytest.fixture(scope="module", autouse=True)
 def register_bmw():
   """Inject BMW into opendbc before any tests run."""
   if _PLUGIN_DIR not in sys.path:
     sys.path.insert(0, _PLUGIN_DIR)
-  import importlib
-  import register
-  importlib.reload(register)  # re-run _register_interfaces() to patch interfaces
+  _purge_plugin_modules()
+  import register  # runs _register_interfaces() against real opendbc
+  yield register
+  _purge_plugin_modules()
 
 
 # ============================================================
@@ -47,34 +61,26 @@ def register_bmw():
 class TestBmwUpstream:
   """Run upstream test_car_interfaces assertions for BMW platforms.
 
-  Instead of duplicating the assertion block, we import the upstream test's
-  inner function (unwrapped from hypothesis/parametrize decorators) and call
-  it directly. This means any new checks upstream adds are automatically
+  Instead of duplicating the assertion block, we build the upstream test body
+  for the BMW platform and call it directly. This means any new checks upstream adds are automatically
   applied to BMW without modifying this file.
   """
 
   @staticmethod
-  def _get_upstream_test_fn():
-    from opendbc.car.tests.test_car_interfaces import TestCarInterfaces
-    # hypothesis stores the unwrapped function at .hypothesis.inner_test
-    return TestCarInterfaces.test_car_interfaces.hypothesis.inner_test
+  def _get_upstream_test_fn(car_name):
+    # opendbc 66b40028 (openpilot v1.0) replaced hypothesis with opendbc.testing:
+    # test_car_interfaces.py builds one fuzzy test per platform at import time via
+    # _make_car_test(car_name), before any plugin registers BMW, so build ours here.
+    from opendbc.car.tests.test_car_interfaces import _make_car_test
+    return _make_car_test(car_name)
 
   @pytest.mark.parametrize("car_name", BMW_PLATFORMS)
   def test_car_interfaces(self, car_name):
-    """Delegate to upstream test_car_interfaces with fuzzy inputs."""
-    import hypothesis.strategies as st
-    from hypothesis import Phase, given, settings as h_settings
-
-    upstream_fn = self._get_upstream_test_fn()
-
-    # Run the upstream test body through hypothesis with BMW-only parametrization
-    @h_settings(max_examples=5, deadline=None,
-                phases=(Phase.reuse, Phase.generate, Phase.shrink))
-    @given(data=st.data())
-    def _run(data):
-      upstream_fn(self, car_name, data)
-
-    _run()
+    """Delegate to upstream test_car_interfaces with fuzzy inputs (incl. radar update)."""
+    from opendbc.car.tests.test_car_interfaces import TestCarInterfaces
+    upstream_fn = self._get_upstream_test_fn(car_name)
+    # fuzzy_test keys its seed on args[0].id(), so it needs a real TestCase instance
+    upstream_fn(TestCarInterfaces('test_interface_attrs'))
 
 
 # ============================================================
