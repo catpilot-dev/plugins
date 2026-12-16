@@ -24,7 +24,7 @@ def call(a_e2e=0.1, v_ego=22.0, v_cruise=27.0, strength=0.4, t_follow=1.25,
 
 def test_constants():
   assert lift.STRENGTH_DEFAULT == {'aggressive': 0.40, 'standard': 0.20, 'relaxed': 0.0}
-  assert lift.T_FOLLOW == {'aggressive': 1.25, 'standard': 1.45, 'relaxed': 1.75}
+  assert lift.T_FOLLOW == {'aggressive': 1.25, 'standard': 1.45, 'relaxed': 1.45}
   assert lift.ASK_DECEL == -0.10
 
 

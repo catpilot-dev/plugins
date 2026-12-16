@@ -1,6 +1,8 @@
 """Pace lift: planner.e2e_accel hook entry, params, state, rates, telemetry.
 
 Lifts the e2e accel ask toward the planner's speed target (law in lift.py).
+While its toggle is ON it also switches off upstream's AccelBoost
+(planner.accel_boost_enabled), so the two never stack (openpilot 1.0).
 Design: docs/superpowers/specs/2026-11-19-pace-lift-design.md.
 """
 import importlib.util
@@ -48,6 +50,7 @@ _gap_latched = False       # lead_gap tripped: the law uses the wider clear thre
 _closing_latched = False   # lead_closing tripped: same
 _params = None
 _params_t = None
+_failed = False            # the last e2e_accel call raised: the AccelBoost bypass lapses
 
 # Telemetry: lands in pluginBusLog (bus_logger auto-discovers topics).
 _pub = None
@@ -56,7 +59,8 @@ _pub_ok = True
 
 def _reset_state():
   global _lift, _last_t, _soft_hold_until, _soft_hold_gate, _gap_latched, _closing_latched
-  global _params, _params_t
+  global _params, _params_t, _failed
+  _failed = False
   _lift = 0.0
   _last_t = None
   _soft_hold_until = 0.0
@@ -136,13 +140,39 @@ def _f(x):
   return x if math.isfinite(x) else None
 
 
+def on_accel_boost_enabled(enabled, sm):
+  """planner.accel_boost_enabled: (enabled, sm) -> bool.
+
+  Pace Lift lifts the same open-road acceleration upstream's AccelBoost does, so
+  while the Pace Lift toggle is ON AccelBoost is switched off (no stacking). The
+  bypass follows the toggle, not the lift's gates, so AccelBoost does not come
+  back for a moment whenever a gate trips.
+
+  Fail-safe: the planner only honours an explicit False. Anything that leaves
+  Pace Lift unable to do the lifting (toggle off or unreadable, plugin disabled
+  or not loaded, a lift call that raised last cycle) returns `enabled` untouched,
+  so AccelBoost stays on and the car never ends up with neither.
+  """
+  try:
+    if _failed or not enabled:
+      return enabled
+    if _get_params(_clock())['enabled']:
+      return False
+  except Exception:
+    pass
+  return enabled
+
+
 def on_e2e_accel(a_e2e, v_ego, v_cruise, a_cruise, sm):
   """planner.e2e_accel: (a_e2e, v_ego, v_cruise, a_cruise, sm) -> a_e2e."""
-  global _lift
+  global _lift, _failed
   try:
-    return _on_e2e_accel(a_e2e, v_ego, v_cruise, a_cruise, sm)
+    out = _on_e2e_accel(a_e2e, v_ego, v_cruise, a_cruise, sm)
+    _failed = False
+    return out
   except Exception:
     _lift = 0.0   # fail safe: no lift, planner keeps the ask
+    _failed = True   # and AccelBoost comes back (on_accel_boost_enabled)
     return float(a_e2e)
 
 
@@ -164,7 +194,9 @@ def _on_e2e_accel(a_e2e, v_ego, v_cruise, a_cruise, sm):
   cs = sm['carState']
   if not params['enabled']:
     gate = 'disabled'
-  elif not (ss.enabled and ss.experimentalMode):
+  elif not sm['carControl'].longActive:
+    # openpilot 1.0 has no experimental mode (e2e is always a planner candidate):
+    # the lift runs whenever openpilot is driving the longitudinal axis.
     gate = 'off'
   elif cs.gasPressed:
     gate = 'gas'

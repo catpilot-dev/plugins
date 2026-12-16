@@ -1,8 +1,9 @@
 # Pace Lift
 
-In experimental mode, speeds the car up toward the planner's speed target when
-the driving model is slower than it. Strength follows Driving Personality:
-strongest on Aggressive, off on Relaxed.
+Speeds the car up toward the planner's speed target when the driving model is
+slower than it. Strength follows Driving Personality: strongest on Aggressive,
+off on Relaxed. While the toggle is on it also replaces openpilot's own
+AccelBoost, so the two never stack.
 
 Design: `docs/superpowers/specs/2026-11-19-pace-lift-design.md`.
 
@@ -12,6 +13,21 @@ The planner hook `planner.e2e_accel` hands this plugin the e2e accel ask. The
 plugin adds a small, rate-limited lift to it and returns the sum. Nothing else
 changes: the MPC, the cruise candidate, speedlimitd's target and the BMW DCC
 law are untouched, and the planner still takes the minimum of its candidates.
+
+Since openpilot 1.0 there is no experimental mode: e2e is always a planner
+candidate, and the lift runs whenever openpilot drives the longitudinal axis
+(`carControl.longActive`).
+
+### No stacking with AccelBoost
+
+openpilot 1.0's AccelBoost lifts the same open-road acceleration (standard
++0.15 m/s2 and +10 %, aggressive +0.3 m/s2 and +20 %). The hook
+`planner.accel_boost_enabled` returns False while `PaceLiftEnabled` is `1`, so
+the planner drops AccelBoost and the lift is the only one. The bypass follows the
+toggle, not the gates, so AccelBoost does not flick back on whenever a gate
+trips. Fail-safe: the planner honours only an explicit False. Toggle off or
+unreadable, plugin disabled or not loaded, or a lift call that raised in the
+last cycle all leave AccelBoost on.
 
 ### The law (`lift.py`)
 
@@ -28,14 +44,14 @@ Strength by personality: Aggressive 0.40, Standard 0.20, Relaxed 0.0 m/s2
 ### Gates
 
 Hard resets (output = the ask, lift state = 0, same tick): `disabled`, `off`
-(not engaged or not experimental), `gas`, `brake`, `standstill`, `stop` (model
+(`carControl.longActive` false: not engaged, or longitudinal overridden), `gas`, `brake`, `standstill`, `stop` (model
 shouldStop), `ask_decel` (ask at or below -0.10 m/s2), `no_model` (short or
 non-finite inputs, including a_cruise).
 
 Soft gates (target 0, the lift falls at up to 1.0 m/s3), first match reported:
 `plan_decel` (model plan drops more than 2 m/s below v_ego within 6 s), `curve`
 (planned lateral accel 1.5 m/s2 or more within 6 s), `lead_gap` (lead closer
-than T_FOLLOW * v + 6 m + 0.5 s * v; T_FOLLOW 1.25 / 1.45 / 1.75 s), `lead_closing`
+than T_FOLLOW * v + 6 m + 0.5 s * v; T_FOLLOW 1.25 / 1.45 / 1.45 s), `lead_closing`
 (lead closing faster than 0.5 m/s), `none_needed` (the ramps give 0).
 
 Lead hysteresis: a tripped `lead_gap` clears only at T_FOLLOW * v + 6 m + 0.8 s * v;

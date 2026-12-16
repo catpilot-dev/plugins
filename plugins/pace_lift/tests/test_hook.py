@@ -57,11 +57,13 @@ class FakePub:
     self.sent.append(d)
 
 
-def make_sm(enabled=True, exp=True, personality='aggressive', gas=False, brake=False,
+def make_sm(long_active=True, personality='aggressive', gas=False, brake=False,
             standstill=False, should_stop=False, lead=None, plan_v=None, yaw=None):
   lead = lead or {}
   return {
-    'selfdriveState': SimpleNamespace(enabled=enabled, experimentalMode=exp, personality=personality),
+    # openpilot 1.0 removed experimental mode: selfdriveState has no experimentalMode field at all
+    'selfdriveState': SimpleNamespace(enabled=long_active, personality=personality),
+    'carControl': SimpleNamespace(longActive=long_active),
     'carState': SimpleNamespace(gasPressed=gas, brakePressed=brake, standstill=standstill),
     'modelV2': SimpleNamespace(
       action=SimpleNamespace(shouldStop=should_stop),
@@ -112,7 +114,24 @@ def test_fall_rate_limited(hook):
   assert math.isclose(hook._lift, 0.25)
 
 
-@pytest.mark.parametrize('case', ['disabled', 'off_disengaged', 'off_chill', 'gas', 'brake', 'standstill', 'stop'])
+def test_lift_active_without_experimental_mode(hook):
+  """v1.0: no experimentalMode anywhere; engaged longitudinal is the only gate."""
+  sm = make_sm()
+  assert not hasattr(sm['selfdriveState'], 'experimentalMode')
+  build_lift(hook, n=60, sm=sm)
+  assert math.isclose(hook._lift, 0.40)
+  assert last_gate(hook) == 'active'
+
+
+def test_gate_is_long_active_not_selfdrive_enabled(hook):
+  """selfdriveState.enabled alone (e.g. lateral-only or long overridden) must not lift."""
+  sm = make_sm()
+  sm['carControl'] = SimpleNamespace(longActive=False)
+  out = tick(hook, sm=sm)
+  assert out == 0.1 and hook._lift == 0.0 and last_gate(hook) == 'off'
+
+
+@pytest.mark.parametrize('case', ['disabled', 'off_disengaged', 'gas', 'brake', 'standstill', 'stop'])
 def test_hard_resets(hook, cfg, case):
   build_lift(hook)
   assert hook._lift > 0.3
@@ -122,9 +141,7 @@ def test_hard_resets(hook, cfg, case):
     (cfg / 'PaceLiftEnabled').write_text('0')
     hook._clock_state.t += 1.5   # past the param cache age
   elif case == 'off_disengaged':
-    sm, expect = make_sm(enabled=False), 'off'
-  elif case == 'off_chill':
-    sm, expect = make_sm(exp=False), 'off'
+    sm, expect = make_sm(long_active=False), 'off'
   elif case == 'gas':
     sm = make_sm(gas=True)
   elif case == 'brake':
@@ -450,6 +467,68 @@ def test_internal_error_passes_through(hook):
   assert hook._lift == 0.0
 
 
+# --- no stacking with upstream AccelBoost (planner.accel_boost_enabled) ---------
+
+def test_accel_boost_bypassed_while_pace_lift_on(hook):
+  assert hook.on_accel_boost_enabled(True, make_sm()) is False
+
+
+def test_accel_boost_bypassed_even_when_lift_is_gated(hook):
+  """The bypass follows the toggle, not the gate: while lift is gated off (gas, curve...)
+  AccelBoost must not come back for a moment and double the next lift."""
+  assert hook.on_accel_boost_enabled(True, make_sm(gas=True, long_active=False)) is False
+
+
+def test_accel_boost_stays_on_when_pace_lift_off(hook, cfg):
+  (cfg / 'PaceLiftEnabled').write_text('0')
+  hook._clock_state.t += 1.5
+  assert hook.on_accel_boost_enabled(True, make_sm()) is True
+
+
+def test_accel_boost_stays_on_when_pace_lift_param_missing(hook, cfg):
+  (cfg / 'PaceLiftEnabled').unlink()
+  hook._clock_state.t += 1.5
+  assert hook.on_accel_boost_enabled(True, make_sm()) is True
+
+
+@pytest.mark.parametrize('raw', ['', 'true', '2', 'yes', '0'])
+def test_accel_boost_only_bypassed_for_explicit_1(hook, cfg, raw):
+  (cfg / 'PaceLiftEnabled').write_text(raw)
+  hook._clock_state.t += 1.5
+  assert hook.on_accel_boost_enabled(True, make_sm()) is True
+
+
+def test_accel_boost_passes_through_another_plugins_off(hook, cfg):
+  """Pace Lift off must not re-enable what an earlier hook already switched off."""
+  (cfg / 'PaceLiftEnabled').write_text('0')
+  hook._clock_state.t += 1.5
+  assert hook.on_accel_boost_enabled(False, make_sm()) is False
+
+
+def test_accel_boost_param_reader_error_leaves_boost_on(hook, monkeypatch):
+  def boom(*a, **k):
+    raise OSError('disk gone')
+  monkeypatch.setattr(hook, 'read_plugin_param', boom)
+  hook._reset_state()
+  assert hook.on_accel_boost_enabled(True, make_sm()) is True
+
+
+def test_accel_boost_never_raises_and_never_returns_false_on_internal_error(hook, monkeypatch):
+  def boom(*a, **k):
+    raise RuntimeError('broken')
+  monkeypatch.setattr(hook, '_get_params', boom)
+  assert hook.on_accel_boost_enabled(True, make_sm()) is True
+
+
+def test_accel_boost_returns_on_after_lift_hook_fails(hook):
+  """If the lift itself raises, the bypass must lapse: no lift and no boost would be a silent loss."""
+  assert hook.on_accel_boost_enabled(True, make_sm()) is False
+  hook.on_e2e_accel(0.1, 22.0, 27.0, 1.0, {})        # internal error, caught
+  assert hook.on_accel_boost_enabled(True, make_sm()) is True
+  tick(hook)                                          # a healthy tick restores the bypass
+  assert hook.on_accel_boost_enabled(True, make_sm()) is False
+
+
 def test_on_health_check(hook):
   acc = hook.on_health_check({'x': {'status': 'ok'}})
   assert acc['x'] == {'status': 'ok'}
@@ -459,8 +538,11 @@ def test_on_health_check(hook):
 def test_manifest():
   with open(os.path.join(_PLUGIN_DIR, 'plugin.json')) as f:
     m = json.load(f)
-  assert m['id'] == 'pace_lift' and m['type'] == 'hook' and m['min_openpilot'] == '0.11.2'
+  assert m['id'] == 'pace_lift' and m['type'] == 'hook' and m['min_openpilot'] == '1.0.0'
+  assert m['max_openpilot'] == '1.0.99' and m['version'] == '1.0.0'
   assert m['hooks']['planner.e2e_accel']['priority'] == 50
+  assert m['hooks']['planner.accel_boost_enabled'] == {
+    'module': 'hook', 'function': 'on_accel_boost_enabled', 'priority': 50}
   assert m['hooks']['device.health_check']['priority'] == 50
   p = m['params']
   assert p['PaceLiftEnabled']['type'] == 'bool' and p['PaceLiftEnabled']['default'] is False
@@ -502,6 +584,7 @@ def test_registry_style_load(tmp_path, monkeypatch):
         loaded_modules[canonical_name] = module
       registered[hook_name] = getattr(loaded_modules[canonical_name], hook_def['function'])
     assert callable(registered['planner.e2e_accel'])
+    assert callable(registered['planner.accel_boost_enabled'])
     assert callable(registered['device.health_check'])
     hook = loaded_modules['plugins.pace_lift.hook']
     hook._pub_ok = False   # never open a real bus socket from a test

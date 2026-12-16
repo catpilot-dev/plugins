@@ -1,18 +1,23 @@
 {
   "id": "pace_lift",
   "name": "Pace Lift",
-  "version": "0.11.2",
+  "version": "1.0.0",
   "type": "hook",
   "author": "catpilot",
-  "description": "In experimental mode, lifts the e2e accel ask toward the planner's speed target in proportion to the gap, scaled by driving personality.",
-  "min_openpilot": "0.11.2",
-  "max_openpilot": "0.11.99",
+  "description": "Lifts the e2e accel ask toward the planner's speed target in proportion to the gap, scaled by driving personality. While on it replaces upstream AccelBoost (no stacking).",
+  "min_openpilot": "1.0.0",
+  "max_openpilot": "1.0.99",
   "conflicts": [],
   "dependencies": [],
   "hooks": {
     "planner.e2e_accel": {
       "module": "hook",
       "function": "on_e2e_accel",
+      "priority": 50
+    },
+    "planner.accel_boost_enabled": {
+      "module": "hook",
+      "function": "on_accel_boost_enabled",
       "priority": 50
     },
     "device.health_check": {
@@ -26,7 +31,7 @@
       "type": "bool",
       "default": false,
       "label": "Pace Lift",
-      "desc": "Lift the e2e accel ask toward the speed target in experimental mode"
+      "desc": "Lift the e2e accel ask toward the speed target (replaces upstream AccelBoost while on)"
     },
     "PaceLiftAggressive": {
       "type": "string",

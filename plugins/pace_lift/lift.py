@@ -7,7 +7,7 @@ See docs/superpowers/specs/2026-11-19-pace-lift-design.md (R3-R6).
 import math
 
 STRENGTH_DEFAULT = {'aggressive': 0.40, 'standard': 0.20, 'relaxed': 0.0}   # m/s^2
-T_FOLLOW = {'aggressive': 1.25, 'standard': 1.45, 'relaxed': 1.75}          # s
+T_FOLLOW = {'aggressive': 1.25, 'standard': 1.45, 'relaxed': 1.45}          # s (openpilot 1.0 retuned relaxed 1.75 -> 1.45)
 
 ASK_DECEL = -0.10            # m/s^2, a_e2e at or below this is the model braking
 GAP_RAMP = (1.0, 4.0)        # m/s, v_cruise - v_ego -> [0, 1]
