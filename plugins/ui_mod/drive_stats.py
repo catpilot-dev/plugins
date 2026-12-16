@@ -18,6 +18,7 @@ from openpilot.system.ui.widgets import Widget
 COD_BASE = "http://localhost"
 EMBLEMS_DIR = os.path.join(PLUGINS_REPO_DIR, 'logos', 'emblems')
 EMBLEM_SIZE = 260
+HEADER_GAP = 56  # px between the model name and the first stats row
 VEHICLE_RETRY_S = 1.0   # CarParams arrive after the home screen is built: ask again until they have
 
 BG_COLOR = rl.Color(51, 51, 51, 255)
@@ -153,10 +154,6 @@ class DriveStatsWidget(Widget):
     font_bold = gui_app.font(FontWeight.BOLD)
     font_normal = gui_app.font(FontWeight.NORMAL)
 
-    # Vehicle info header — centered, takes upper portion
-    if self._fingerprint:
-      self._render_vehicle_header(x, rect.y + 32, w, rect, font_bold)
-
     # Stats blocks — bottom-aligned with padding
     # Each row: label(36) + gap(4) + value(68) + unit_gap(4) + unit(40) = ~152
     ROW_HEIGHT = 152
@@ -165,16 +162,21 @@ class DriveStatsWidget(Widget):
     # Past 7 Days at bottom
     week_y = bottom - ROW_HEIGHT
     self._render_stats_row(x, week_y, w, "Past 7 Days", "week", font_bold, font_normal)
+    stats_top = week_y
     # Last Drive above with same padding
     if self._last_drive:
       drive_y = week_y - PADDING - ROW_HEIGHT
       self._render_last_drive_row(x, drive_y, w, font_bold, font_normal)
+      stats_top = drive_y
 
-  def _render_vehicle_header(self, x, y, w, rect, font_bold):
-    """Render brand icon + model name, centered in upper portion."""
-    # Center vertically in top 45% of widget
-    zone_h = rect.height * 0.44
-    center_y = y + zone_h / 2
+    # Vehicle info header — sits just above the stats (the column is full height since
+    # openpilot 1.0 dropped the mode button, so centring it in the top zone left a large gap)
+    if self._fingerprint:
+      self._render_vehicle_header(x, w, stats_top - HEADER_GAP, rect.y + 32, font_bold)
+
+  def _render_vehicle_header(self, x, w, bottom_y, top_limit, font_bold):
+    """Render brand icon + model name, centred horizontally, bottom edge at bottom_y
+    (never above top_limit)."""
 
     display_name = self._fingerprint.replace('_', ' ')
 
@@ -184,7 +186,7 @@ class DriveStatsWidget(Widget):
       icon_h = self._brand_texture.height
       text_size = measure_text_cached(font_bold, display_name, 52)
       total_h = icon_h + 16 + text_size.y
-      icon_y = center_y - total_h / 2
+      icon_y = max(top_limit, bottom_y - total_h)
       icon_x = x + (w - icon_w) / 2
       rl.draw_texture_pro(
         self._brand_texture,
@@ -198,7 +200,7 @@ class DriveStatsWidget(Widget):
     else:
       text_size = measure_text_cached(font_bold, display_name, 52)
       text_x = x + (w - text_size.x) / 2
-      text_y = center_y - text_size.y / 2
+      text_y = max(top_limit, bottom_y - text_size.y)
       rl.draw_text_ex(font_bold, display_name, rl.Vector2(text_x, text_y), 52, 0, VALUE_COLOR)
 
   def _render_stats_row(self, x, y, w, label, stats_key, font_bold, font_normal) -> float:
