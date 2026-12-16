@@ -2,7 +2,7 @@
 
 ## Quick Reference
 
-- **19 hook call sites** in catpilot (selfdrive + system), plus plugin-dispatched hooks (see below)
+- **22 hook call sites** in catpilot (selfdrive + system) on openpilot 1.0, plus plugin-dispatched hooks (see below)
 - **Zero overhead** when no plugins registered (~50ns per call)
 - **Fail-safe**: plugin exceptions revert to default value, log error, skip remaining plugins
 - **Lazy loading**: each process loads plugins on first `hooks.run()` call
@@ -22,14 +22,17 @@ call site exists but no current plugin registers on it.
 | `controls.curvature_correction` | `openpilot/selfdrive/controls/controlsd.py` | lane_keeping | `(curvature, model_v2, v_ego, lane_changing, lat_delay=) → curvature` |
 | `controls.post_actuators` | `openpilot/selfdrive/controls/controlsd.py` | bmw_e9x_e8x | `(None, actuators, CS, long_plan) → None` (void) |
 | `car.cruise_initialized` | `openpilot/selfdrive/car/card.py` | bmw_e9x_e8x | `(None, v_cruise_helper, CS_prev) → None` (void) |
-| `selfdrived.events_filter` | `openpilot/selfdrive/selfdrived/selfdrived.py` | bmw_e9x_e8x | `(None, events, CS, CS_prev, enabled) → None` (void) |
+| `selfdrived.events_filter` | `openpilot/selfdrive/selfdrived/selfdrived.py` | bmw_e9x_e8x | `(None, events, CS, CS_prev, enabled) → None` (void). bmw_e9x_e8x also uses it to strip 1.0's `startupCruiseCanceled` |
+| `selfdrived.not_running_filter` | `openpilot/selfdrive/selfdrived/selfdrived.py` | c3_compat | `(not_running, ) → subset of not_running` (frozenset; anything else is ignored) |
 
 ### Planning
 
 | Hook | File | Plugin | Signature |
 |------|------|--------|-----------|
 | `planner.v_cruise` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | speedlimitd | `(v_cruise, v_ego, sm) → v_cruise` |
-| `planner.e2e_accel` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | pace_lift | `(a_e2e, v_ego, v_cruise, a_cruise, sm) → a_e2e` |
+| `planner.e2e_accel` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | pace_lift | `(a_e2e, v_ego, v_cruise, a_cruise, sm) → a_e2e`. Ungated since 1.0: e2e is always a planner candidate (there is no experimental mode); runs after AccelBoost. A non-finite or non-numeric result is discarded |
+| `planner.accel_boost_enabled` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | pace_lift | `(True, sm) → bool`. Only an explicit `False` drops upstream's AccelBoost from the e2e candidate (pace_lift, so the two do not stack); anything else, a raising hook or no plugin leaves it on |
+| `planner.curve_speed_enabled` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | speedlimitd | `(True, sm) → bool`. Only an explicit `False` drops upstream's CurveSpeed offset (speedlimitd owns curve speed while its Driving-panel toggle is ON and its daemon vouches for its caps); anything else leaves it on |
 
 ### Device Health
 
@@ -45,7 +48,6 @@ plugin health report.
 | Hook | File | Plugin | Signature |
 |------|------|--------|-----------|
 | `ui.render_overlay` | `openpilot/selfdrive/ui/onroad/augmented_road_view.py` | speedlimitd, ui_mod, bmw_e9x_e8x, screen_capture | `(None, content_rect) → None` (void) |
-| `ui.onroad_exp_button` | `openpilot/selfdrive/ui/onroad/hud_renderer.py` | ui_mod | `(exp_button, button_size, wheel_icon_size) → exp_button` |
 | `ui.hud_set_speed_override` | `openpilot/selfdrive/ui/onroad/hud_renderer.py` | speedlimitd | `(None, max_color, set_speed_color, set_speed, is_metric) → override` |
 
 `ui.render_overlay` is called each frame inside scissor mode, after HUD
@@ -53,7 +55,7 @@ render and before the alert renderer. Render pipeline order:
 
 1. Camera view (base)
 2. model_renderer (path, lane lines, lead)
-3. hud_renderer (MAX box, speed, exp button)
+3. hud_renderer (MAX box, speed)
 4. **ui.render_overlay** (plugin overlays)
 5. alert_renderer (critical alerts, always topmost)
 6. driver_state_renderer (driver monitoring)
@@ -64,15 +66,20 @@ render and before the alert renderer. Render pipeline order:
 |------|------|--------|-----------|
 | `ui.state_subscriptions` | `openpilot/selfdrive/ui/ui_state.py` | ui_mod | `(services_list) → services_list` (one-shot at init) |
 | `ui.state_tick` | `openpilot/selfdrive/ui/ui_state.py` | ui_mod | `(None, sm) → None` (void, every UI frame) |
-| `ui.pre_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture | `(None) → None` (void, before EndDrawing) |
-| `ui.post_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture | `(None) → None` (void, after EndDrawing) |
+| `ui.pre_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture, c3_compat | `(None) → None` (void, before `rl.end_drawing()`; the CPU framebuffer is complete) |
+| `ui.post_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture | `(None) → None` (void, after `rl.end_drawing()`) |
+
+Since 1.0 the UI renders on the CPU (`raylib_nb`): `gui_app.screen_frame()` returns the
+framebuffer as an `(h, w, 4)` uint8 RGBA numpy view, rows bottom-up, overwritten by the
+next frame (copy it). There is no render texture. Mouse positions are `MousePos`; build
+`rl.Vector2(p.x, p.y)` for raylib calls.
 
 ### UI — Layout Extension
 
 | Hook | File | Plugin | Signature |
 |------|------|--------|-----------|
 | `ui.main_extend` | `openpilot/selfdrive/ui/layouts/main.py` | ui_mod | `(None, main_layout) → None` (void) |
-| `ui.home_extend` | `openpilot/selfdrive/ui/layouts/home.py` | ui_mod | `(None, home_layout) → None` (void) |
+| `ui.home_extend` | `openpilot/selfdrive/ui/layouts/home.py` | ui_mod | `(None, home_layout) → None` (void). `set_left_widget`, `set_right_widget` (the whole right column since 1.0), `set_plugins_callback`, `set_eco_update_checker` |
 
 ### UI — Settings Extension
 
@@ -94,10 +101,11 @@ catpilot itself has no call site:
 
 | Hook | Dispatched by | Provider | Signature |
 |------|--------------|----------|-----------|
-| `ui.vehicle_settings` | ui_mod (Driving panel) | bmw_e9x_e8x | `(items, CP) → items` |
+| `ui.vehicle_settings` | ui_mod (Driving panel) | bmw_e9x_e8x, lane_keeping, speedlimitd | `(items, CP) → items` |
 
 This is the pattern for car-specific settings: ui_mod owns the panel, car
-plugins contribute rows.
+plugins contribute rows. speedlimitd contributes its brand-independent
+"Curve Speed (speedlimitd)" toggle the same way.
 
 ---
 
@@ -117,6 +125,9 @@ Removed because no plugin registered on them: `desire.post_update`,
 `planner.subscriptions`, `torqued.allowed_cars`, `ui.connectivity_check`,
 `ui.hud_speed_color`. Their files (`desire_helper.py`, `plannerd.py`,
 `torqued.py`, `sidebar.py`) are back to the upstream source.
+
+1.0 rebase: `ui.onroad_exp_button` (openpilot 1.0 deleted the experimental-mode
+buttons; e2e is always on). `planner.e2e_accel` lost its experimental-mode gate.
 
 ---
 

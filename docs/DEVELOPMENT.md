@@ -99,12 +99,21 @@ def on_v_cruise(v_cruise, v_ego, sm):
 ### Available hooks
 
 See [HOOK_INTEGRATION_POINTS.md](HOOK_INTEGRATION_POINTS.md) for the
-authoritative list of the 24 hook call sites with files and signatures.
+authoritative list of the hook call sites with files and signatures.
 
 ## Testing
 
 ```bash
 PYTHONPATH=. uv run pytest
+```
+
+That run uses stubs where openpilot is missing and skips the suites that need it. For the
+full run against the catpilot tree (the real opendbc, planner, selfdrived and a headless
+`raylib_nb`), use the catpilot checkout's interpreter next to this repo (it needs `pytest`
+installed, `uv sync` removes it):
+
+```bash
+PYTHONPATH= ../catpilot/.venv/bin/python -m pytest plugins
 ```
 
 A pre-push hook runs all tests automatically. Tests that require

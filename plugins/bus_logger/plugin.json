@@ -1,12 +1,12 @@
 {
   "id": "bus_logger",
   "name": "Plugin Bus Logger",
-  "version": "0.11.2",
+  "version": "1.0.0",
   "type": "hybrid",
   "author": "catpilot",
   "description": "Logs all plugin bus messages to cereal for rlog capture and debugging.",
-  "min_openpilot": "0.10.0",
-  "max_openpilot": "0.11.99",
+  "min_openpilot": "1.0.0",
+  "max_openpilot": "1.0.99",
   "cereal": {
     "slots": {
       "1": {
