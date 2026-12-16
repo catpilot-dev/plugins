@@ -2,8 +2,8 @@
   "driving": [
     {
       "id": "stock_1.0",
-      "name": "Release default",
-      "date": "2026-11-25",
+      "name": "Scarab Model (model rename)",
+      "date": "2026-12-15",
       "source": "shipped",
       "sha256": "962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548",
       "size": 69699272,
@@ -43,7 +43,7 @@
   "dm": [
     {
       "id": "stock_dm_1.0",
-      "name": "Release default DM",
+      "name": "Super Leicht 2 DM",
       "date": "2026-11-15",
       "source": "shipped",
       "sha256": "107163fb8f7846310db4e4b1a2354dd9cd19ef707647463225c8049c3b5c2af0",
