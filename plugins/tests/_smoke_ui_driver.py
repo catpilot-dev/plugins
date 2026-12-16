@@ -104,6 +104,54 @@ rl.draw_rectangle_rounded, rl.draw_text_ex = _orig_rr, _orig_dt
 column_ok = bool(seen['rects']) and seen['rects'][0] == (40, 20, 750, 1000) and all(
   40 <= x <= 40 + 750 and 20 <= y <= 20 + 1000 for x, y in seen['texts'])
 
+# The brand emblem in the home right column (a plain, non-interactive logo). openpilot 1.0 builds the home
+# layout before ui_state has CarParams, so the widget must pick the car up later. Real emblem assets are
+# copied into the scratch PLUGINS_REPO_DIR (drive_stats reads <repo>/logos/emblems/<brand>.png).
+import shutil  # noqa: E402
+emb_dir = os.path.join(os.environ['PLUGINS_REPO_DIR'], 'logos', 'emblems')
+os.makedirs(emb_dir, exist_ok=True)
+shutil.copy(os.path.join(os.path.dirname(plugins_dir), 'logos', 'emblems', 'bmw.png'), emb_dir)
+from opendbc.car.structs import car as _car  # noqa: E402
+from openpilot.selfdrive.ui.ui_state import ui_state  # noqa: E402
+
+emblem = {}
+
+
+def draw_and_record(widget, rect):
+  """Render once; return the draw_texture_pro dest rects drawn."""
+  dests = []
+  orig = rl.draw_texture_pro
+  rl.draw_texture_pro = lambda t, src, dst, *a: (dests.append((t.id, dst.x, dst.y, dst.width, dst.height)), orig(t, src, dst, *a))[1]
+  try:
+    render(widget, rect)
+  finally:
+    rl.draw_texture_pro = orig
+  return dests
+
+
+def emblem_scenarios():
+  w = home.right
+  ui_state.CP = None
+  w._vehicle_tried_t = 0.0
+  emblem['unknown_car_yet'] = [d for d in draw_and_record(w, col)]                # no CarParams: nothing
+  emblem['no_texture_yet'] = w._brand_texture is None
+  ui_state.CP = _car.CarParams.new_message(brand='bmw', carFingerprint='BMW_E90')
+  w._vehicle_tried_t = 0.0                                                         # the retry interval has passed
+  emblem['bmw'] = draw_and_record(w, col)
+  emblem['bmw_tex_id'] = w._brand_texture.id if w._brand_texture is not None else 0
+  emblem['bmw_size'] = (w._brand_texture.width, w._brand_texture.height) if w._brand_texture is not None else None
+  from drive_stats import DriveStatsWidget
+  ui_state.CP = _car.CarParams.new_message(brand='notabrand', carFingerprint='NOT A CAR')
+  other = DriveStatsWidget()
+  emblem['other_texture'] = other._brand_texture is None
+  emblem['other_fingerprint'] = other._fingerprint
+  emblem['other'] = draw_and_record(other, col)
+  ui_state.CP = None
+
+
+step('emblem scenarios', emblem_scenarios)
+emblem['col'] = (40, 20, 750, 1000)
+
 for name, w in (('home left', home.left), ('home right', home.right)):
   if w is None:
     problems.append({'step': name, 'error': 'widget not set'})
@@ -127,5 +175,5 @@ CP = car.CarParams.new_message(brand='bmw')
 rows = step('ui.vehicle_settings', lambda: hooks.run('ui.vehicle_settings', [], CP)) or []
 titles = [getattr(i, 'title', None) or getattr(i, '_title', '') for i in rows]
 print('RESULT ' + json.dumps({'discovered': discovered, 'loaded': loaded, 'errors': errors, 'ran': ran,
-                              'problems': problems, 'vehicle_rows': titles, 'right_column_ok': column_ok, 'right_texts': len(seen['texts']),
+                              'problems': problems, 'emblem': emblem, 'vehicle_rows': titles, 'right_column_ok': column_ok, 'right_texts': len(seen['texts']),
                               'hooks': hooks.get_registered_hooks()}, default=str))

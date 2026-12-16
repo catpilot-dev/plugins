@@ -64,3 +64,24 @@ def test_home_right_widget_fills_the_whole_column_it_is_given(smoke):
   """T2: the right widget owns the full column on 1.0 (no exp-button strip above it)."""
   assert smoke['right_column_ok'] is True
   assert smoke['right_texts'] > 0
+
+
+def test_home_brand_emblem_appears_once_the_car_is_known_and_stays_inside_the_column(smoke):
+  """openpilot 1.0 builds the home layout before ui_state.CP exists: the right widget must pick the brand up
+  later, draw it inside its column, draw nothing for an unknown brand, and stay a plain logo."""
+  e = smoke['emblem']
+  col_x, col_y, col_w, col_h = e['col']
+  assert e['unknown_car_yet'] == [] and e['no_texture_yet'] is True
+  assert e['bmw_tex_id'] != 0 and e['bmw_size'] == [180, 180]
+  assert len(e['bmw']) == 1
+  tid, x, y, w, h = e['bmw'][0]
+  assert tid == e['bmw_tex_id']
+  assert col_x <= x and x + w <= col_x + col_w and col_y <= y and y + h <= col_y + col_h
+  assert e['other_texture'] is True and e['other'] == [] and e['other_fingerprint'] == 'NOT A CAR'
+
+
+def test_emblem_widget_is_non_interactive_and_writes_no_params():
+  src = (REPO / 'plugins' / 'ui_mod' / 'drive_stats.py').read_text()
+  for forbidden in ('.put(', 'put_bool', 'put_nonblocking', 'ExperimentalMode', '_handle_mouse_release', 'set_click_callback'):
+    assert forbidden not in src, forbidden
+  assert 'texture.id != 0' in src and 'rl.load_image(emblem_path)' in src

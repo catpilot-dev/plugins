@@ -3,6 +3,7 @@
 import json
 import os
 import threading
+import time
 import urllib.request
 from config import PLUGINS_REPO_DIR
 
@@ -17,6 +18,7 @@ from openpilot.system.ui.widgets import Widget
 COD_BASE = "http://localhost"
 EMBLEMS_DIR = os.path.join(PLUGINS_REPO_DIR, 'logos', 'emblems')
 EMBLEM_SIZE = 180
+VEHICLE_RETRY_S = 1.0   # CarParams arrive after the home screen is built: ask again until they have
 
 BG_COLOR = rl.Color(51, 51, 51, 255)
 LABEL_COLOR = rl.Color(128, 128, 128, 255)
@@ -36,25 +38,39 @@ class DriveStatsWidget(Widget):
     self.map_renderer = None  # public: shared with RouteMapWidget
     self._brand_texture = None
     self._fingerprint = ''
+    self._vehicle_tried_t = 0.0
     self._load_vehicle_info()
     self.refresh()  # initial fetch on construction
 
   def _load_vehicle_info(self):
+    """Fingerprint + brand emblem from the car's CarParams (a plain, non-interactive logo).
+
+    The home layout is built before openpilot 1.0's UI params thread has read CarParamsPersistent,
+    so ui_state.CP is usually still None here: _maybe_load_vehicle retries from the render loop
+    until it is there. Nothing is drawn for an unknown brand or a missing asset.
+    """
+    self._vehicle_tried_t = time.monotonic()
     try:
       from openpilot.selfdrive.ui.ui_state import ui_state
       CP = ui_state.CP
       if CP is not None:
         self._fingerprint = CP.carFingerprint
         brand = getattr(CP, 'brand', '')
-        if brand:
+        if brand and self._brand_texture is None:
           emblem_path = os.path.join(EMBLEMS_DIR, f'{brand}.png')
           if os.path.isfile(emblem_path):
             image = rl.load_image(emblem_path)
             rl.image_resize(image, EMBLEM_SIZE, EMBLEM_SIZE)
-            self._brand_texture = rl.load_texture_from_image(image)
+            texture = rl.load_texture_from_image(image)
             rl.unload_image(image)
+            if texture.id != 0:
+              self._brand_texture = texture
     except Exception:
       pass
+
+  def _maybe_load_vehicle(self):
+    if not self._fingerprint and time.monotonic() - self._vehicle_tried_t >= VEHICLE_RETRY_S:
+      self._load_vehicle_info()
 
   def show_event(self):
     super().show_event()
@@ -128,6 +144,7 @@ class DriveStatsWidget(Widget):
       self._fetching = False
 
   def _render(self, rect: rl.Rectangle):
+    self._maybe_load_vehicle()
     rl.draw_rectangle_rounded(rect, 0.025, 10, BG_COLOR)
 
     x = rect.x + 56

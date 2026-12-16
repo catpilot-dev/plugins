@@ -98,7 +98,11 @@ ui_mod change. `hooks.py` registers the Driving and Plugins panels.
 ## Home screen widgets
 
 - **`DriveStatsWidget`** (right column, `drive_stats.py`) — draws the brand
-  emblem + model name, the **Last Drive** row, and the **Past 7 Days** row.
+  emblem + model name, the **Last Drive** row, and the **Past 7 Days** row. The emblem is a plain logo
+  (`logos/emblems/<brand>.png`, 180 px; no click handler, no params). openpilot 1.0 builds the home layout
+  before `ui_state.CP` has been read (a params thread starts with the first UI frame), so the widget retries the
+  CarParams lookup once a second from `_render` until it has the car; an unknown brand or a missing asset
+  shows the model name only.
   Owns the shared `RouteMapRenderer` instance. Last-drive data is read from
   `.last_drive.json`, reloaded only when that file's mtime changes (i.e. after
   an offroad transition). Weekly stats are fetched from connect-on-device
