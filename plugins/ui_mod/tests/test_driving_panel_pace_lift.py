@@ -16,7 +16,7 @@ _UI_MOD = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DRIVING_PANEL = os.path.join(_UI_MOD, 'driving_panel.py')
 _PLUGINS_DIR = os.path.dirname(_UI_MOD)
 
-DESCRIPTION = ("In experimental mode, speeds up toward the speed target when the driving model is slower than it. "
+DESCRIPTION = ("Speeds up toward the speed target when the driving model is slower than it, and replaces openpilot's built-in AccelBoost while on. "
                "Strength follows Driving Personality: strongest on Aggressive, off on Relaxed.")
 
 

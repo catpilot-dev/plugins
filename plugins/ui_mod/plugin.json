@@ -1,10 +1,12 @@
 {
   "id": "ui_mod",
   "name": "UI Customizations",
-  "version": "0.11.2",
+  "version": "1.0.0",
+  "min_openpilot": "1.0.0",
+  "max_openpilot": "1.0.99",
   "type": "hook",
   "author": "catpilot",
-  "description": "Drive stats, branded exp button, driving/vehicle/plugins panels",
+  "description": "Drive stats, route map, road info overlay, driving/plugins panels",
   "device_filter": ["tici", "tizi"],
   "hooks": {
     "ui.settings_extend": {
@@ -26,10 +28,6 @@
     "ui.state_subscriptions": {
       "module": "hooks",
       "function": "on_state_subscriptions"
-    },
-    "ui.onroad_exp_button": {
-      "module": "hooks",
-      "function": "on_exp_button"
     },
     "ui.render_overlay": {
       "module": "road_info_overlay",

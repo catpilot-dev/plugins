@@ -1,7 +1,7 @@
 # UI Customizations (ui_mod)
 
-The catpilot look-and-feel: a branded home screen, the car emblem on the
-driving screen, and the extra Settings panels. 
+The catpilot look-and-feel: a branded home screen with your car emblem
+and drive stats, and the extra Settings panels.
 
 ## What you see
 
@@ -20,18 +20,13 @@ driving screen, and the extra Settings panels.
 
 ### Driving screen (onroad)
 
-<img src="../../docs/bmw_e9x_onroad.jpg" width="66%" alt="Driving screen: color BMW emblem top right, road ref S20 at the bottom" />
+<img src="../../docs/bmw_e9x_onroad.jpg" width="66%" alt="Driving screen: road ref S20 at the bottom" />
 
-Above: the color emblem (experimental mode) and the road ref **S20** along
-the bottom.
-
-- The stock steering-wheel / experimental-mode button is replaced by your
-  **car's brand emblem**. Tap it to toggle experimental mode, exactly like the
-  stock button (only on cars where that's allowed).
-  - White emblem = normal (chill) mode.
-  - Color emblem = experimental mode.
 - If enabled, the current **road name / highway ref** shows at the bottom of
   the screen (read from the speed-limit plugin).
+- openpilot 1.0 removed the experimental-mode button (e2e is always on), so
+  the car-emblem button of earlier catpilot releases is gone. Your car's
+  emblem still shows on the home screen.
 
 ### Settings
 

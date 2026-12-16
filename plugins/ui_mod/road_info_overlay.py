@@ -98,8 +98,7 @@ def _label_font(rl, text):
     return None
 
   codepoints = sorted({ord(c) for c in text})
-  buf = rl.ffi.new("int[]", codepoints)
-  font = rl.load_font_ex(SYSTEM_FONT, ATLAS_SIZE, rl.ffi.cast("int *", buf), len(codepoints))
+  font = rl.load_font_ex(SYSTEM_FONT, ATLAS_SIZE, codepoints, len(codepoints))
   if font.texture.id == 0:  # the file could not be loaded at all
     _system_font_ok = False
     return None
@@ -107,8 +106,8 @@ def _label_font(rl, text):
     rl.unload_font(font)
     font = None
   else:
-    rl.gen_texture_mipmaps(font.texture)
-    rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_TRILINEAR)
+    # raylib_nb's CPU rasterizer has no mipmaps: bilinear, like upstream's fonts
+    rl.set_texture_filter(font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
 
   _label_fonts[text] = font
   while len(_label_fonts) > MAX_LABEL_FONTS:
@@ -128,7 +127,7 @@ def on_render_overlay(default, content_rect):
     return None
 
   # Lazy imports — must not be at module level
-  import pyray as rl
+  import raylib_nb as rl
   from openpilot.system.ui.lib.application import FontWeight, FONT_SCALE
   from fonts import get_font, measure
 

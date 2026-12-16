@@ -6,7 +6,7 @@ import threading
 import urllib.request
 from config import PLUGINS_REPO_DIR
 
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.common.params import Params
 from openpilot.system.ui.lib.application import gui_app, FontWeight

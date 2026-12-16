@@ -104,7 +104,7 @@ def on_software_settings_extend(default, layout):
   from openpilot.common.swaglog import cloudlog
   cloudlog.info("model_selector: on_software_settings_extend called")
   # Lazy imports to avoid circular imports during SoftwareLayout.__init__
-  import pyray as rl
+  import raylib_nb as rl
   from openpilot.selfdrive.ui.ui_state import ui_state
   from openpilot.system.ui.lib.application import gui_app, FontWeight
   from openpilot.system.ui.widgets import Widget, DialogResult

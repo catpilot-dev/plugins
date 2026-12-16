@@ -3,7 +3,7 @@
 Renders the last drive's GPS trace on a dark tile map, filling the full area.
 Shares the RouteMapRenderer instance from DriveStatsWidget.
 """
-import pyray as rl
+import raylib_nb as rl
 from openpilot.system.ui.widgets import Widget
 
 BG_COLOR = rl.Color(30, 30, 30, 255)

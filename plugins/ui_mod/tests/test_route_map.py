@@ -11,12 +11,15 @@ def route_map():
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     'route_map.py')
 
-  # Stub pyray and openpilot so module loads without GPU/openpilot
+  # Stub raylib_nb (when it is not installed) and openpilot so the module loads without GPU/openpilot
   import sys
   from unittest.mock import MagicMock
-  pyray_mock = MagicMock()
-  pyray_mock.Color = lambda r, g, b, a: (r, g, b, a)
-  sys.modules.setdefault('pyray', pyray_mock)
+  try:
+    import raylib_nb  # noqa: F401
+  except ImportError:
+    rl_mock = MagicMock()
+    rl_mock.Color = lambda r, g, b, a: (r, g, b, a)
+    sys.modules['raylib_nb'] = rl_mock
   plugins_dir = os.path.dirname(os.path.dirname(mod_path))
   if plugins_dir not in sys.path:  # plugins/config.py, on the path at runtime
     sys.path.insert(0, plugins_dir)

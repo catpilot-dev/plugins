@@ -53,18 +53,13 @@ class FakeRl:
   a font that could not be loaded has texture id 0, and glyphs the file lacks are
   dropped from the loaded font (glyphCount < codepoints requested)."""
 
+  # raylib_nb (openpilot 1.0): no cffi (`rl.ffi`), no mipmap generation or trilinear font
+  # filtering, load_font_ex takes the codepoints as a plain list. The fake has none of those
+  # attributes, so any leftover pyray-era call fails the test.
   class TextureFilter:
-    TEXTURE_FILTER_TRILINEAR = 'trilinear'
-
-  class _Ffi:
-    def new(self, ctype, values):
-      return list(values)
-
-    def cast(self, ctype, buf):
-      return buf
+    TEXTURE_FILTER_BILINEAR = 'bilinear'
 
   def __init__(self, patched=True):
-    self.ffi = self._Ffi()
     self.loads = []         # (path, size, codepoints)
     self.unloaded = []
     self.draws = []         # (how, font, text, x, y, size)
@@ -77,6 +72,7 @@ class FakeRl:
         self.draws.append(('orig', font, text, pos.x, pos.y, size))
 
   def load_font_ex(self, path, size, codepoints, count):
+    assert isinstance(codepoints, list), 'raylib_nb takes a plain list of codepoints'
     codepoints = list(codepoints)[:count]
     self.loads.append((path, size, codepoints))
     if self.load_fails:
@@ -84,9 +80,6 @@ class FakeRl:
     self._next_texture += 1
     found = [cp for cp in codepoints if cp not in self.absent_codepoints]
     return types.SimpleNamespace(texture=types.SimpleNamespace(id=self._next_texture), glyphCount=len(found))
-
-  def gen_texture_mipmaps(self, texture):
-    pass
 
   def set_texture_filter(self, texture, mode):
     pass
@@ -199,7 +192,7 @@ def stage(overlay, monkeypatch):
   hud = FakeRl.Rectangle(0, 0, 2000, 1000)
 
   def draw(way_ref, road_name):
-    monkeypatch.setitem(sys.modules, 'pyray', state.rl)
+    monkeypatch.setitem(sys.modules, 'raylib_nb', state.rl)
     overlay._read_road_info = lambda: (way_ref, road_name)
     overlay.on_render_overlay(None, hud)
     return state.rl

@@ -17,7 +17,6 @@ From `plugin.json`, all handlers in `hooks.py` unless noted:
 | `ui.main_extend` | `on_main_extend` | Makes **Driving** the default Settings panel; wires the home "plugins" affordance to open the Plugins panel. |
 | `ui.state_tick` | `on_state_tick` | Ticks the `DriveTracker` each UI frame; throttles target FPS (20 offroad, 60 onroad) on `started` transitions. |
 | `ui.state_subscriptions` | `on_state_subscriptions` | Appends `pluginBusLog` to the UI's cereal subscriptions (used for replay of plugin-bus topics). |
-| `ui.onroad_exp_button` | `on_exp_button` | Returns the branded `ExpButton` to replace the stock experimental-mode button. |
 | `ui.render_overlay` (prio 40) | `road_info_overlay.on_render_overlay` | Draws the current road name / highway ref at the bottom of the onroad HUD. |
 | `device.health_check` (prio 50) | `on_health_check` | Reports `{"ui_mod": {"status": "ok"}}`. |
 
@@ -130,15 +129,6 @@ best-effort POSTs a brief summary to COD:
 `POST http://localhost/v1/route/{route_id}/drive_stats` (route id resolved
 from the newest realdata dir), fully guarded so no failure can escape `_save`.
 
-## The branded emblem button (`exp_button.py`)
-
-`ExpButton` replaces the stock onroad button. It loads two textures for the
-detected brand from the repo's `logos/`: a white icon (`icons/<brand>.png`,
-normal mode) and a color emblem (`emblems/<brand>.png`, experimental mode),
-resized to fit the button. Tapping toggles the stock `ExperimentalMode` param
-(only when `ExperimentalModeConfirmed` and the car has longitudinal control),
-with a 2 s visual hold on the new state.
-
 ## Road info overlay (`road_info_overlay.py`)
 
 `on_render_overlay` draws the current road bottom-center of the HUD: road
@@ -224,7 +214,6 @@ ui_mod's **own** param is a file in its data dir
 | `OsmTilesMissing` | speedlimitd data dir, **write-owned by speedlimitd** | Missing-offline-tiles flag consumed by `_osm_tiles_missing()` for the warning row; ui_mod only ever reads it, never writes it |
 | `LookAheadEnabled` | look_ahead data dir | Look Ahead Steering toggle |
 | `LongitudinalPersonality` | openpilot `Params` | Driving personality |
-| `ExperimentalMode` / `ExperimentalModeConfirmed` | openpilot `Params` | Emblem-button toggle + gate |
 
 Plugin enable/disable in the Plugins panel is a `.disabled` marker file in each
 plugin's runtime dir, not a param.
@@ -234,14 +223,13 @@ plugin's runtime dir, not a param.
 ```
 ui_mod/
   plugin.json          # manifest — the hook table above
-  hooks.py             # hook handlers (panels, home, tick, exp button, health)
+  hooks.py             # hook handlers (panels, home, tick, health)
   driving_panel.py     # DrivingLayout — Driving Settings panel + ui.vehicle_settings dispatch
   plugins_panel.py     # PluginsLayout — plugin enable/disable + updates
   drive_stats.py       # DriveStatsWidget — home right column, COD stats
   drive_tracker.py     # DriveTracker — live drive-stats accumulator + COD POST
   route_map.py         # RouteMapRenderer — CartoDB dark tiles + GPS trace
   route_map_widget.py  # RouteMapWidget — home left column wrapper
-  exp_button.py        # ExpButton — branded emblem
   road_info_overlay.py # ui.render_overlay — road name/ref from speedlimitd
   tests/               # test_drive_tracker.py, test_driving_panel_osm.py, test_road_info_overlay.py, test_route_map.py
 ```

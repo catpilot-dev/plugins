@@ -1,8 +1,8 @@
 """Hook handlers for UI customizations.
 
 Registers the Driving and Plugins settings panels, replaces PrimeWidget
-with DriveStatsWidget, wires up ecosystem update badge, and provides the
-branded ExpButton for onroad HUD.
+with DriveStatsWidget, and wires up the ecosystem update badge. (openpilot 1.0
+removed the experimental-mode button, so the branded emblem button is gone.)
 """
 
 _drive_tracker = None
@@ -75,11 +75,6 @@ def on_state_subscriptions(services):
   if 'pluginBusLog' not in services:
     services.append('pluginBusLog')
   return services
-
-
-def on_exp_button(default, size, icon_size):
-  from exp_button import ExpButton
-  return ExpButton(size, icon_size)
 
 
 def on_health_check(acc, **kwargs):

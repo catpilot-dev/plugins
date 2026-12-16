@@ -12,7 +12,7 @@ import os
 
 from config import PLUGINS_RUNTIME_DIR, PLUGINS_REPO_DIR, MEDIA_DIR, read_plugin_param, write_plugin_param
 from openpilot.cereal import log
-import pyray as rl
+import raylib_nb as rl
 from openpilot.common.params import Params
 from openpilot.selfdrive.plugins.hooks import hooks
 from openpilot.selfdrive.ui.ui_state import ui_state
@@ -154,7 +154,7 @@ class DrivingLayout(Widget):
       current = read_plugin_param('pace_lift', 'PaceLiftEnabled') == '1'
       self._pace_lift = toggle_item(
         "Pace Lift",
-        "In experimental mode, speeds up toward the speed target when the driving model is slower than it. "
+        "Speeds up toward the speed target when the driving model is slower than it, and replaces openpilot's built-in AccelBoost while on. "
         "Strength follows Driving Personality: strongest on Aggressive, off on Relaxed.",
         current,
         callback=self._on_pace_lift,

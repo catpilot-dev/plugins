@@ -20,7 +20,7 @@ import numpy as np
 
 from config import PLUGINS_RUNTIME_DIR
 
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -224,7 +224,7 @@ class RouteMapRenderer:
     # Draw tiles at 1:1 pixel scale
     for key in self._tile_keys:
       tex = self._textures.get(key)
-      if tex and rl.is_texture_valid(tex):
+      if tex and tex.id != 0:
         z, tx, ty = key
         dx = ox + tx * TILE_PX
         dy = oy + ty * TILE_PX
@@ -338,8 +338,10 @@ class RouteMapRenderer:
       path = self._tile_path(*key)
       if os.path.exists(path):
         try:
-          tex = rl.load_texture(path)
-          if rl.is_texture_valid(tex):
+          img = rl.load_image(path)
+          tex = rl.load_texture_from_image(img)
+          rl.unload_image(img)
+          if tex.id != 0:
             rl.set_texture_filter(tex, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)  # drawn at 2x
             self._textures[key] = tex
         except Exception:
@@ -348,7 +350,7 @@ class RouteMapRenderer:
   def cleanup(self):
     self._gen += 1
     for tex in self._textures.values():
-      if rl.is_texture_valid(tex):
+      if tex.id != 0:
         rl.unload_texture(tex)
     self._textures.clear()
     self._trace = []

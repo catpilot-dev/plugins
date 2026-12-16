@@ -12,7 +12,7 @@ Color thresholds match the COD dashboard:
   Red (#ef4444)     — critical (coolant >= 105°C, oil >= 140°C)
 """
 import os
-import pyray as rl
+import raylib_nb as rl
 from openpilot.system.ui.lib.application import FontWeight
 from fonts import get_font, measure
 
