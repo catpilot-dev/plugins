@@ -1,12 +1,15 @@
 {
   "id": "screen_capture",
   "name": "Screen Capture",
-  "version": "0.11.2",
+  "version": "1.0.0",
+  "min_openpilot": "1.0.0",
+  "max_openpilot": "1.0.99",
   "type": "hook",
   "hooks": {
     "ui.pre_end_drawing": {
       "module": "capture",
-      "function": "on_pre_end_drawing"
+      "function": "on_pre_end_drawing",
+      "priority": 0
     },
     "ui.post_end_drawing": {
       "module": "capture",

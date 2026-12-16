@@ -7,7 +7,7 @@ very different costs**, chosen by driving state:
 
 | State | On tap | Cost on the UI thread |
 |---|---|---|
-| Offroad | GPU readback → PNG → `/data/media/screenshots/` | one readback stall + format convert (harmless parked) |
+| Offroad | copy the CPU-rendered frame → PNG → `/data/media/screenshots/` | one ~6 MB memcpy on the render thread; encode and write on a daemon thread |
 | Onroad | trigger the UI's own Bookmark action — nothing else | one msgq publish (~µs) |
 
 Onroad, the plugin deliberately does **not** produce the image. It only marks
@@ -15,43 +15,38 @@ the moment; Connect-on-Device's background screenshot worker reconstructs the
 exact HUD frame later, offline, with full overlay fidelity. The plugin and COD
 form a cross-repo contract described below.
 
-## Why the onroad path must not touch GPU or disk
+## Why the onroad path only bookmarks
 
-The naive implementation (used through v0.11.1) captured onroad the same way
-as offroad. The blocking cost is not the PNG write — that was already on a
-background thread — it is the readback itself: `rl.load_image_from_texture`
-issues a synchronous `glReadPixels`, which forces a full GPU pipeline flush
-and copies ~9 MB (2160×1080 RGBA) back to the CPU **on the render thread**,
-even when called after `end_drawing()`. That stalls the driving UI's frame
-loop every tap.
+Through v0.11.x the UI rendered on the GPU, and a capture needed a synchronous
+`glReadPixels` (`rl.load_image_from_texture`): a full GPU pipeline flush and a
+~9 MB copy on the render thread, which stalled the driving UI on every tap.
+The onroad path therefore became bookmark-only, and that decision stands on
+openpilot 1.0 even though the cost changed: the UI now renders on the CPU
+(`raylib_nb`), so the frame is simply a numpy view in memory
+(`gui_app.screen_frame()`, an `(h, w, 4)` uint8 RGBA view, rows bottom-up,
+overwritten by the next frame). Copying it is a memcpy, not a pipeline stall,
+but PNG encoding and a disk write while driving still compete with the driving
+UI for the same CPU cores, so onroad the plugin only marks the moment. The
+reconstruction by COD is also *better* than a live grab: frame-exact, never
+mid-composite, rendered at leisure with every plugin overlay.
 
-A truly non-blocking in-process capture was considered and rejected: it would
-need asynchronous PBO double-buffered readback, which neither raylib's
-`rlReadTexturePixels` nor pyray exposes (both are synchronous by design), so
-it means raw GL calls on the render thread or another raylib patch — and even
-done perfectly it still spends GPU memory bandwidth shared with the driving
-UI, a map-time memcpy, CPU PNG encoding, and a disk write while driving.
-Bookmark-only reduces the onroad cost to a single message publish and moves
-all heavy work to a parked device. The reconstruction is also *better* than a
-live grab: frame-exact, never mid-composite, rendered at leisure.
-
-The offroad path keeps the simple synchronous readback: with the car parked
-there is no control loop to disturb, and a one-frame hiccup on the settings
-screen is invisible. Only the PNG encode + disk write are offloaded to a
-daemon thread (`_write_png_bg`).
+Offroad the car is parked, so the plugin copies the frame (flipped to top-first,
+alpha dropped) on the tap frame and hands it to a daemon thread
+(`_write_png_bg`) that encodes a plain 8-bit RGB PNG (stdlib `zlib`, no image
+library) and moves it into place atomically.
 
 ## Tap handling — hooks
 
 | Hook | Role |
 |---|---|
-| `ui.pre_end_drawing` | Draws the icon and flash into the **screen buffer only** (after the render-texture composite, so neither ever appears in a capture). Polls `gui_app.mouse_events` for a tap inside the 200×80 zone, applies the 1 s cooldown, and sets `_capture_pending`. |
-| `ui.post_end_drawing` | Consumes `_capture_pending` after the frame completes: onroad (`UIState().started`) → `_send_bookmark()`; offroad → `_save_png()`. |
+| `ui.pre_end_drawing` (priority 0) | Polls `gui_app.mouse_events` for a tap inside the 200×80 zone, applies the 1 s cooldown, sets `_capture_pending` and, offroad, **copies the frame first**, then draws the icon and flash. The CPU renderer has one framebuffer (no separate render texture any more), so anything drawn before the copy would be in every screenshot; priority 0 makes this hook run before other plugins' overlays. |
+| `ui.post_end_drawing` | Consumes `_capture_pending` after the frame completes: onroad (`UIState().started`) → `_send_bookmark()`; offroad → `_save_png()` (hands the copied frame to the writer thread). |
 | `ui.render_overlay` | Registers the tap zone with `overlay_zones`, so an onroad tap doesn't also toggle the sidebar underneath. |
 | `device.health_check` | Always `"ok"` — the plugin holds no state that can go unhealthy. |
 
-Tap detection and capture are split across the two hooks so the readback (or
-publish) happens after `end_drawing()` returns — the offroad readback then at
-least doesn't delay the *current* frame's completion.
+Tap detection (with the offroad frame copy) and the action are split across the
+two hooks so the bookmark publish or file handoff happens after `end_drawing()`
+returns and never delays the current frame.
 
 `_send_bookmark()` calls the stock UI's `_on_bookmark_clicked()`, found by
 walking `gui_app._nav_stack` for the widget that defines it (both `MainLayout`
@@ -116,7 +111,7 @@ plugin-saved offroad captures.
 
 One frame per tap via the stock clip pipeline: replay a ~3 s window ending
 just past the target (so SubMaster state settles), render headlessly at
-2160×1080, and PNG-export the render texture at the target frame index —
+2160×1080, and PNG-export the rendered frame at the target frame index —
 no ffmpeg, no burned-in metadata or clip-time overlays. Plugin UI overlays
 (speed-limit sign, temperatures, …) are loaded from their allow-listed hooks,
 so the extracted frame shows what the driver saw. `screen_capture` itself is

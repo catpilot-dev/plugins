@@ -1,18 +1,27 @@
 """Screen capture plugin — dim camera icon tap zone at bottom center.
 
 Offroad: saves PNG screenshot to /data/media/screenshots/ (GUI documentation).
+         openpilot 1.0 renders the UI on the CPU, so the frame is already in
+         memory: gui_app.screen_frame() is an (h, w, 4) RGBA view of the
+         framebuffer, rows bottom-up, overwritten by the next frame. It is
+         copied (flipped, alpha dropped) on the tap frame, before this plugin
+         draws its own icon and flash into the same buffer, and the PNG is
+         encoded and written on a background thread.
 Onroad:  triggers the UI's own Bookmark action (→ userBookmark in rlog). No
-         GPU readback, no disk write, and no publisher of its own — a tap
+         frame read, no disk write, and no publisher of its own — a tap
          costs one msgq publish, so it can never stall the driving UI. COD's
          background screenshot worker later renders the exact HUD frame
          offline with full fidelity and drops it into
          /data/media/screenshots/ where bookmark rows pick it up.
 """
 import os
+import struct
 import threading
 import time
+import zlib
 from config import MEDIA_DIR
-import pyray as rl
+import numpy as np
+import raylib_nb as rl
 
 SCREENSHOT_DIR = os.path.join(MEDIA_DIR, 'screenshots')
 TAP_W = 200
@@ -32,6 +41,8 @@ _icon_y = 0
 _flash_remaining = 0
 _last_capture = 0.0
 _capture_pending = False   # set by pre_end_drawing, consumed by post_end_drawing
+_pending_snapshot = None   # offroad tap: (h, w, 3) uint8 copy of the frame, top row first
+_writer = None             # background PNG writer thread
 
 
 def _ensure_init():
@@ -80,35 +91,75 @@ def _is_onroad():
         return False
 
 
-def _write_png_bg(image, path):
-    """Background thread: encode and write PNG, then unload image."""
+def _snapshot():
+    """Copy of the CPU-rendered frame: rows flipped to top-first, alpha dropped.
+
+    screen_frame() is a view of the live framebuffer (bottom-up RGBA) that the next
+    frame overwrites, so the copy is what makes it safe to encode off-thread.
+    """
+    from openpilot.system.ui.lib.application import gui_app
+    return gui_app.screen_frame()[::-1, :, :3].copy()
+
+
+def _snapshot_for_tap():
+    """Take the snapshot for a tap; never raises into the render loop."""
+    global _pending_snapshot
     try:
-        rl.export_image(image, path)
-    finally:
-        rl.unload_image(image)
+        _pending_snapshot = _snapshot()
+    except Exception:
+        _pending_snapshot = None
+    return _pending_snapshot
+
+
+def _png_chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+
+
+def _write_png(rgb, path):
+    """Encode an (h, w, 3) uint8 array as an 8-bit RGB PNG (filter 0) and move it into place."""
+    h, w, _ = rgb.shape
+    raw = np.zeros((h, 1 + 3 * w), np.uint8)   # each scanline starts with its filter byte (0 = none)
+    raw[:, 1:] = rgb.reshape(h, 3 * w)
+    png = (b'\x89PNG\r\n\x1a\n'
+           + _png_chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+           + _png_chunk(b'IDAT', zlib.compress(raw.tobytes(), 6))
+           + _png_chunk(b'IEND', b''))
+    tmp = path + '.tmp'
+    with open(tmp, 'wb') as f:
+        f.write(png)
+    os.replace(tmp, path)
+
+
+def _write_png_bg(rgb, path):
+    """Background thread: encode and write the PNG. Never raises."""
+    try:
+        _write_png(rgb, path)
+    except Exception:
+        pass
+
+
+def _join_writer(timeout=10.0):
+    t = _writer
+    if t is not None:
+        t.join(timeout)
 
 
 def _save_png():
-    """Save PNG screenshot from the render texture. Returns filename or None.
+    """Write the snapshot taken on the tap frame. Returns the filename or None.
 
-    Called from on_post_end_drawing (after end_drawing()), so GPU readback
-    does not block the current frame's completion.  PNG encoding and disk
-    write are handed off to a background thread.
+    Called from on_post_end_drawing. The frame was already copied in
+    on_pre_end_drawing; encoding and the disk write run on a daemon thread.
     """
-    from openpilot.system.ui.lib.application import gui_app
-    rt = gui_app._render_texture
-    if rt is None:
+    global _pending_snapshot, _writer
+    rgb, _pending_snapshot = _pending_snapshot, None
+    if rgb is None:
         return None
     os.makedirs(SCREENSHOT_DIR, exist_ok=True)
     ts = time.strftime('%Y%m%d_%H%M%S')
     filename = f'capture_{ts}.png'
     path = os.path.join(SCREENSHOT_DIR, filename)
-    # GPU readback — safe here because end_drawing() has already returned
-    image = rl.load_image_from_texture(rt.texture)
-    rl.image_flip_vertical(image)
-    rl.image_format(image, rl.PIXELFORMAT_UNCOMPRESSED_R8G8B8)
-    # Encode + write off the render thread
-    threading.Thread(target=_write_png_bg, args=(image, path), daemon=True).start()
+    _writer = threading.Thread(target=_write_png_bg, args=(rgb, path), daemon=True)
+    _writer.start()
     return filename
 
 
@@ -137,40 +188,46 @@ def _send_bookmark():
 
 
 def on_pre_end_drawing(default):
-    """Draw camera icon + flash overlay; record tap intent for post_end_drawing."""
+    """Detect a tap, snapshot the frame (offroad), then draw the icon + flash.
+
+    The CPU renderer has a single framebuffer, so anything drawn here would show in
+    the capture: the snapshot is taken first, and this hook is registered at priority
+    0 so it also runs before other plugins' overlays.
+    """
     global _flash_remaining, _last_capture, _capture_pending
     _ensure_init()
 
     from openpilot.system.ui.lib.application import gui_app
-
-    # Draw dim camera icon (screen buffer only — won't appear in render texture)
-    _draw_camera_icon(_icon_x, _icon_y, ICON_ALPHA)
 
     # Detect tap — set flag for post_end_drawing to act on
     now = time.monotonic()
     if now - _last_capture > COOLDOWN:
         for ev in gui_app.mouse_events:
             if ev.left_released and rl.check_collision_point_rec(
-                rl.Vector2(ev.pos.x, ev.pos.y), _tap_rect
-            ):
+                    rl.Vector2(ev.pos.x, ev.pos.y), _tap_rect):
+                if not _is_onroad():
+                    _snapshot_for_tap()   # before anything of ours is drawn
                 _capture_pending = True
                 _flash_remaining = FLASH_FRAMES
                 _last_capture = now
                 break
 
+    # Dim camera icon
+    _draw_camera_icon(_icon_x, _icon_y, ICON_ALPHA)
+
     # Visual feedback — brief white flash
     if _flash_remaining > 0:
         rl.draw_rectangle(0, 0, gui_app.width, gui_app.height,
-                          rl.Color(255, 255, 255, 60))
+                                            rl.Color(255, 255, 255, 60))
         _flash_remaining -= 1
 
 
 def on_post_end_drawing(default):
     """Act on a tap after end_drawing().
 
-    Onroad the tap must never touch the GPU or disk — load_image_from_texture
-    forces a full pipeline sync even after end_drawing() returns. Bookmark
-    only; COD's screenshot worker renders the HUD frame offline.
+    Onroad the tap bookmarks and nothing else: no frame read, no disk write.
+    COD's screenshot worker renders the HUD frame offline. Offroad the frame was
+    already copied in on_pre_end_drawing; this hands it to the writer thread.
     """
     global _capture_pending
     if not _capture_pending:
