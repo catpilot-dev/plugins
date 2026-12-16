@@ -63,6 +63,9 @@ def _read_active(model_type):
         date = info.get('date', '')
     except Exception:
       pass
+    label = swapper.catalog_label(model_id)
+    name = _strip_emoji(label.get('name', name))
+    date = label.get('date', date)
     display = f"{name} ({date})" if date else name
     return model_id, display
   except Exception:

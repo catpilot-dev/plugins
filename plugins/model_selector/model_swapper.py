@@ -102,6 +102,19 @@ class ModelSwapper:
         """Return [compiled_file] if this model's compiled artefact is in directory, else []."""
         return [self.compiled_file] if (directory / self.compiled_file).exists() else []
 
+    def catalog_label(self, model_id: str) -> dict:
+        """Name and date from the catalog for a model it lists, else {}.
+
+        The catalog is the source of truth for names: model_info.json is written once
+        (e.g. when the stock model is imported) and would otherwise keep an old label."""
+        try:
+            e = catalog.entry(self.model_type, model_id)
+        except Exception:
+            e = None
+        if not e:
+            return {}
+        return {k: e[k] for k in ('name', 'date') if e.get(k)}
+
     def list_models(self):
         """List all available models for this type"""
         models = []
@@ -132,6 +145,7 @@ class ModelSwapper:
                         }
                         # after **info so a stale model_info.json cannot forge a verdict
                         entry['verified'] = catalog.is_verified(self.model_type, model_dir.name)
+                        entry.update(self.catalog_label(model_dir.name))
                         models.append(entry)
                     except Exception as e:
                         print(f"Warning: Could not load {info_file}: {e}")
