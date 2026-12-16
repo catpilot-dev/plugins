@@ -1,6 +1,9 @@
 """Tests for the curated model catalog — the gate on install and activation."""
 import importlib
 import json
+import sys
+import types
+from pathlib import Path
 
 import pytest
 
@@ -76,12 +79,21 @@ class TestOpenpilotVersion:
 
   def test_missing_version_h_falls_back_to_empty(self, catalog_env, tmp_path, monkeypatch):
     monkeypatch.setattr(catalog_env, 'VERSION_H', tmp_path / 'nope.h')
-    # The openpilot package is not importable from the plugins repo, so the
-    # manifest fallback fails and the chain ends at ''.
+    # Make the manifest fallback unimportable (it is importable when the suite runs
+    # against a catpilot tree), so the chain ends at ''.
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.plugins.manifest', None)
     assert catalog_env.openpilot_version() == ''
 
-  def test_malformed_version_h_does_not_raise(self, catalog_env):
+  def test_missing_version_h_falls_back_to_the_manifest(self, catalog_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog_env, 'VERSION_H', tmp_path / 'nope.h')
+    fake = types.ModuleType('openpilot.selfdrive.plugins.manifest')
+    fake.OPENPILOT_VERSION = '1.0'
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.plugins.manifest', fake)
+    assert catalog_env.openpilot_version() == '1.0'
+
+  def test_malformed_version_h_does_not_raise(self, catalog_env, monkeypatch):
     catalog_env.VERSION_H.write_text('garbage with no quotes\n')
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.plugins.manifest', None)
     assert catalog_env.openpilot_version() == ''
 
   def test_default_version_h_is_in_the_nested_package(self):
@@ -282,25 +294,50 @@ class TestShippedCatalog:
   def test_shipped_catalog_is_valid(self, cat):
     assert cat.validate_catalog() == []
 
-  def test_shipped_catalog_has_baselines_for_0_11_2_only(self, cat):
+  def test_shipped_catalog_has_baselines_for_1_0_only(self, cat):
     c = cat.load_catalog()
     for t in ('driving', 'dm'):
-      assert [e['id'] for e in c[t] if '0.11.2' in e.get('baseline_for', [])] == [f"stock_{'' if t == 'driving' else 'dm_'}0.11.2"]
-      assert all('0.11.1' not in e.get('verified_on', []) for e in c[t])
+      assert [e['id'] for e in c[t] if '1.0' in e.get('baseline_for', [])] == [f"stock_{'' if t == 'driving' else 'dm_'}1.0"]
+      assert all('0.11.2' not in e.get('verified_on', []) for e in c[t])
+      assert all(e.get('verified_on') and set(e['verified_on']) == {'1.0'} for e in c[t])
 
-  def test_shipped_entries_carry_the_tag_hashes(self, cat):
+  def test_stock_driving_is_scarab_with_the_tag_hash(self, cat):
+    """v1.0 ships Scarab (Crumbly Cheddar weights, LFS oid 962396e7...) as driving_supercombo.onnx;
+    the earlier Crumbly Cheddar test model is folded into stock, not a separate entry."""
     c = cat.load_catalog()
-    d = next(e for e in c['driving'] if e['id'] == 'stock_0.11.2')
-    assert (d['sha256'], d['size']) == ('65a08adc31d5c456219687d99b7bf5e44d61dae2d49ea67850e76105c7248cce', 60918562)
-    m = next(e for e in c['dm'] if e['id'] == 'stock_dm_0.11.2')
-    assert (m['sha256'], m['size']) == ('dee5a294e8afaacc9295ac5d100e00733ecac278e79264b96331e40a3ede1b04', 7844499)
+    d = next(e for e in c['driving'] if e['id'] == 'stock_1.0')
+    assert d['source'] == 'shipped' and d['baseline_for'] == ['1.0']
+    assert (d['sha256'], d['size']) == ('962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548', 69699272)
+    assert 'Scarab' in d['notes'] and 'Crumbly Cheddar' in d['notes']
+    assert not [e for e in c['driving'] if 'crumbly' in (e['id'] + e['name']).lower()]
+
+  def test_stock_dm_is_super_leicht_2_with_the_tag_hash(self, cat):
+    m = next(e for e in cat.load_catalog()['dm'] if e['id'] == 'stock_dm_1.0')
+    assert m['source'] == 'shipped' and m['baseline_for'] == ['1.0']
+    assert (m['sha256'], m['size']) == ('107163fb8f7846310db4e4b1a2354dd9cd19ef707647463225c8049c3b5c2af0', 7844470)
+    assert 'Super Leicht 2' in m['notes']
+
+  def test_shipped_hashes_match_the_lfs_pointers_of_the_catpilot_tree(self, cat):
+    """When the sibling catpilot checkout is present its LFS pointers must agree with the catalog."""
+    import re
+    root = Path(__file__).resolve().parents[3].parent / 'catpilot' / 'openpilot' / 'selfdrive' / 'modeld' / 'models'
+    c = cat.load_catalog()
+    pairs = [('driving_supercombo.onnx', next(e for e in c['driving'] if e['id'] == 'stock_1.0')),
+             ('dmonitoring_model.onnx', next(e for e in c['dm'] if e['id'] == 'stock_dm_1.0'))]
+    for name, e in pairs:
+      f = root / name
+      if not f.is_file() or f.stat().st_size > 1024:
+        pytest.skip('catpilot checkout with LFS pointers not available')
+      m = re.search(r'oid sha256:([0-9a-f]{64})\nsize (\d+)', f.read_text())
+      assert m and (m.group(1), int(m.group(2))) == (e['sha256'], e['size'])
 
   def test_shipped_catalog_lists_pop_as_converted_and_verified(self, cat):
-    """POP was test driven on 0.11.2 (routes 517-534) and is offered there,
-    but is never the baseline: the release's own model stays the fallback."""
+    """POP was test driven on 0.11.2 (routes 517-534); the v1.0 spike showed it compiles and runs on
+    v1.0's ModelState with the new tinygrad, so it stays offered. Never the baseline: the release's
+    own model stays the fallback."""
     c = cat.load_catalog()
     pop = next(e for e in c['driving'] if e['id'] == 'pop_supercombo_37727')
-    assert pop['source'] == 'converted' and pop['verified_on'] == ['0.11.2']
+    assert pop['source'] == 'converted' and pop['verified_on'] == ['1.0']
     assert pop.get('baseline_for', []) == []
     f = pop['files'][0]
     assert f['name'] == 'driving_supercombo.onnx'

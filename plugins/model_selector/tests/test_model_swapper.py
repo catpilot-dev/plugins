@@ -7,6 +7,7 @@ from unittest.mock import patch, MagicMock
 from pathlib import Path
 import importlib
 import sys
+import types
 
 
 @pytest.fixture
@@ -600,3 +601,71 @@ class TestActivationAllowed:
   def test_untested_model_never_activates(self, swapper_mod, model, is_active, drifted):
     assert swapper_mod.activation_allowed(model, is_active=is_active, drifted=drifted) is False
 
+
+
+class TestPklKeyedByTinygrad:
+  """A compiled pkl is only valid for the tinygrad that built it. openpilot 1.0 moved tinygrad from
+  02e69816 to 9ae5c0bd3 (668 commits, new QCOM runtime), so every pkl cached on 0.11.2 must be
+  recompiled, never loaded."""
+  OLD, NEW = '02e69816', '9ae5c0bd3'
+
+  @pytest.fixture
+  def tg(self, swapper_mod, tmp_path, monkeypatch):
+    _point_catalog_at(tmp_path, monkeypatch, CATALOG_FIXTURE)
+    sw = _build_swapper(swapper_mod, tmp_path, monkeypatch)
+    cur = {'v': self.NEW}
+    monkeypatch.setattr(swapper_mod.ModelSwapper, 'get_tinygrad_commit', staticmethod(lambda: cur['v']))
+    d = sw.models_dir / 'good_model'
+    d.mkdir()
+    (d / 'driving_supercombo.onnx').write_bytes(b'onnx')
+    (d / 'driving_tinygrad.pkl').write_bytes(b'cached-pkl')
+    (d / 'model_info.json').write_text(json.dumps({'name': 'Good'}))
+    sw._cur = cur
+    sw._dir = d
+    return sw
+
+  def test_pkl_from_the_same_tinygrad_is_reused(self, tg):
+    (tg._dir / '.tinygrad_commit').write_text(self.NEW)
+    out = tg.swap_model('good_model')
+    assert out['pkl_compatible'] is True and out['needs_compilation'] is False
+    assert (tg.ACTIVE_DIR / 'driving_tinygrad.pkl').read_bytes() == b'cached-pkl'
+
+  def test_pkl_from_the_0_11_2_tinygrad_is_dropped_and_recompiled(self, tg):
+    (tg._dir / '.tinygrad_commit').write_text(self.OLD)
+    (tg.ACTIVE_DIR / 'driving_tinygrad.pkl').write_bytes(b'active-from-old-tinygrad')
+    out = tg.swap_model('good_model')
+    assert out['pkl_compatible'] is False and out['needs_compilation'] is True
+    assert not (tg.ACTIVE_DIR / 'driving_tinygrad.pkl').exists()
+    assert self.OLD in out['compilation_note'] and self.NEW in out['compilation_note']
+    assert (tg._dir / 'driving_tinygrad.pkl').exists()   # the cache itself is left alone
+
+  def test_pkl_without_a_tinygrad_marker_is_never_trusted(self, tg):
+    out = tg.swap_model('good_model')
+    assert out['pkl_compatible'] is False and out['needs_compilation'] is True
+    assert not (tg.ACTIVE_DIR / 'driving_tinygrad.pkl').exists()
+
+  def test_unknown_current_tinygrad_never_reuses_a_pkl(self, tg):
+    (tg._dir / '.tinygrad_commit').write_text(self.NEW)
+    tg._cur['v'] = ''
+    assert tg.swap_model('good_model')['pkl_compatible'] is False
+    assert not (tg.ACTIVE_DIR / 'driving_tinygrad.pkl').exists()
+
+  def test_caching_records_the_tinygrad_that_is_running(self, tg):
+    d = tg._dir
+    (d / 'driving_tinygrad.pkl').unlink()
+    (tg.ACTIVE_DIR / 'driving_supercombo.onnx').write_bytes(b'onnx')
+    (tg.ACTIVE_DIR / 'driving_tinygrad.pkl').write_bytes(b'compiled-now')
+    assert tg.cache_compiled_pkl('good_model') == 1
+    assert (d / '.tinygrad_commit').read_text() == self.NEW
+    tg._cur['v'] = '1234567'   # a later tinygrad bump invalidates it
+    assert tg.swap_model('good_model')['pkl_compatible'] is False
+
+  def test_tinygrad_commit_comes_from_the_tinygrad_repo_checkout(self, swapper_mod, monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+      seen['cmd'] = cmd
+      return types.SimpleNamespace(returncode=0, stdout='9ae5c0bd3\n')
+    monkeypatch.setattr(swapper_mod, 'subprocess', types.SimpleNamespace(run=fake_run))
+    assert swapper_mod.ModelSwapper.get_tinygrad_commit() == '9ae5c0bd3'
+    assert seen['cmd'][:2] == ['git', '-C'] and seen['cmd'][2].endswith('/tinygrad_repo')
