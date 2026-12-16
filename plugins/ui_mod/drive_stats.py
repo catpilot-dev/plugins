@@ -17,7 +17,7 @@ from openpilot.system.ui.widgets import Widget
 
 COD_BASE = "http://localhost"
 EMBLEMS_DIR = os.path.join(PLUGINS_REPO_DIR, 'logos', 'emblems')
-EMBLEM_SIZE = 180
+EMBLEM_SIZE = 260
 VEHICLE_RETRY_S = 1.0   # CarParams arrive after the home screen is built: ask again until they have
 
 BG_COLOR = rl.Color(51, 51, 51, 255)

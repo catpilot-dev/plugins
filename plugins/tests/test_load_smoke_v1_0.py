@@ -72,7 +72,7 @@ def test_home_brand_emblem_appears_once_the_car_is_known_and_stays_inside_the_co
   e = smoke['emblem']
   col_x, col_y, col_w, col_h = e['col']
   assert e['unknown_car_yet'] == [] and e['no_texture_yet'] is True
-  assert e['bmw_tex_id'] != 0 and e['bmw_size'] == [180, 180]
+  assert e['bmw_tex_id'] != 0 and e['bmw_size'] == [260, 260]
   assert len(e['bmw']) == 1
   tid, x, y, w, h = e['bmw'][0]
   assert tid == e['bmw_tex_id']
