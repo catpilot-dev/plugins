@@ -1,12 +1,12 @@
 """Speed limit sign overlay — renders Vienna-style speed limit sign on the HUD.
 
 Registered as a ui.render_overlay hook callback. Uses stock UI lib directly:
-  - pyray for drawing primitives (circles, text)
+  - raylib_nb for drawing primitives (circles, text)
   - fonts.py shared helper for font access
   - ui_state.sm for speedLimitState data
   - plugin bus for tap-to-confirm toggle
 """
-import pyray as rl
+import raylib_nb as rl
 from openpilot.system.ui.lib.application import gui_app, FontWeight
 from fonts import get_font, measure
 
@@ -260,3 +260,25 @@ def on_render_overlay(default, content_rect):
     _handle_tap(content_rect)
 
   return None
+
+
+def on_vehicle_settings(items, CP):
+  """ui.vehicle_settings: the Driving-panel "Curve Speed (speedlimitd)" toggle.
+
+  ON (default): speedlimitd's curve and lateral-acceleration speed caps run and
+  planner_hook switches off openpilot's own CurveSpeed (openpilot 1.0), so there is
+  one curve-speed owner. OFF: the caps are off and CurveSpeed is the only one.
+  The param is a plain file in the plugin's runtime data dir; both the daemon and
+  planner_hook re-read it within a few seconds, no restart. Shown for every car.
+  """
+  from openpilot.system.ui.widgets.list_view import toggle_item
+  from config import read_plugin_param, write_plugin_param
+
+  items.append(toggle_item(
+    "Curve Speed (speedlimitd)",
+    "ON: speedlimitd's curve and lateral-acceleration speed caps slow the car for bends, and openpilot's own "
+    "CurveSpeed is switched off. OFF: only openpilot's CurveSpeed slows for bends. Applies within a few seconds.",
+    read_plugin_param('speedlimitd', 'CurveSpeedEnabled') != '0',
+    callback=lambda state: write_plugin_param('speedlimitd', 'CurveSpeedEnabled', '1' if state else '0'),
+  ))
+  return items

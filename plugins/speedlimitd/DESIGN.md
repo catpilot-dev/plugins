@@ -403,6 +403,28 @@ lower than it**. `speedLimit`/`safetyCapped` alone hide a cap above the guess,
 and a lead override of that guess would lift it; under an override the hook
 outputs `min(v_cruise, safetyCap)` (no offset, immediate) — see Lead override.
 
+## Curve speed ownership on 1.0
+
+openpilot 1.0 added `CurveSpeed` to the e2e candidate (-0.5 m/s² at a_y >= 2.8 within
+6 s). Layer contract: speedlimitd owns vEgo / a_y, so by default the two curve caps
+above are the only curve slow-down and `CurveSpeed` is switched off through the
+catpilot hook `planner.curve_speed_enabled`. The Driving-panel toggle **Curve Speed
+(speedlimitd)** (`CurveSpeedEnabled`, `ui.vehicle_settings` row in `ui_overlay.py`)
+hands curves back to upstream:
+
+| Toggle | Daemon (`speedlimitd.py`) | `planner_hook.on_curve_speed_enabled` |
+|---|---|---|
+| ON (default) | vision curve cap + reactive a_y cap run; publishes `curveCaps: true` | returns `False` (CurveSpeed off), but only while the daemon pid is alive and a `speedLimitState` newer than 3 s says `curveCaps: true` |
+| OFF | `curvature_cap` forced to 0 at once (no relax ladder), reactive threshold 0; publishes `curveCaps: false` | returns `enabled` (CurveSpeed on) |
+
+The hook never acts on the toggle alone: a dead, hung, old (no `curveCaps` field) or
+absent daemon, an unreadable param, or an exception leaves upstream's CurveSpeed on,
+and the planner only honours an explicit `False`. Toggle changes overlap rather than
+leave a gap: turning ON, CurveSpeed stays until the daemon (5 s param refresh) confirms its
+caps; turning OFF, CurveSpeed returns within 1 s while the caps drop within 5 s. Either way
+the planner takes the `min()` of its candidates, so an overlap is a slightly firmer slow-down,
+never a missing one.
+
 ## Temporal accumulators
 
 Vision is noisy, so nearly every input is debounced before it moves the limit:
@@ -695,7 +717,7 @@ with an older subset; the live dict is the authoritative payload:
 
 Params are files in the plugin's `data/` dir (runtime
 `/data/plugins-runtime/speedlimitd/data/`), read via `config.read_plugin_param`;
-`_read_params` (the two lateral-accel params and `OsmDataIntegration`)
+`_read_params` (the two lateral-accel params, `CurveSpeedEnabled` and `OsmDataIntegration`)
 re-reads every 5 s so a UI change applies without a
 restart.
 
@@ -704,6 +726,7 @@ restart.
 | `ShowSpeedLimitSign` | `1` (true) | Draw the on-screen sign (enforcement unaffected); re-checked ~every 2 s by the overlay |
 | `MapdCurveTargetLatAccel` | `1.5` | Proactive vision curve-cap target a_y (m/s²), clamp [1.0, 3.0] |
 | `MapdReactLatAccel` | `2.5` | Reactive measured-a_y threshold (m/s²), clamp [1.8, 3.0]; **0 disables** the reactive cap |
+| `CurveSpeedEnabled` | `1` (only an explicit `0` is off) | Driving-panel toggle "Curve Speed (speedlimitd)" (openpilot 1.0): ON = both curve caps run and upstream's CurveSpeed is neutralised; OFF = both caps off, upstream CurveSpeed is the only curve slow-down. See [Curve speed ownership on 1.0](#curve-speed-ownership-on-10) |
 
 The two lateral-accel params keep a legacy `Mapd` prefix: they tune the vision
 and reactive curve caps only, and renaming them would orphan the values already

@@ -1,17 +1,22 @@
 {
   "id": "speedlimitd",
   "name": "Speed Limit Daemon",
-  "version": "0.11.2",
+  "version": "1.0.0",
   "type": "hybrid",
   "author": "catpilot",
   "description": "Speed limit middleware: fuses OSM maxspeed, YOLO detection, and road-type inference into speedLimitState via plugin_bus. Enforces confirmed speed limits via cruise speed reduction.",
-  "min_openpilot": "0.10.0",
-  "max_openpilot": "0.11.99",
+  "min_openpilot": "1.0.0",
+  "max_openpilot": "1.0.99",
   "dependencies": [],
   "hooks": {
     "planner.v_cruise": {
       "module": "planner_hook",
       "function": "on_v_cruise",
+      "priority": 50
+    },
+    "planner.curve_speed_enabled": {
+      "module": "planner_hook",
+      "function": "on_curve_speed_enabled",
       "priority": 50
     },
     "ui.hud_set_speed_override": {
@@ -22,6 +27,11 @@
     "ui.render_overlay": {
       "module": "ui_overlay",
       "function": "on_render_overlay",
+      "priority": 50
+    },
+    "ui.vehicle_settings": {
+      "module": "ui_overlay",
+      "function": "on_vehicle_settings",
       "priority": 50
     },
     "device.health_check": {
@@ -44,6 +54,12 @@
       "default": true,
       "label": "Show Speed Limit Sign",
       "desc": "Display speed limit sign on HUD"
+    },
+    "CurveSpeedEnabled": {
+      "type": "bool",
+      "default": true,
+      "label": "Curve Speed (speedlimitd)",
+      "desc": "ON: speedlimitd's curve and lateral-acceleration speed caps slow the car and openpilot's own CurveSpeed is switched off. OFF: only openpilot's CurveSpeed slows for curves."
     }
   }
 }

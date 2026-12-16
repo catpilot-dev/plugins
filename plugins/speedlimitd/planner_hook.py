@@ -69,6 +69,7 @@ EXIT_CONFIRM_S = 1.0  # s  the lower guess must hold this long before the releas
 
 _sl_sub = None
 _sl_data = None
+_sl_data_t = None   # monotonic time the latest speedLimitState arrived
 
 # Enforcement state.
 _baseline_ms = None   # inferred running-max target on the current road (floor)
@@ -121,7 +122,7 @@ def _publish(telem):
 
 def _get_sl_data():
   """Update _sl_data from plugin bus if available."""
-  global _sl_sub, _sl_data
+  global _sl_sub, _sl_data, _sl_data_t
   import os
   _sl_socket_path = '/tmp/plugin_bus/speedLimitState'
 
@@ -145,6 +146,7 @@ def _get_sl_data():
     msg = _sl_sub.drain('speedLimitState')
     if msg is not None and isinstance(msg, tuple) and len(msg) == 2:
       _, _sl_data = msg
+      _sl_data_t = time.monotonic()
   except Exception:
     pass
 
@@ -544,6 +546,52 @@ def _pid_alive(name: str) -> bool:
     return True
   except Exception:
     return False
+
+
+# --- planner.curve_speed_enabled (openpilot 1.0) ----------------------------
+# Upstream's CurveSpeed (-0.5 m/s2 in e2e at a_y >= 2.8 within 6 s) overlaps this
+# plugin's curve caps. speedlimitd owns curve speed (layer contract), so while its
+# Driving-panel toggle is ON the hook below switches CurveSpeed off; with the toggle
+# OFF, or whenever speedlimitd cannot vouch for its own caps, upstream stays in charge.
+CURVE_PARAM = 'CurveSpeedEnabled'
+CURVE_CHECK_MAX_AGE_S = 1.0    # toggle + pid are re-read at most this often
+CURVE_STATE_MAX_AGE_S = 3.0    # speedLimitState older than this: the daemon is not vouching (5 Hz)
+
+_curve_check_t = None
+_curve_toggle_on = True
+_curve_alive = False
+
+
+def _curve_owner_active(now) -> bool:
+  """True only if speedlimitd is demonstrably enforcing its curve caps right now."""
+  global _curve_check_t, _curve_toggle_on, _curve_alive
+  if _curve_check_t is None or not (0.0 <= now - _curve_check_t < CURVE_CHECK_MAX_AGE_S):
+    from config import read_plugin_param
+    _curve_toggle_on = read_plugin_param('speedlimitd', CURVE_PARAM, '') != '0'
+    _curve_alive = _pid_alive('speedlimitd')
+    _curve_check_t = now
+  if not (_curve_toggle_on and _curve_alive):
+    return False
+  d = _sl_data
+  if not isinstance(d, dict) or _sl_data_t is None or not (0.0 <= now - _sl_data_t < CURVE_STATE_MAX_AGE_S):
+    return False
+  return d.get('curveCaps') is True   # an older daemon without the field never vouches
+
+
+def on_curve_speed_enabled(enabled, sm):
+  """planner.curve_speed_enabled: (enabled, sm) -> bool.
+
+  Returns False (CurveSpeed off) only when the toggle is ON, the daemon is alive and its
+  fresh speedLimitState says its curve caps are running. Everything else, including any
+  exception, returns `enabled` untouched, and the planner honours only an explicit False,
+  so a missing, disabled, dead, stale or raising speedlimitd leaves CurveSpeed active.
+  """
+  try:
+    if enabled and _curve_owner_active(time.monotonic()):
+      return False
+  except Exception:
+    pass
+  return enabled
 
 
 def on_health_check(acc, **kwargs):

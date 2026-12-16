@@ -18,13 +18,15 @@ if _REPO_ROOT not in sys.path:
 
 
 @pytest.fixture
-def ph():
+def ph(monkeypatch):
   """planner_hook with openpilot's CV stubbed, module state cleared."""
   mock_cv = MagicMock()
   mock_cv.KPH_TO_MS = 1.0 / 3.6
   mock_cv.MS_TO_KPH = 3.6
-  sys.modules['openpilot.common'] = MagicMock()
-  sys.modules['openpilot.common.constants'] = MagicMock(CV=mock_cv)
+  # monkeypatch, not plain assignment: a leaked stub would hide the real openpilot.common
+  # from every later test in the session (the planner integration tests need it)
+  monkeypatch.setitem(sys.modules, 'openpilot.common', MagicMock())
+  monkeypatch.setitem(sys.modules, 'openpilot.common.constants', MagicMock(CV=mock_cv))
 
   import plugins.speedlimitd.planner_hook as mod
   importlib.reload(mod)
@@ -1531,3 +1533,102 @@ class TestExitIntentReleasesBaseline:
       assert o >= gas_floor - 1e-9
       prev = o
     assert outs[-1] == pytest.approx(gas_floor, abs=1e-6)
+
+
+class TestCurveSpeedEnabledHook:
+  """planner.curve_speed_enabled: upstream CurveSpeed is switched off only while speedlimitd
+  demonstrably owns curve speed; every other state leaves it on (fail-safe)."""
+
+  @pytest.fixture
+  def cs(self, ph, monkeypatch, tmp_path):
+    import config
+    runtime = tmp_path / 'runtime'
+    (runtime / 'speedlimitd' / 'data').mkdir(parents=True)
+    monkeypatch.setattr(config, 'PLUGINS_RUNTIME_DIR', str(runtime))
+    ph._data_dir = runtime / 'speedlimitd' / 'data'
+    clk = {'t': 1000.0}
+    monkeypatch.setattr(ph.time, 'monotonic', lambda: clk['t'])
+    ph._clk = clk
+    monkeypatch.setattr(ph, '_pid_alive', lambda name: ph._alive)
+    ph._alive = True
+    ph._curve_check_t = None
+    ph._sl_data = {'curveCaps': True}
+    ph._sl_data_t = clk['t']
+    return ph
+
+  def _call(self, cs, enabled=True):
+    cs._clk['t'] += 1.5     # past both the param cache age
+    cs._sl_data_t = cs._clk['t']   # a fresh speedLimitState every call, unless a test stales it
+    return cs.on_curve_speed_enabled(enabled, {})
+
+  def test_toggle_default_on_and_daemon_vouching_neutralises_curve_speed(self, cs):
+    assert self._call(cs) is False
+
+  def test_toggle_explicit_on(self, cs):
+    (cs._data_dir / 'CurveSpeedEnabled').write_text('1')
+    assert self._call(cs) is False
+
+  def test_toggle_off_leaves_curve_speed_on(self, cs):
+    (cs._data_dir / 'CurveSpeedEnabled').write_text('0')
+    assert self._call(cs) is True
+
+  def test_toggle_flip_applies_within_the_cache_age(self, cs):
+    assert self._call(cs) is False
+    (cs._data_dir / 'CurveSpeedEnabled').write_text('0')
+    assert cs.on_curve_speed_enabled(True, {}) is False   # inside the 1 s cache
+    assert self._call(cs) is True
+
+  def test_daemon_not_running_leaves_curve_speed_on(self, cs):
+    cs._alive = False
+    assert self._call(cs) is True
+
+  def test_no_speed_limit_state_leaves_curve_speed_on(self, cs):
+    cs._clk['t'] += 1.5
+    cs._sl_data = None
+    assert cs.on_curve_speed_enabled(True, {}) is True
+
+  def test_stale_speed_limit_state_leaves_curve_speed_on(self, cs):
+    cs._clk['t'] += 1.5
+    cs._sl_data_t = cs._clk['t'] - 5.0   # daemon hung: alive but silent for 5 s
+    assert cs.on_curve_speed_enabled(True, {}) is True
+
+  def test_daemon_without_the_field_never_vouches(self, cs):
+    cs._sl_data = {'confirmed': True}      # an older daemon
+    assert self._call(cs) is True
+    cs._sl_data = {'curveCaps': 1}         # truthy but not a boolean True
+    assert self._call(cs) is True
+
+  def test_daemon_reports_caps_off_leaves_curve_speed_on(self, cs):
+    """Toggle just flipped ON but the daemon has not re-read it yet: overlap, never a gap."""
+    cs._sl_data = {'curveCaps': False}
+    assert self._call(cs) is True
+
+  def test_another_plugins_off_is_passed_through(self, cs):
+    (cs._data_dir / 'CurveSpeedEnabled').write_text('0')
+    assert self._call(cs, enabled=False) is False
+
+  def test_param_reader_error_leaves_curve_speed_on(self, cs, monkeypatch):
+    import config
+    def boom(*a, **k):
+      raise OSError('disk gone')
+    monkeypatch.setattr(config, 'read_plugin_param', boom)
+    assert self._call(cs) is True
+
+  def test_hook_never_raises(self, cs, monkeypatch):
+    def boom(now):
+      raise RuntimeError('broken')
+    monkeypatch.setattr(cs, '_curve_owner_active', boom)
+    assert cs.on_curve_speed_enabled(True, {}) is True
+
+  def test_sl_data_arrival_time_is_recorded(self, ph, monkeypatch):
+    class Sub:
+      def drain(self, name):
+        return (0, {'curveCaps': True})
+      def close(self):
+        pass
+    monkeypatch.setattr(ph.time, 'monotonic', lambda: 4321.0)
+    monkeypatch.setattr('os.path.exists', lambda p: True)
+    ph._sl_sub = Sub()
+    ph._sl_data_t = None
+    ph._get_sl_data()
+    assert ph._sl_data == {'curveCaps': True} and ph._sl_data_t == 4321.0

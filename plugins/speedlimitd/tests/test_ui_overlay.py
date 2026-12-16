@@ -3,11 +3,6 @@ import sys
 import pytest
 from unittest.mock import MagicMock, patch, PropertyMock
 
-# Mock pyray at module level — it's only available on devices with GPU/display
-if 'pyray' not in sys.modules:
-  sys.modules['pyray'] = MagicMock()
-import pyray as rl
-
 
 # Mock openpilot imports before importing the module under test
 @pytest.fixture(autouse=True)
@@ -62,6 +57,9 @@ def mock_openpilot(monkeypatch):
   mock_fonts.get_font = MagicMock(side_effect=lambda w: mock_font_bold if w == 'BOLD' else mock_font_medium)
   mock_fonts.measure = mock_modules['openpilot.system.ui.lib.text_measure'].measure_text_cached
   mock_modules['fonts'] = mock_fonts
+
+  # raylib_nb is a real module in the catpilot venv; the overlay tests want a recording mock either way
+  mock_modules['raylib_nb'] = MagicMock(name='raylib_nb')
 
   for mod_name, mod_mock in mock_modules.items():
     monkeypatch.setitem(sys.modules, mod_name, mod_mock)
@@ -295,7 +293,7 @@ class TestOnRenderOverlay:
   def test_returns_none(self, overlay, mock_openpilot, content_rect):
     """Void hook — always returns None."""
     mock_openpilot['gui_app'].mouse_events = []
-    with patch('pyray.draw_circle'), patch('pyray.draw_text_ex'):
+    with patch('raylib_nb.draw_circle'), patch('raylib_nb.draw_text_ex'):
       result = overlay.on_render_overlay(None, content_rect)
     assert result is None
 
@@ -303,7 +301,7 @@ class TestOnRenderOverlay:
     """When speed limit is 0, nothing should be drawn."""
     overlay._sl_data = None
     mock_openpilot['gui_app'].mouse_events = []
-    with patch('pyray.draw_circle') as mock_draw_circle:
+    with patch('raylib_nb.draw_circle') as mock_draw_circle:
       overlay.on_render_overlay(None, content_rect)
 
     mock_draw_circle.assert_not_called()
@@ -313,8 +311,8 @@ class TestOnRenderOverlay:
     overlay._sl_data = {'speedLimit': 80.0, 'source': 0, 'confirmed': True}
 
     mock_openpilot['gui_app'].mouse_events = []
-    with patch('pyray.draw_circle') as mock_draw_circle, \
-         patch('pyray.draw_text_ex') as mock_draw_text:
+    with patch('raylib_nb.draw_circle') as mock_draw_circle, \
+         patch('raylib_nb.draw_text_ex') as mock_draw_text:
       overlay.on_render_overlay(None, content_rect)
 
     # Should draw outer ring + inner fill = 2 draw_circle calls
@@ -332,12 +330,12 @@ class TestOnRenderOverlay:
     present and the confirmed case would pass even if the ring's alpha were
     hard-wired to 128.
     """
-    pyray_mock = sys.modules['pyray']
+    rl_mock = sys.modules['raylib_nb']
     for confirmed, expected_alpha in [(True, 255), (False, 128)]:
       overlay._sl_data = {'speedLimit': 60.0, 'source': 1, 'confirmed': confirmed}
 
       color_alphas = []
-      pyray_mock.Color = MagicMock(side_effect=lambda r, g, b, a: color_alphas.append(a) or MagicMock(a=a))
+      rl_mock.Color = MagicMock(side_effect=lambda r, g, b, a: color_alphas.append(a) or MagicMock(a=a))
 
       import importlib
       importlib.reload(overlay)
@@ -380,8 +378,8 @@ class TestDrawPositioning:
     overlay._sl_data = {'speedLimit': 100.0, 'source': 0, 'confirmed': True}
 
     mock_openpilot['gui_app'].mouse_events = []
-    with patch('pyray.draw_circle') as mock_draw_circle, \
-         patch('pyray.draw_text_ex'):
+    with patch('raylib_nb.draw_circle') as mock_draw_circle, \
+         patch('raylib_nb.draw_text_ex'):
       overlay.on_render_overlay(None, content_rect)
 
     # First call is outer ring — check cx, cy, r
@@ -390,3 +388,51 @@ class TestDrawPositioning:
     assert call_args[0] == expected_cx
     assert call_args[1] == expected_cy
     assert call_args[2] == expected_r
+
+
+class TestCurveSpeedToggleRow:
+  """ui.vehicle_settings: "Curve Speed (speedlimitd)" toggle in the Driving panel."""
+
+  @pytest.fixture
+  def row(self, overlay, monkeypatch, tmp_path):
+    import config
+    monkeypatch.setattr(config, 'PLUGINS_RUNTIME_DIR', str(tmp_path))
+    (tmp_path / 'speedlimitd' / 'data').mkdir(parents=True)
+    built = []
+    list_view = MagicMock()
+    list_view.toggle_item = lambda title, desc, state, callback=None, **kw: (
+      built.append({'title': title, 'desc': desc, 'state': state, 'callback': callback}) or built[-1])
+    monkeypatch.setitem(sys.modules, 'openpilot.system.ui.widgets', MagicMock())
+    monkeypatch.setitem(sys.modules, 'openpilot.system.ui.widgets.list_view', list_view)
+    overlay._data = tmp_path / 'speedlimitd' / 'data'
+    return overlay
+
+  def _items(self, row, brand='bmw'):
+    return row.on_vehicle_settings([], MagicMock(brand=brand))
+
+  def test_row_present_default_on(self, row):
+    items = self._items(row)
+    assert [i['title'] for i in items] == ['Curve Speed (speedlimitd)']
+    assert items[0]['state'] is True
+
+  def test_row_for_every_brand(self, row):
+    assert len(self._items(row, brand='toyota')) == 1
+
+  def test_row_reflects_stored_off(self, row):
+    (row._data / 'CurveSpeedEnabled').write_text('0')
+    assert self._items(row)[0]['state'] is False
+
+  def test_callback_writes_the_plugin_param_file(self, row):
+    item = self._items(row)[0]
+    item['callback'](False)
+    assert (row._data / 'CurveSpeedEnabled').read_text() == '0'
+    item['callback'](True)
+    assert (row._data / 'CurveSpeedEnabled').read_text() == '1'
+
+  def test_existing_items_are_kept(self, row):
+    out = row.on_vehicle_settings(['x'], MagicMock(brand='bmw'))
+    assert out[0] == 'x' and len(out) == 2
+
+  def test_description_names_both_owners(self, row):
+    d = self._items(row)[0]['desc']
+    assert 'speedlimitd' in d and 'CurveSpeed' in d

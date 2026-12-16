@@ -3726,6 +3726,8 @@ class TestNoMapdConsumers:
     'reactCap', 'reactCapEngaged', 'reactLatAccel', 'roadName', 'safetyCap',
     'safetyCapped', 'source', 'speedLimit', 'wayRef', 'yoloSpeed',
   })
+  # Added since: curveCaps (openpilot 1.0 Curve Speed toggle confirmation).
+  ADDED_KEYS = frozenset({'curveCaps'})
   BASELINE_KEYS = REMAINING_KEYS | REMOVED_KEYS
 
   def test_never_subscribes_mapd_services_even_when_present(self, sld):
@@ -3746,10 +3748,135 @@ class TestNoMapdConsumers:
     keys = set(sent)
     assert not [k for k in keys if k.startswith('mapd') or k.startswith('mapCurve')]
     assert self.BASELINE_KEYS - keys == self.REMOVED_KEYS
-    assert keys == self.REMAINING_KEYS
+    assert keys == self.REMAINING_KEYS | self.ADDED_KEYS
 
   def test_plugin_json_has_no_lookahead_param(self):
     import json
     with open(os.path.join(os.path.dirname(__file__), '..', 'plugin.json')) as f:
       manifest = json.load(f)
     assert self.LOOKAHEAD_PARAM not in manifest.get('params', {})
+
+
+# ============================================================
+# Curve Speed toggle (openpilot 1.0, Driving panel "Curve Speed (speedlimitd)")
+# ============================================================
+
+class TestCurveSpeedToggle:
+  """ON (default): vision curve cap + reactive a_y cap run. OFF: both off, upstream CurveSpeed rules."""
+
+  def _model(self, yaw, vel, px_val, n=33):
+    m = MagicMock()
+    m.orientationRate.z = [yaw] * n
+    m.velocity.x = [vel] * n
+    m.position.x = [float(px_val)] * n
+    m.position.yStd = [0.1] * n
+    return m
+
+  def _mw(self, sld):
+    import plugins.speedlimitd.speedlimitd as mod
+    with patch.object(mod.messaging, 'SubMaster'):
+      mw = mod.SpeedLimitMiddleware()
+    mw._sl_pub = MagicMock()
+    mw._cmd_sub = None
+    mw._lc_sub = None
+    mw._params_last_read_t = 1e12   # update() must not re-read the (default) params over the test's setting
+    return mw
+
+  def _update(self, mw, model):
+    sm = MagicMock()
+    sm.updated = {'modelV2': True, 'gpsLocationExternal': False, 'deviceMotion': False}
+    sm.update = MagicMock()
+    sm.__getitem__ = MagicMock(side_effect=lambda k: model if k == 'modelV2' else MagicMock())
+    mw.sm = sm
+    mw.update()
+    return mw._sl_pub.send.call_args[0][0]
+
+  def test_default_is_on(self, sld):
+    assert self._mw(sld).curve_speed_enabled is True
+
+  def test_on_runs_the_vision_curve_cap_and_confirms_it(self, sld):
+    mw = self._mw(sld)
+    sent = self._update(mw, self._model(0.30, 20.0, 0.0))   # tight curve right here: 36 km/h
+    assert mw.curvature_cap == 36
+    assert sent['curveCaps'] is True and sent['curvatureCap'] > 0
+
+  def test_off_drops_the_vision_curve_cap(self, sld):
+    mw = self._mw(sld)
+    mw.curve_speed_enabled = False
+    sent = self._update(mw, self._model(0.30, 20.0, 0.0))
+    assert mw.curvature_cap == 0
+    assert sent['curveCaps'] is False and sent['curvatureCap'] == 0
+
+  def test_off_clears_a_held_cap_at_once(self, sld):
+    mw = self._mw(sld)
+    self._update(mw, self._model(0.30, 20.0, 0.0))
+    assert mw.curvature_cap == 36 and mw._curvature_cap_hold_until > 0
+    mw.curve_speed_enabled = False
+    self._update(mw, self._model(0.0, 20.0, 50.0))           # road straightens; no relax ladder walk
+    assert mw.curvature_cap == 0 and mw._curvature_cap_hold_until == 0.0
+
+  def test_off_stays_off_on_a_tight_curve_and_back_on_restores_it(self, sld):
+    mw = self._mw(sld)
+    mw.curve_speed_enabled = False
+    for _ in range(5):
+      self._update(mw, self._model(0.30, 20.0, 0.0))
+    assert mw.curvature_cap == 0
+    mw.curve_speed_enabled = True
+    self._update(mw, self._model(0.30, 20.0, 0.0))
+    assert mw.curvature_cap == 36
+
+  def test_off_never_publishes_a_curve_safety_cap(self, sld):
+    mw = self._mw(sld)
+    mw.curve_speed_enabled = False
+    sent = self._update(mw, self._model(0.30, 20.0, 0.0))
+    assert sent['safetyCap'] == 0 and sent['reactCapEngaged'] is False
+
+  @pytest.mark.parametrize('enabled,thr', [(True, 2.5), (False, 0.0)])
+  def test_reactive_a_y_threshold_follows_the_toggle(self, sld, enabled, thr):
+    mw = self._mw(sld)
+    mw.curve_speed_enabled = enabled
+    mw._update_reactive_cap = MagicMock(return_value=0.0)
+    self._update(mw, self._model(0.0, 20.0, 50.0))
+    assert mw._update_reactive_cap.call_args[0][2] == thr
+
+  def test_off_reactive_cap_never_engages(self, sld):
+    mw = self._mw(sld)
+    mw.curve_speed_enabled = False
+    t = 100.0
+    for _ in range(100):   # 5 s of 3.5 m/s2 measured lateral accel at 20 m/s
+      t += 0.05
+      mw._update_reactive_cap(3.5, 20.0, mw.react_lat_accel_threshold if mw.curve_speed_enabled else 0.0, t, 0.05)
+    assert mw._react_cap_ms == 0.0
+
+  @pytest.mark.parametrize('raw,expected', [('0', False), ('1', True), ('', True), ('garbage', True), ('false', True)])
+  def test_read_params_only_an_explicit_zero_is_off(self, sld, monkeypatch, raw, expected):
+    import config
+    monkeypatch.setattr(config, 'read_plugin_param',
+                        lambda pid, key, default='': raw if key == 'CurveSpeedEnabled' else '')
+    mw = self._mw(sld)
+    mw._read_params()
+    assert mw.curve_speed_enabled is expected
+
+  def test_read_params_reads_the_speedlimitd_data_dir(self, sld, tmp_path, monkeypatch):
+    import config
+    monkeypatch.setattr(config, 'PLUGINS_RUNTIME_DIR', str(tmp_path))
+    d = tmp_path / 'speedlimitd' / 'data'
+    d.mkdir(parents=True)
+    (d / 'CurveSpeedEnabled').write_text('0')
+    mw = self._mw(sld)
+    mw._read_params()
+    assert mw.curve_speed_enabled is False
+    (d / 'CurveSpeedEnabled').write_text('1')
+    mw._read_params()
+    assert mw.curve_speed_enabled is True
+
+  def test_manifest_declares_param_and_hook(self):
+    import json
+    with open(os.path.join(os.path.dirname(__file__), '..', 'plugin.json')) as f:
+      m = json.load(f)
+    assert m['params']['CurveSpeedEnabled']['default'] is True
+    assert m['params']['CurveSpeedEnabled']['label'] == 'Curve Speed (speedlimitd)'
+    assert m['hooks']['planner.curve_speed_enabled'] == {
+      'module': 'planner_hook', 'function': 'on_curve_speed_enabled', 'priority': 50}
+    assert m['hooks']['ui.vehicle_settings']['function'] == 'on_vehicle_settings'
+    assert m['version'] == '1.0.0' and m['min_openpilot'] == '1.0.0' and m['max_openpilot'] == '1.0.99'

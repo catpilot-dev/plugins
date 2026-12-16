@@ -60,6 +60,12 @@ Two things you control while driving:
 | Sign at full brightness. The 100 limit is confirmed, so MAX drops to 105 and the car is held there. | Sign dimmed. The same 100 limit is known but not enforced, so MAX stays at your own 120. |
 - **Show or hide the sign.** *Show Speed Limit Sign* in the plugin's settings
   turns the on-screen sign on or off (enforcement is unaffected).
+- **Who slows the car for curves.** openpilot 1.0 has its own curve slow-down
+  (*CurveSpeed*). *Curve Speed (speedlimitd)* in the Driving panel picks which
+  one is in charge. On (the default): this plugin's curve caps slow the car and
+  openpilot's is switched off, so there is one set of curve behaviour to tune.
+  Off: only openpilot's CurveSpeed slows for curves. If this plugin is off or
+  not running, openpilot's CurveSpeed is always on.
 
 ### Where the limit came from
 

@@ -274,6 +274,7 @@ CURVE_LAT_ACCEL_MAX = 3.0
 REACT_LAT_ACCEL_DEFAULT = 2.5
 REACT_LAT_ACCEL_MIN = 1.8
 REACT_LAT_ACCEL_MAX = 3.0
+CURVE_SPEED_PARAM = 'CurveSpeedEnabled'   # '0' = curve caps off, upstream CurveSpeed in charge
 
 # Reactive measured-a_y cap tuning.
 REACT_TAU = 0.3            # s — low-pass time constant on measured a_y
@@ -815,6 +816,10 @@ class SpeedLimitMiddleware:
     # refreshed periodically so a UI change takes effect without a restart.
     self.curve_target_lat_accel: float = CURVE_LAT_ACCEL_DEFAULT
     self.react_lat_accel_threshold: float = REACT_LAT_ACCEL_DEFAULT
+    # Driving-panel toggle "Curve Speed (speedlimitd)" (openpilot 1.0): ON (default) = the vision
+    # curve cap and the reactive a_y cap below are active and planner_hook neutralises upstream's
+    # CurveSpeed; OFF = both caps are off and upstream's CurveSpeed is the only curve slow-down.
+    self.curve_speed_enabled: bool = True
 
     # OSM Data Integration (2026-08-07 spec): use OSM maxspeed as base
     # inference. Param resolved to a region default on first GPS fix
@@ -919,6 +924,9 @@ class SpeedLimitMiddleware:
       zero_disables=True)
     self.osm_integration_enabled = read_plugin_param(
       'speedlimitd', 'OsmDataIntegration', '') == '1'
+    # Only an explicit '0' turns the curve caps off: unset / unreadable keeps today's behaviour.
+    self.curve_speed_enabled = read_plugin_param(
+      'speedlimitd', CURVE_SPEED_PARAM, '') != '0'
 
   def _resolve_osm_default(self, country: str) -> bool:
     """One-time region default for OsmDataIntegration (first GPS fix).
@@ -1264,7 +1272,8 @@ class SpeedLimitMiddleware:
         a_y_meas = None
         v_ego_meas = 0.0
         kappa_meas = None
-    self._update_reactive_cap(a_y_meas, v_ego_meas, self.react_lat_accel_threshold,
+    self._update_reactive_cap(a_y_meas, v_ego_meas,
+                              self.react_lat_accel_threshold if self.curve_speed_enabled else 0.0,
                               now, react_dt, motion_updated)
 
     # --- Read lane data from vision model ---
@@ -1403,7 +1412,13 @@ class SpeedLimitMiddleware:
       #      standard ladder (60 → 80 → 100 → off) instead of snapping to 0.
       # Re-detection at any point during the relax walks back to the tighter cap.
       raw_curv_cap = curvature_speed_cap(model, self.curve_target_lat_accel, kappa_meas)
-      if raw_curv_cap > 0 and (raw_curv_cap <= self.curvature_cap or self.curvature_cap == 0):
+      if not self.curve_speed_enabled:
+        # Toggle OFF: upstream's CurveSpeed owns curves. Drop any held cap at once rather than
+        # letting the relax ladder walk it down, so the two are never both holding the car.
+        self.curvature_cap = 0
+        self._curvature_cap_hold_until = 0.0
+        self._curvature_cap_relax_step_t = 0.0
+      elif raw_curv_cap > 0 and (raw_curv_cap <= self.curvature_cap or self.curvature_cap == 0):
         # Curve actively detected (tighter, equal, or first) — apply and refresh hold
         self.curvature_cap = raw_curv_cap
         self._curvature_cap_hold_until = now + 3.0
@@ -1687,6 +1702,9 @@ class SpeedLimitMiddleware:
       'reactCapEngaged': self._react_cap_ms > 0.0,
       'reactCap': round(react_cap_kph, 1),          # km/h, 0 = disengaged
       'reactLatAccel': round(self._ay_filt, 2),     # measured filtered |a_y| (m/s²)
+      # True while this daemon's curve caps run: planner_hook only neutralises upstream's
+      # CurveSpeed against this confirmation, never on the toggle alone.
+      'curveCaps': self.curve_speed_enabled,
       # OSM Data Integration telemetry
       'osmSpeedLimit': round(self.last_osm_speed_kph, 1),
       'osmTilesMissing': self._osm_tiles_missing,
