@@ -25,6 +25,7 @@ with no filtering of its own.
     a_ref     = v_true² · kappa_ref                          reference lateral accel (m/s²)
     ff_nm     = clip(CF_GAIN · sign(a_ref) · max(|a_ref| − CF_AY0, 0), ±CF_MAX_NM)
     demand    = ff_nm + P_nm                                every deviceMotion tick
+                + d_nm                                      Lateral Damping selector above Off only (default Off), see below
 
 **Decision**, every `CONTROL_HORIZON_S / 2` (6 deviceMotion ticks, 300 ms) while active, in order:
 the demand on the full error (no on-target band — a sub-friction target is a
@@ -55,8 +56,19 @@ ramp are 0, so every engagement ramps from 0.
 | `LANE_CHANGE_STATES` | laneChangeStarting, laneChangeFinishing | `drivingModelData.meta` states with the flat 0.10 step cap (2026-11-02) |
 | `LKA_MAX_V`, `LKA_BLEND_V`, `UNWIND_STEP_GAIN` | 8.5, 12.0 m/s, 3.0 | LKA regime blend band (dwell length, unwind boost) |
 | `GUARD_PERSIST_S`, `TAKEUP_NM`, `TAKEUP_TIMEOUT_S` | 0.15 s, 0.35 Nm, 0.4 s | noise guard, take-up (bmw/takeup.py) |
+| `DAMP_TD_MAX`, `DAMP_LEVELS`, `DAMP_TAU_S` | 0.20 s, (0, 0.25, 0.5, 1.0), 0.15 s | Lateral Damping (2026-12-16): derivative time of the High level (largest sim-safe value), the Off / Low / Medium / High fractions of it, wheel-rate low-pass |
 
-**Switches**: none. Slope Compensation (`SlopeCompensation`, default off) was
+**Lateral Damping** (2026-12-16, default Off): Driving-panel selector Off / Low / Medium / High, file
+`data/LateralDamping` = level index `0`..`3` (absent, unparsable or out of range = Off), read once at each
+engagement. `DAMP_TD = DAMP_TD_MAX · DAMP_LEVELS[level]`, and
+`d_nm = −T_CAP_SLOPE_BASE · kappa_scale · v² · DAMP_TD · ω_fw_f`, added to `demand_nm`; `ω_fw_f` is the first-order
+low-passed (`DAMP_TAU_S`) rate of the measured steering-column angle as a front-wheel angle
+(`−rad(steeringAngleDeg) / YAW_PRED_SR`, + = right like `delta_err`). Rate of the measurement only; the reference is never
+differentiated. Zero in a steady curve, opposes the wheel's motion. Off in lane changes (`kappa_pred` already feeds the
+wheel motion there), while the driver presses (`steeringPressed`; the rate filter is zeroed, so the release has no kick) and faded in over the LKA band (0 at `LKA_MAX_V`, full at `LKA_BLEND_V`). Level 0 runs no new
+arithmetic: the law is bit-identical to the pre-damping build.
+
+**Switches**: Lateral Damping above. Slope Compensation (`SlopeCompensation`, default off) was
 retired 2026-11-11; its history entry stays in §12.
 
 **Verification.** Unit tests in `tests/test_latcontroller.py` and
@@ -1120,6 +1132,25 @@ Service names follow openpilot 0.11.2 throughout (`deviceMotion`,
 > Verify next drive: reversals below 43 km/h (roundabout and S-turn exits) —
 > no slower shed, no kick on the new side.
 
+> **2026-12-16 — Lateral Damping (rate feedback on the measured wheel motion), selector default Off.**
+> Why: on the first 1.0 drives on Scarab (raw reference, Arc Smooth off) the car swung the wheel back and forth in mild
+> curves. Evidence in `rebase_v10/t7_drive1/report.md` §7/§7b (mild curves, 40–100 km/h): the loop under-delivers held
+> curves (DC ratio 0.77–0.92) and over-delivers the 2–5 s sway (band gain 1.2–1.35); the reference-to-measured gain
+> peaks at 2–2.7 near 0.5–0.7 Hz, an under-damped loop, with lash not the driver. The law gains a D on the measured
+> steering-column angle (formula above), so a swing is opposed in proportion to how fast the wheel moves while a held
+> curve costs nothing. Lane-keeping Arc / reference conditioning is untouched (it costs centring on this model family).
+> Sizing (offline sim in `rebase_v10/damping/sim`, the real controller on a fitted plant, 5b8 + 5b6 + 054d, noise
+> replayed): the largest derivative time that keeps every inner-loop metric within +10 % (torque 2–10 Hz rms,
+> reversals, take-ups, guarded reversals per minute), adds no t_cap binds, holds the held-curve DC ratio within −0.05 and
+> the turn-in lag within +0.1 s is 0.20 s at `DAMP_TAU_S` 0.15 (turn-in lag is the binding limit; 0.25 s costs +0.12 s).
+> That is `DAMP_TD_MAX`; Low / Medium / High are 0.25 / 0.5 / 1.0 of it, and Medium (0.10 s) is the planned first step.
+> At 0.4–0.7 Hz the damping torque is about a quarter (Medium) to a half (High) of the P torque's swing content.
+> The sim's limit: it reproduces DC, the 0.1–0.3 Hz loop and the rattle statistics but not the 0.45–0.8 Hz resonance
+> (that needs the model reacting to the car's sway; held-out gate failed there), so the sim sizes SAFETY only and the
+> benefit is judged on the car by per-frequency gain on mild curves, switch Off vs On. Verify next drive: swing
+> amplitude 0.3–0.7 Hz down, no new rattle (torque reversals, take-ups), curve entries not later.
+> Rollback: set the selector to Off (takes effect at the next engagement) or `DAMP_TD_MAX = 0`.
+
 ---
 
 ## 1–7. Pre-Direct design (text removed 2026-11-10)
@@ -1188,6 +1219,9 @@ Published each deviceMotion tick. The exact field set is pinned by
 | `tu_fires`, `tu_ms`, `tu_timeouts` | cumulative take-ups, last duration, cumulative timeouts |
 | `tu_guarded` | cumulative reversals held at 0 by the noise guard |
 | `kappa_pred` | yaw-predictor curvature added to `measured` in the P law (1/m); 0 outside lane changes |
+| `damp_level`, `damp_td` | Lateral Damping level (0 = Off) latched at the engagement edge, and its effective derivative time (s) |
+| `d_nm` | Lateral Damping torque in the demand (Nm); 0 at level 0, in lane changes and below the LKA band |
+| `omega_fw_f` | low-passed front-wheel angle rate (rad/s, + = right); 0 at level 0 |
 
 Multiply `output` or `torque` by `STEER_MAX = 12 Nm` for Nm.
 
@@ -1315,8 +1349,8 @@ failure mode appears.
 |---|---|---|
 | Module constants | top of file | `V_GAIN_FLOOR`, LKA band, `CONTROL_HORIZON_S`, `CF_*` + `curve_ff_nm`, the lane_keeping readiness check (R10) |
 | `on_lat_controller_init` | module | R10 guard, cadence/gain/step/dwell constants, the state dict, `update` closure |
-| Engagement edge | top of `update()` | guard reset; inactive zeroes torque/target/ramp |
-| deviceMotion tick | `update()` | reference, speeds, `delta_err`, `kappa_scale`, `a_ref`/`ff_nm`, `demand_nm`, guard observe, relax-dwell |
+| Engagement edge | top of `update()` | guard reset, Lateral Damping level latch; inactive zeroes torque/target/ramp |
+| deviceMotion tick | `update()` | reference, speeds, `delta_err`, `kappa_scale`, `a_ref`/`ff_nm`, `demand_nm`, Lateral Damping `d_nm`, guard observe, relax-dwell |
 | Decision | `update()`, every `ACTION_CADENCE_TICKS` while active | demand → `t_cap` → dwell bridge → guard → `STEP_MAX` |
 | Contact learning, take-up | `update()`, every CAN tick | `ContactLearner.observe`, `FreePlayTakeUp.step`, handover |
 | Ramp and telemetry | end of `update()` | per-frame ramp step, zero snap, `bmw_lat_control` payload (§9) |

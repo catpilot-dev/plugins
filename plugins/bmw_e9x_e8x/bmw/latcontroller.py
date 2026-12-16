@@ -57,6 +57,24 @@ def gain_reference_speed(v_true):
   return max(float(v_true), V_GAIN_FLOOR)
 
 
+# Lateral Damping strength steps (Driving panel selector Off / Low / Medium / High): fractions of DAMP_TD_MAX, the
+# largest derivative time the offline sizing found safe. No level above DAMP_TD_MAX is reachable.
+DAMP_LEVELS = (0.0, 0.25, 0.5, 1.0)
+
+
+def _damping_level():
+  """Lateral Damping level, 0..3 (index into DAMP_LEVELS), from data/LateralDamping (written by the Driving-panel
+  selector in register.py). A missing, unreadable, unparsable or out-of-range value is 0 (Off). Read once per
+  engagement (the engagement edge in update), never per tick, so a change takes effect at the next engagement."""
+  try:
+    with open(os.path.join(_PLUGIN_DIR, 'data', 'LateralDamping')) as f:
+      txt = f.read().strip()
+    level = int(txt)
+  except (OSError, ValueError):
+    return 0
+  return level if 0 <= level < len(DAMP_LEVELS) else 0
+
+
 def curve_ff_nm(a_ref):
   """Steady curve torque (Nm) for a reference lateral accel a_ref (m/s^2, + = right)."""
   mag = max(abs(float(a_ref)) - CF_AY0, 0.0)
@@ -190,6 +208,20 @@ def on_lat_controller_init(result, lac, CP):
   YAW_PRED_TICKS = 6
   YAW_PRED_SR = 25.0
 
+  # Lateral Damping (selector data/LateralDamping, level 0 = Off by default; docs/superpowers/plans/2026-12-16-bmw-lateral-damping.md):
+  # rate feedback on the MEASURED steering-column angle (the rack's motion, steeringAngleDeg), the D of a PD law whose P
+  # is the term above. The reference is never differentiated (model jitter stays out). One physical knob, the derivative
+  # time DAMP_TD = DAMP_TD_MAX * DAMP_LEVELS[level] (s):
+  #   d_nm = -T_CAP_SLOPE_BASE * kappa_scale * v^2 * DAMP_TD * omega_fw_f
+  # omega_fw_f = low-passed front-wheel angle rate (rad/s, + = right like delta_err; wheel deg / YAW_PRED_SR). Zero in a
+  # steady curve; opposes the wheel's motion, so it damps the 0.2-0.8 Hz sway the P law amplifies. It joins the demand,
+  # so t_cap, the noise guard, STEP_MAX and the ramp all still apply. Off while the driver presses (steeringPressed,
+  # the filter is zeroed so the release has no kick) and during lane changes (kappa_pred already feeds
+  # the wheel's motion into the measured curvature there: both would double count) and faded in over the LKA blend band
+  # like the relax-dwell (the sway evidence and the sizing are 40-100 km/h; stiction holds a freed wheel at walking pace).
+  DAMP_TD_MAX = 0.20           # largest safe derivative time (s) from the offline sizing; the High level
+  DAMP_TAU_S = 0.15            # low-pass of the wheel rate (s): the angle is quantised (0.044 deg)
+
   # Relax-dwell: in a measured deep curve an overshoot-side error must persist
   # this long before the decision may command below the current torque. It
   # bridges the model's reference dips mid-hairpin (route 3a0 seg 8; on
@@ -228,7 +260,14 @@ def on_lat_controller_init(result, lac, CP):
     'lane_change': False,    # model runs a lane change this deviceMotion tick (LANE_CHANGE_STATES)
     'wheel_hist': deque(maxlen=YAW_PRED_TICKS + 1),  # wheel angle (deg) at the last deviceMotion ticks
     'kappa_pred': 0.0,       # yaw-predictor curvature added to the P law's measured (1/m)
+    'damp_on': False,        # Lateral Damping active this engagement (level > 0), latched at the engagement edge
+    'damp_level': 0,         # selector level 0..3, latched at the engagement edge
+    'damp_td': 0.0,          # effective derivative time of that level (s)
+    'damp_prev': None,       # previous deviceMotion tick's front-wheel angle (rad, + = right)
+    'omega_fw_f': 0.0,       # low-passed front-wheel angle rate (rad/s, + = right)
+    'd_nm': 0.0,             # damping torque added to the demand (Nm)
   }
+  DAMP_ALPHA = DT_DEVICE_MOTION / (DAMP_TAU_S + DT_DEVICE_MOTION)
 
   def update(active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
     pid_log = log.ControlsState.LateralTorqueState.new_message()
@@ -237,6 +276,11 @@ def on_lat_controller_init(result, lac, CP):
     # Engagement edge: the guard starts uncommitted.
     if active and not state['was_active']:
       state['guard'].reset()
+      state['damp_level'] = _damping_level()
+      state['damp_td'] = DAMP_TD_MAX * DAMP_LEVELS[state['damp_level']]
+      state['damp_on'] = state['damp_td'] > 0.0
+      state['damp_prev'] = None
+      state['omega_fw_f'] = 0.0
     elif not active:
       # Inactive: the law does not run on the state. Torque, target and ramp
       # are zeroed so the next engagement ramps from 0 under STEP_MAX on its
@@ -306,6 +350,25 @@ def on_lat_controller_init(result, lac, CP):
 
       # The demand the decision targets.
       state['demand_nm'] = state['ff_nm'] + _p_nm
+
+      # Lateral Damping: D on the measured wheel motion (see the constants above). The filter tracks in lane changes
+      # too (no start-up transient at their end); only the output is off there and below the LKA blend band.
+      state['d_nm'] = 0.0
+      if state['damp_on']:
+        delta_fw = -math.radians(_angle) / YAW_PRED_SR
+        if _pressed:
+          # Driver press (LC button / gas): the wheel motion is not the rack's own, so no damping against it, and the
+          # filter does not carry it across the release. Zero the rate and track the angle, so the first tick after
+          # the release differentiates one normal tick and the output starts from zero: no kick.
+          state['omega_fw_f'] = 0.0
+        elif state['damp_prev'] is not None:
+          omega = (delta_fw - state['damp_prev']) / DT_DEVICE_MOTION
+          state['omega_fw_f'] += DAMP_ALPHA * (omega - state['omega_fw_f'])
+        state['damp_prev'] = delta_fw
+        if not state['lane_change'] and not _pressed:
+          fade = float(np.interp(v_true, [LKA_MAX_V, LKA_BLEND_V], [0.0, 1.0]))
+          state['d_nm'] = -T_CAP_SLOPE_BASE * kappa_scale * v * v * state['damp_td'] * state['omega_fw_f'] * fade
+          state['demand_nm'] += state['d_nm']
 
       # The noise guard judges reversal persistence on the 20 Hz sign of the
       # whole demand (Direct spec §3): on delta_err alone a steady small error
@@ -512,6 +575,10 @@ def on_lat_controller_init(result, lac, CP):
           'tu_timeouts': int(state['takeup'].timeouts),       # cumulative take-ups ended by TAKEUP_TIMEOUT_S
           'tu_guarded': int(state['guard'].suppressed),       # cumulative reversals held at 0 by the noise guard
           'kappa_pred': float(state['kappa_pred']),            # yaw predictor, added to measured in the P law (1/m)
+          'damp_level': int(state['damp_level']),             # Lateral Damping selector level latched at engagement (0 = Off)
+          'damp_td': float(state['damp_td']),                  # its effective derivative time (s)
+          'd_nm': float(state['d_nm']),                        # Lateral Damping torque in the demand (Nm); 0 at level 0 (Off)
+          'omega_fw_f': float(state['omega_fw_f']),            # low-passed front-wheel angle rate (rad/s, + = right)
         }
         state['lat_pub'].send(payload)
       except Exception:

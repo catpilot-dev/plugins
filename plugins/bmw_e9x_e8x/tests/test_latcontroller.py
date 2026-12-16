@@ -1341,7 +1341,8 @@ class TestDirectTracking:
     assert set(pay[-1]) == {
       'desired', 'measured', 'err', 'delta_err', 'target_frac', 'ramp_step', 'ramp_frames', 'action',
       'torque', 'output', 'vEgo', 'active', 'ff_nm', 'a_ref', 'relax_ticks', 'angle',
-      'servo_gap', 'steer_rate', 'pressed', 'lat_delay', 'tu_state', 'c_right', 'c_left', 'tu_fires', 'tu_ms', 'tu_timeouts', 'tu_guarded', 'kappa_pred'}
+      'servo_gap', 'steer_rate', 'pressed', 'lat_delay', 'tu_state', 'c_right', 'c_left', 'tu_fires', 'tu_ms', 'tu_timeouts', 'tu_guarded', 'kappa_pred',
+      'd_nm', 'omega_fw_f', 'damp_level', 'damp_td'}
 
   def test_telemetry_has_steering_signals(self, monkeypatch):
     """Steering-side signals ride the plugin bus with the controller state:
@@ -1512,3 +1513,193 @@ class TestDirectTracking:
     _call_update(lac, 0.002, v_ego=25.0, gap_deg=65.0, pressed=True)
     assert state['takeup'].fires == 0
     assert state['torque'] == pytest.approx(0.002)         # plain ramp
+
+
+
+# ============================================================
+# Lateral Damping (rate feedback on the measured wheel motion; selector data/LateralDamping = level 0..3)
+# ============================================================
+
+def _src_const(name):
+  """A constant that lives inside on_lat_controller_init, read from the source (it has no module attribute)."""
+  import re
+  src = open(os.path.join(_PLUGIN_DIR, 'bmw', 'latcontroller.py')).read()
+  return float(re.search(r'^\s*' + name + r'\s*=\s*([0-9.eE+-]+)', src, re.M).group(1))
+
+
+class TestLateralDamping:
+  DT = 0.05
+  FRACTIONS = (0.0, 0.25, 0.5, 1.0)        # Off / Low / Medium / High, x DAMP_TD_MAX
+
+  def _ctl(self, monkeypatch, tmp_path, level='3'):
+    lac, sm, mod, state = _make_controller(monkeypatch)
+    data = tmp_path / 'data'
+    data.mkdir(exist_ok=True)
+    monkeypatch.setattr(mod, '_PLUGIN_DIR', str(tmp_path))
+    if level is not None:
+      (data / 'LateralDamping').write_text(level)
+    return lac, sm, mod, state, data
+
+  def _run(self, lac, sm, angles, v=20.0, active=True, desired=0.0):
+    """One call = one deviceMotion tick (the fake sub-master always reports an update)."""
+    _set_measured(sm, v, 0.0)
+    for a in angles:
+      _call_update(lac, desired, v_ego=v, steering_angle_deg=a, active=active)
+
+  RIGHT = [-0.5 * k for k in range(60)]    # wheel moving right at 0.5 deg per tick (angle + = left)
+
+  def test_constants_are_sane(self):
+    assert 0.0 < _src_const('DAMP_TD_MAX') <= 0.6
+    assert 0.05 <= _src_const('DAMP_TAU_S') <= 0.5
+
+  def test_levels_table(self, monkeypatch):
+    lac, sm, mod, state = _make_controller(monkeypatch)
+    assert tuple(mod.DAMP_LEVELS) == self.FRACTIONS         # the top level is exactly DAMP_TD_MAX: nothing above it is reachable
+
+  def test_each_level_maps_to_its_effective_td(self, monkeypatch, tmp_path):
+    td_max = _src_const('DAMP_TD_MAX')
+    for lvl, frac in enumerate(self.FRACTIONS):
+      lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, level=str(lvl))
+      pay = []
+      state['lat_pub'] = SimpleNamespace(send=pay.append)
+      self._run(lac, sm, self.RIGHT)
+      assert state['damp_level'] == lvl
+      assert state['damp_td'] == pytest.approx(td_max * frac)
+      assert pay[-1]['damp_level'] == lvl and pay[-1]['damp_td'] == pytest.approx(td_max * frac)
+      if lvl == 0:
+        assert state['d_nm'] == 0.0 and state['omega_fw_f'] == 0.0
+      else:
+        assert state['d_nm'] < 0.0
+
+  def test_absent_or_garbage_is_off(self, monkeypatch, tmp_path):
+    for sw in (None, '', ' ', 'abc', 'on', 'true', '4', '9', '-1', '1.5', '2x', '0x1'):
+      lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, level=sw)
+      if sw is None:
+        assert not (tmp_path / 'data' / 'LateralDamping').exists()
+      self._run(lac, sm, self.RIGHT)
+      assert state['damp_level'] == 0 and state['damp_td'] == 0.0, sw
+      assert state['d_nm'] == 0.0 and state['omega_fw_f'] == 0.0, sw
+
+  def test_whitespace_around_a_level_is_fine(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, level='2\n')
+    self._run(lac, sm, self.RIGHT)
+    assert state['damp_level'] == 2
+
+  def test_zero_in_a_steady_curve(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    self._run(lac, sm, [-8.0] * 60)               # a held 8 deg right-hand wheel angle
+    assert state['d_nm'] == 0.0 and state['omega_fw_f'] == 0.0
+
+  def test_opposes_the_wheel_motion_both_ways(self, monkeypatch, tmp_path):
+    # angle + = LEFT. Wheel moving RIGHT (angle falling): the front-wheel angle (+ = right, like delta_err) rises,
+    # the damping torque is negative = LEFT-ward (controller torque + = right), against the motion.
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    self._run(lac, sm, self.RIGHT)
+    assert state['omega_fw_f'] > 0.0 and state['d_nm'] < 0.0
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    self._run(lac, sm, [+0.5 * k for k in range(60)])
+    assert state['omega_fw_f'] < 0.0 and state['d_nm'] > 0.0
+
+  def test_value_matches_the_formula(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, level='2')
+    v = 20.0
+    self._run(lac, sm, self.RIGHT, v=v)
+    td = _src_const('DAMP_TD_MAX') * 0.5
+    scale = 1.5                                   # kappa_scale at |kappa_ref| = 0 (T_CAP_SCALE_BP[0], straight gain)
+    omega = math.radians(0.5) / _src_const('YAW_PRED_SR') / self.DT        # steady filter output: the input rate
+    assert state['omega_fw_f'] == pytest.approx(omega, rel=1e-3)
+    assert state['d_nm'] == pytest.approx(-1.0 * scale * v * v * td * omega, rel=1e-3)
+
+  def test_filter_step_response(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    tau = _src_const('DAMP_TAU_S')
+    alpha = self.DT / (tau + self.DT)
+    omega = math.radians(0.5) / _src_const('YAW_PRED_SR') / self.DT
+    self._run(lac, sm, [0.0])                      # first tick: no previous angle, no rate
+    assert state['omega_fw_f'] == 0.0
+    for n, a in enumerate([-0.5 * k for k in range(1, 13)], start=1):    # rate steps from 0 to the ramp's rate at tick 1
+      self._run(lac, sm, [a])
+      assert state['omega_fw_f'] == pytest.approx(omega * (1 - (1 - alpha) ** n), rel=1e-6)
+
+  def test_demand_gets_the_damping_and_the_decision_machinery_still_applies(self, monkeypatch, tmp_path):
+    lac, sm, mod, st_on, _ = self._ctl(monkeypatch, tmp_path, level='3')
+    self._run(lac, sm, self.RIGHT)
+    lac, sm, mod, st_off, _ = self._ctl(monkeypatch, tmp_path, level='0')
+    self._run(lac, sm, self.RIGHT)
+    assert st_on['demand_nm'] == pytest.approx(st_off['demand_nm'] + st_on['d_nm'])
+    assert abs(st_on['target_frac'] - st_on['torque']) <= 0.10 + 1e-9      # STEP_MAX still bounds a decision
+
+  def test_latched_at_engagement(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, data = self._ctl(monkeypatch, tmp_path, level='3')
+    self._run(lac, sm, [-0.5 * k for k in range(20)])
+    assert state['damp_level'] == 3 and state['d_nm'] < 0.0
+    (data / 'LateralDamping').write_text('1')       # changed mid-engagement: no effect until the next engagement
+    self._run(lac, sm, [-10.0 - 0.5 * k for k in range(20)])
+    assert state['damp_level'] == 3
+    self._run(lac, sm, [-20.0], active=False)       # disengage ...
+    self._run(lac, sm, [-0.5 * k for k in range(20)])   # ... and re-engage: the new level
+    assert state['damp_level'] == 1
+    assert state['damp_td'] == pytest.approx(0.25 * _src_const('DAMP_TD_MAX'))
+    (data / 'LateralDamping').write_text('0')
+    self._run(lac, sm, [-20.0], active=False)
+    self._run(lac, sm, [-0.5 * k for k in range(20)])
+    assert state['damp_level'] == 0 and state['d_nm'] == 0.0
+
+  def test_filter_restarts_at_each_engagement(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    self._run(lac, sm, [-0.5 * k for k in range(20)])
+    assert state['omega_fw_f'] > 0.0
+    self._run(lac, sm, [-30.0], active=False)
+    self._run(lac, sm, [-30.0])                     # first tick of the new engagement: no stale rate from the old one
+    assert state['omega_fw_f'] == 0.0 and state['d_nm'] == 0.0
+
+  def test_off_during_a_lane_change_but_the_filter_keeps_tracking(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    sm.dmd.meta.laneChangeState = 'laneChangeStarting'
+    self._run(lac, sm, self.RIGHT)
+    assert state['d_nm'] == 0.0 and state['omega_fw_f'] > 0.0   # kappa_pred owns the wheel motion here
+    sm.dmd.meta.laneChangeState = 'off'
+    self._run(lac, sm, [-0.5 * k for k in range(60, 70)])
+    assert state['d_nm'] < 0.0
+
+  def test_off_while_the_driver_presses_and_no_kick_on_release(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    self._run(lac, sm, [-0.5 * k for k in range(30)])
+    assert state['d_nm'] < 0.0 and state['omega_fw_f'] > 0.0
+    _set_measured(sm, 20.0, 0.0)
+    for k in range(30, 50):                          # the driver turns the wheel with the LC button / gas held
+      _call_update(lac, 0.0, v_ego=20.0, steering_angle_deg=-0.5 * k - 5.0, pressed=True)
+      assert state['d_nm'] == 0.0 and state['omega_fw_f'] == 0.0
+    d_after = []
+    for k in range(50, 70):                          # release, wheel keeps moving at the same rate
+      _call_update(lac, 0.0, v_ego=20.0, steering_angle_deg=-0.5 * k - 5.0)
+      d_after.append(state['d_nm'])
+    alpha = self.DT / (_src_const('DAMP_TAU_S') + self.DT)
+    assert d_after[-1] < 0.0
+    # no kick: the first tick after the release is only the filter's first step (alpha of the steady value), then it builds up
+    assert abs(d_after[0]) == pytest.approx(alpha * abs(d_after[-1]), rel=0.05)
+    assert all(abs(a) <= abs(b) + 1e-12 for a, b in zip(d_after, d_after[1:]))
+
+  def test_pressed_before_the_first_tick_is_also_off(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    _set_measured(sm, 20.0, 0.0)
+    for k in range(10):
+      _call_update(lac, 0.0, v_ego=20.0, steering_angle_deg=-0.5 * k, pressed=True)
+    assert state['d_nm'] == 0.0 and state['omega_fw_f'] == 0.0
+
+  def test_faded_in_over_the_lka_blend_band(self, monkeypatch, tmp_path):
+    out = {}
+    for v in (6.0, 8.5, 10.25, 12.0, 20.0):
+      lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+      self._run(lac, sm, [-0.5 * k for k in range(40)], v=v)
+      out[v] = state['d_nm'] / (v * v * state['omega_fw_f'])      # the fade factor times the constant gain
+    full = out[20.0]
+    assert out[6.0] == 0.0 and out[8.5] == pytest.approx(0.0, abs=1e-12)
+    assert out[10.25] == pytest.approx(0.5 * full, rel=1e-6)
+    assert out[12.0] == pytest.approx(full, rel=1e-6)
+
+  def test_level_zero_leaves_the_law_untouched(self, monkeypatch, tmp_path):
+    """At level 0 the demand is exactly the pre-damping law's (ff + P), whatever the wheel does."""
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, level=None)
+    self._run(lac, sm, self.RIGHT, desired=0.0005)   # |kappa_ref| < 1e-3: kappa_scale = 1.5
+    assert state['demand_nm'] == state['ff_nm'] + 1.5 * 20.0 * 20.0 * state['delta_err']

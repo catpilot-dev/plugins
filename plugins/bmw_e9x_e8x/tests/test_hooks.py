@@ -204,8 +204,13 @@ class TestVehicleSettingsRows:
                              initial_state=initial_state, callback=callback,
                              enabled=enabled)
 
+    def fake_multiple_button_item(title, description, buttons, selected_index, button_width=0, callback=None, icon=""):
+      return SimpleNamespace(title=title, description=description, buttons=buttons,
+                             initial_state=selected_index, callback=callback)
+
     lv = MagicMock()
     lv.toggle_item = fake_toggle_item
+    lv.multiple_button_item = fake_multiple_button_item
     monkeypatch.setitem(sys.modules, 'openpilot.system.ui.widgets.list_view', lv)
     return register.on_vehicle_settings([], SimpleNamespace(brand='bmw'))
 
@@ -226,7 +231,7 @@ class TestVehicleSettingsRows:
     the curve feed-forward and the 1.5 straight gain left it nothing to do.
     All retired titles stay pinned out below."""
     titles = [r.title for r in self._rows(monkeypatch, param_dir)]
-    assert titles == ['Temperature Overlay', 'Resume Button Repurposed']
+    assert titles == ['Temperature Overlay', 'Lateral Damping', 'Resume Button Repurposed']
     assert 'Steering Push Budget' not in titles
     assert 'Stall Breakaway' not in titles
     assert 'Curve Integrator' not in titles
@@ -250,6 +255,22 @@ class TestVehicleSettingsRows:
     assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is False
     (param_dir / 'TemperatureOverlay').write_text('1')
     assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is True
+
+  def test_lateral_damping_is_a_four_step_selector_defaulting_to_off(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'Lateral Damping')
+    assert row.buttons == ['Off', 'Low', 'Medium', 'High']
+    assert row.initial_state == 0
+
+  def test_lateral_damping_selection_follows_the_file_and_garbage_is_off(self, mock_deps, monkeypatch, param_dir):
+    for v, want in (('0', 0), ('1', 1), ('2', 2), ('3', 3), ('4', 0), ('-1', 0), ('abc', 0), ('', 0), ('1.5', 0)):
+      (param_dir / 'LateralDamping').write_text(v)
+      assert self._row(monkeypatch, param_dir, 'Lateral Damping').initial_state == want, v
+
+  def test_lateral_damping_callback_writes_the_level_the_controller_reads(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'Lateral Damping')
+    for idx in (2, 3, 1, 0):
+      row.callback(idx)
+      assert (param_dir / 'LateralDamping').read_text() == str(idx)
 
   def test_toggle_callback_persists_via_write_param(self, mock_deps, monkeypatch, param_dir):
     """`_write_param` is the only persistence path this plugin's panel has —

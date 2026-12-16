@@ -157,18 +157,38 @@ def _write_param(key, value):
     f.write(value)
 
 
+def _damping_level():
+  """Selector level 0..3 from data/LateralDamping; anything else (absent, unparsable, out of range) is 0 = Off.
+  Same parse as bmw/latcontroller.py, which reads the file at each engagement."""
+  try:
+    level = int(_read_param('LateralDamping'))
+  except ValueError:
+    return 0
+  return level if 0 <= level <= 3 else 0
+
+
 def on_vehicle_settings(items, CP):
   """Hook callback: populate the Driving panel with BMW-specific toggles."""
   if CP.brand != 'bmw':
     return items
 
-  from openpilot.system.ui.widgets.list_view import toggle_item
+  from openpilot.system.ui.widgets.list_view import toggle_item, multiple_button_item
 
   items.append(toggle_item(
     "Temperature Overlay",
     "Show coolant and oil temperature at the bottom-right corner of the onroad HUD.",
     _read_param('TemperatureOverlay') != '0',
     callback=lambda state: _write_param('TemperatureOverlay', '1' if state else '0'),
+  ))
+
+  items.append(multiple_button_item(
+    "Lateral Damping",
+    "Damps the steering swing in mild curves (rate feedback on the wheel motion). Off is the stock behaviour; "
+    "Medium is the recommended first step. Takes effect at the next engagement.",
+    buttons=["Off", "Low", "Medium", "High"],
+    button_width=200,
+    selected_index=_damping_level(),
+    callback=lambda index: _write_param('LateralDamping', str(int(index))),
   ))
 
   items.append(toggle_item(
