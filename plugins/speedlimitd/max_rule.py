@@ -53,6 +53,9 @@ def compute_max(mode: str, road_limit_kph: float, road_label: str, safety_capped
   return 0, 'MANUAL'
 
 
+NAME_GUARD_S = 15.0   # a same-name VISION drop is ignored for at most this long (continuous raw drop)
+
+
 class VisionHold:
   """Steadiness gate for the road limit.
 
@@ -65,12 +68,23 @@ class VisionHold:
   value of the same limit is held the same way. The first value ever seen is applied
   immediately (nothing to hold against).
 
+  Same-name guard (5bb, 2026-12-17; name_guard_s > 0 and a road name passed): a VISION DROP is
+  also ignored while the matched road name is unchanged since the current limit was applied,
+  for at most name_guard_s seconds of continuous raw drop; after that it applies through the
+  normal path. Lane-count flips (4 -> 2 at junctions, faded markings) on the same named road
+  are the false drops it removes. An unknown (empty) name at either end, a name change, a
+  rise, and OSM are not guarded. guard_remaining is the seconds of guard left while it
+  holds (else 0.0), for telemetry.
+
   (An earlier rule restarted the wait on every NEW candidate; on routes 5a0..5ba that left
   the applied limit above the raw guess for up to 16 s.)"""
 
-  def __init__(self, hold_s: float = VISION_HOLD_S):
+  def __init__(self, hold_s: float = VISION_HOLD_S, name_guard_s: float = 0.0):
     self.hold_s = hold_s
+    self.name_guard_s = name_guard_s
+    self.guard_remaining = 0.0
     self._applied: tuple[float, str] | None = None
+    self._applied_name = ''
     self._hist: deque = deque()          # (t, limit, label) since the last OSM / reset
 
   def _run(self, pred, agg):
@@ -83,17 +97,21 @@ class VisionHold:
       val = lim if val is None else agg(val, lim)
     return start, val
 
-  def update(self, limit_kph: float, label: str, now: float) -> tuple[float, str]:
+  def update(self, limit_kph: float, label: str, now: float, road_name: str = '') -> tuple[float, str]:
+    self.guard_remaining = 0.0
     if self._applied is None or label == 'OSM':
       self._applied = (limit_kph, label)
+      self._applied_name = road_name
       self._hist.clear()
       return self._applied
     self._hist.append((now, limit_kph, label))
-    while self._hist and now - self._hist[0][0] > 4.0 * self.hold_s + 10.0:
+    while self._hist and now - self._hist[0][0] > 4.0 * self.hold_s + 10.0 + self.name_guard_s:
       self._hist.popleft()
     a_lim, a_lab = self._applied
+    drop = False
     if limit_kph < a_lim:
       start, val = self._run(lambda v: v < a_lim, max)
+      drop = True
     elif limit_kph > a_lim:
       start, val = self._run(lambda v: v > a_lim, min)
     elif a_lab != label:                 # same limit, OSM -> VISION
@@ -101,5 +119,10 @@ class VisionHold:
     else:
       return self._applied
     if start is not None and now - start >= self.hold_s - 1e-9:
+      if drop and self.name_guard_s > 0 and road_name and road_name == self._applied_name \
+          and now - start < self.name_guard_s - 1e-9:
+        self.guard_remaining = self.name_guard_s - (now - start)
+        return self._applied
       self._applied = (val, 'VISION')
+      self._applied_name = road_name
     return self._applied

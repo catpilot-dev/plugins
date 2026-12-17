@@ -5,6 +5,8 @@ Spec: docs/superpowers/specs/2026-12-17-speedlimitd-max-block-design.md
 import os
 import sys
 
+import pytest
+
 _PLUGINS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 if _PLUGINS_DIR not in sys.path:
   sys.path.insert(0, _PLUGINS_DIR)
@@ -202,3 +204,90 @@ class TestDefaultHold:
     assert h.update(60, 'VISION', 1.0) == (80, 'VISION')
     assert h.update(60, 'VISION', 3.9) == (80, 'VISION')
     assert h.update(60, 'VISION', 4.0) == (60, 'VISION')
+
+
+class TestSameNameGuard:
+  """5bb (2026-12-17): a VISION DROP is ignored while the matched road name is unchanged since the
+  current limit was applied, for at most NAME_GUARD_S of continuous raw drop. Unknown / empty name at
+  either end: no guard. A name change releases it. Rises and OSM are untouched."""
+
+  def _h(self, hold=3.0, guard=15.0):
+    h = mr.VisionHold(hold, name_guard_s=guard)
+    h.update(80, 'VISION', 0.0, 'A')
+    return h
+
+  def _run(self, h, raw, name, t0, t1, step=0.2):
+    out = None
+    t = t0
+    while t <= t1 + 1e-9:
+      out = h.update(raw, 'VISION', t, name)
+      t += step
+    return out
+
+  def test_same_name_flip_of_10_s_is_blocked(self):
+    h = self._h()
+    assert self._run(h, 40, 'A', 1.0, 11.0) == (80, 'VISION')       # 10 s of 4 -> 2 lanes on the same road
+    assert h.update(80, 'VISION', 11.2, 'A') == (80, 'VISION')       # and back: never dropped
+    assert h.guard_remaining == 0.0
+
+  def test_blocked_drop_reports_the_remaining_time(self):
+    h = self._h()
+    self._run(h, 40, 'A', 1.0, 6.0)
+    assert 0 < h.guard_remaining <= mr.NAME_GUARD_S
+    assert h.guard_remaining == pytest.approx(15.0 - (6.0 - 1.0), abs=0.25)
+
+  def test_same_name_drop_persisting_applies_at_about_15_s(self):
+    h = self._h()
+    assert self._run(h, 40, 'A', 1.0, 15.8) == (80, 'VISION')
+    assert h.update(40, 'VISION', 16.0, 'A') == (40, 'VISION')       # 15 s after the raw first went below
+    assert h.guard_remaining == 0.0
+
+  def test_a_name_change_releases_at_once_subject_to_the_hold(self):
+    h = self._h()
+    self._run(h, 40, 'A', 1.0, 2.8)
+    assert h.update(40, 'VISION', 3.0, 'B') == (80, 'VISION')        # name changed, hold (3 s from 1.0) not yet met
+    assert h.update(40, 'VISION', 4.0, 'B') == (40, 'VISION')        # hold met: applies with no 15 s wait
+
+  def test_a_name_change_during_a_long_guard_applies_immediately(self):
+    h = self._h()
+    self._run(h, 40, 'A', 1.0, 9.0)
+    assert h.update(40, 'VISION', 9.2, 'B') == (40, 'VISION')
+
+  @pytest.mark.parametrize('applied_name,raw_name', [('', 'A'), ('A', ''), ('', '')])
+  def test_unknown_name_at_either_end_is_the_normal_hold(self, applied_name, raw_name):
+    h = mr.VisionHold(3.0, name_guard_s=15.0)
+    h.update(80, 'VISION', 0.0, applied_name)
+    assert self._run(h, 40, raw_name, 1.0, 3.8) == (80, 'VISION')
+    assert h.update(40, 'VISION', 4.0, raw_name) == (40, 'VISION')
+
+  def test_rises_are_unaffected(self):
+    h = mr.VisionHold(3.0, name_guard_s=15.0)
+    h.update(60, 'VISION', 0.0, 'A')
+    assert self._run(h, 80, 'A', 1.0, 3.8) == (60, 'VISION')
+    assert h.update(80, 'VISION', 4.0, 'A') == (80, 'VISION')
+
+  def test_osm_is_unaffected(self):
+    h = self._h()
+    assert h.update(60, 'OSM', 1.0, 'A') == (60, 'OSM')               # OSM drop: at once, same name
+    assert h.update(40, 'OSM', 1.2, 'A') == (40, 'OSM')
+
+  def test_the_name_is_taken_when_the_limit_is_applied(self):
+    h = self._h()
+    assert self._run(h, 60, 'B', 1.0, 4.2) == (60, 'VISION')         # a drop on a new road (name changed): applied as B
+    assert self._run(h, 40, 'B', 5.0, 12.0) == (60, 'VISION')        # same name B since then: guarded
+    assert h.update(40, 'VISION', 20.1, 'B') == (40, 'VISION')       # 15 s after 5.0 -> expiry (5.0 + 15 = 20.0)
+
+  def test_the_guard_can_be_switched_off(self):
+    h = mr.VisionHold(3.0)
+    h.update(80, 'VISION', 0.0, 'A')
+    assert self._run(h, 40, 'A', 1.0, 3.8) == (80, 'VISION')
+    assert h.update(40, 'VISION', 4.0, 'A') == (40, 'VISION')
+
+  def test_calls_without_a_name_keep_the_old_behaviour(self):
+    h = mr.VisionHold(3.0)
+    h.update(80, 'VISION', 0.0)
+    assert h.update(40, 'VISION', 1.0) == (80, 'VISION')
+    assert h.update(40, 'VISION', 4.0) == (40, 'VISION')
+
+  def test_default_guard_is_15_s(self):
+    assert mr.NAME_GUARD_S == 15.0

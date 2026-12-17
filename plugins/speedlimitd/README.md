@@ -41,7 +41,10 @@ Whatever these sources suggest, the car always obeys the **lowest** of them.
   up when MAX rises as well as slowing when it falls.
 - **How fast it reacts.** A map (OSM) limit takes effect at once. A limit the
   camera has guessed (VISION) only changes MAX after it has stayed steady for
-  3 seconds, so a passing misread does not make the car jump. When MAX drops,
+  3 seconds, so a passing misread does not make the car jump. On a road the map knows by name, a
+  guessed *drop* is also ignored while the road name has not changed (a lane-count misread at a junction
+  or on faded markings), for at most 15 seconds; a new road name, an unnamed road, rises and map limits
+  are not delayed. When MAX drops,
   the car eases down gently (about 0.5 m/s²) rather than braking hard. Curve
   limits are shown as MAX with the **CURVE** label in both modes.
 - **A faster car ahead.** With an OSM (map) limit or in manual mode, MAX is a hard

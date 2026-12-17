@@ -476,6 +476,16 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   5a0-5ba: 4.5 s removed 93 % of VISION flickers that returned within 5 s; the first drive
   (5bb) found that slow, and 3.0 s with the same-name guard (below) gives the same false-drop
   count on 5a0-5bb (hold 2.5 / 3.0 / 3.5 / 4.5 s without a guard: 43 / 38 / 30 / 24 false drops).
+- **Same-name guard** (5bb, 2026-12-17). A VISION *drop* is ignored while the matched road
+  name (`last_road_name` from the OSM tile reader's matched way, published as `roadName`;
+  no new subscription) is unchanged since the current limit was applied, for at most
+  `NAME_GUARD_S = 15 s` of continuous raw drop; after that it applies through the normal
+  path. An empty name at either end, a name change, a rise and an OSM limit are not
+  guarded. `speedLimitState.nameGuard` is the seconds of guard left while it holds (0 =
+  not holding). On route 5bb it blocked 6 of the 7 false 88 -> 46 drops (lane count 4 -> 2
+  for 6-20 s on 杨高北路 / 金海路); on 5a0-5ba, at hold 3.0 s, it cut false drops >= 20 km/h (undone within 30 s) from 38 of
+  78 to 24 of 61 - the count of hold 4.5 s without a guard (24 of 61). Only ~41 % of the
+  blocked dips recovered within 15 s, so it is a delay more than a filter.
 - **Drops** are gentle: the planner descends to a lower MAX at
   `CEIL_A_DOWN = 0.5` m/s² (below); curve caps are assigned directly. The same holds for
   every other transition that lowers an output that was above the set speed (stale

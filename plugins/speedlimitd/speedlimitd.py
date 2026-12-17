@@ -34,10 +34,10 @@ from openpilot.common.realtime import Ratekeeper
 # max_rule is a sibling module: bare name on the device (plugin dir on sys.path),
 # package form in the dev/test layout.
 try:
-  from max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, VISION_HOLD_S, VisionHold,
+  from max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, NAME_GUARD_S, VISION_HOLD_S, VisionHold,
                         compute_max)
 except ImportError:
-  from plugins.speedlimitd.max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, VISION_HOLD_S,
+  from plugins.speedlimitd.max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, NAME_GUARD_S, VISION_HOLD_S,
                                             VisionHold, compute_max)
 
 # Mode persisted per onroad session ({"session": deviceState.startedMonoTime, "mode": ...}):
@@ -911,7 +911,7 @@ class SpeedLimitMiddleware:
     self._session_id = None                     # deviceState.startedMonoTime once known
     self._session_resolved: bool = False
     self._first_update_t = None
-    self._vision_hold = VisionHold(VISION_HOLD_S)
+    self._vision_hold = VisionHold(VISION_HOLD_S, NAME_GUARD_S)
 
     # Plugin bus: receive toggle commands from carstate/UI
     # Messages buffered before _cmd_init_t are stale (from a previous session)
@@ -1793,7 +1793,8 @@ class SpeedLimitMiddleware:
       road_val, road_label = int(round(road_val / 5.0) * 5), 'OSM'
     else:
       road_val, road_label = snap_to_standard_speed(int(road_val)), 'VISION'
-    road_limit, road_label = self._vision_hold.update(road_val, road_label, now)
+    # The same-name guard keys on the matched OSM way's name (last_road_name, published as roadName).
+    road_limit, road_label = self._vision_hold.update(road_val, road_label, now, self.last_road_name)
     if self._session_resolved:
       max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_capped,
                                        float(safety_cap), self._set_kph)
@@ -1817,6 +1818,7 @@ class SpeedLimitMiddleware:
       # maxSeq +1 per mode change.
       'roadLimit': int(road_limit),
       'roadLabel': road_label,
+      'nameGuard': round(self._vision_hold.guard_remaining, 1),   # s of same-name guard left on a VISION drop (0 = not holding)
       'maxKph': int(max_kph),
       'maxLabel': max_label,
       'mode': self.mode,

@@ -3777,7 +3777,7 @@ class TestNoMapdConsumers:
   # Added since: curveCaps (openpilot 1.0 Curve Speed toggle confirmation); the MAX block
   # fields (roadLimit/roadLabel after the VISION hold, maxKph/maxLabel, mode, maxSeq).
   ADDED_KEYS = frozenset({'curveCaps', 'roadLimit', 'roadLabel', 'maxKph', 'maxLabel',
-                          'mode', 'maxSeq'})
+                          'mode', 'maxSeq', 'nameGuard'})
   BASELINE_KEYS = REMAINING_KEYS | REMOVED_KEYS
 
   def test_never_subscribes_mapd_services_even_when_present(self, sld):
@@ -4031,6 +4031,32 @@ class TestMaxBlock:
     assert self._tick(mw, 1.0)['roadLimit'] == 40
     assert self._tick(mw, 1.4)['roadLimit'] == 40    # 2.6 s after the candidate appeared: still held
     assert self._tick(mw, 1.0)['roadLimit'] > 40     # 3.6 s: applied (hold 3.0 s)
+
+  def test_same_name_vision_flip_is_held_and_published(self, sld, monkeypatch, tmp_path):
+    """5bb: the matched way name (last_road_name, published as roadName) feeds VisionHold's guard,
+    and the drive log shows it: nameGuard = seconds of guard left (0 = not holding)."""
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    mw.lane_count_stable = 4
+    mw.last_road_name = '杨高北路'
+    p = self._tick(mw)
+    assert p['roadLimit'] == 80 and p['nameGuard'] == 0.0
+    mw.lane_count_stable = 2                                  # a 4 -> 2 lane flip on the same named road
+    for _ in range(40):                                       # 8 s
+      p = self._tick(mw, 0.2)
+    assert p['roadLimit'] == 80 and 0 < p['nameGuard'] <= 15.0
+    mw.last_road_name = '金海路'                                # the road changed: released at once
+    p = self._tick(mw, 0.2)
+    assert p['roadLimit'] == 40 and p['nameGuard'] == 0.0
+
+  def test_unnamed_road_uses_the_normal_hold(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    mw.lane_count_stable = 4
+    mw.last_road_name = ''
+    self._tick(mw)
+    mw.lane_count_stable = 2
+    for _ in range(20):                                       # 4 s > the 3 s hold
+      p = self._tick(mw, 0.2)
+    assert p['roadLimit'] == 40 and p['nameGuard'] == 0.0
 
   def test_manual_mode_set_speed_and_curve(self, sld, monkeypatch, tmp_path):
     mw = self._mw(sld, monkeypatch, tmp_path, set_kph=100.0)
