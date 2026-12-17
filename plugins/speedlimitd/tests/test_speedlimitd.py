@@ -661,12 +661,17 @@ class TestPlannerHook:
     importlib.reload(mod)
     mod._sl_sub = None
     mod._sl_data = None
-    mod._baseline_ms = None
-    mod._gas_floor_ms = None
-    mod._road_id = ''
+    mod._sl_data_t = None
+    mod._alive_sub = None
+    mod._alive_data = None
+    mod._alive_t = None
     mod._ceiling_ms = None
     mod._ceiling_rate = 0.0
     mod._last_t = None
+    # The tests set _sl_data directly and tick for simulated seconds; the real daemon
+    # re-publishes at 5 Hz. Stamp it as freshly received every tick (no heartbeat: lower-only).
+    mod._get_sl_data = lambda: setattr(mod, '_sl_data_t', mod.time.monotonic()) if mod._sl_data is not None else None
+    mod._get_alive_data = lambda: None
     return mod
 
   # helpers -------------------------------------------------
@@ -694,9 +699,8 @@ class TestPlannerHook:
     return sm
 
   def _sl(self, hook, speed_limit, source=1, safety=False, confirmed=True, road='A'):
-    hook._sl_data = {'confirmed': confirmed, 'speedLimit': speed_limit,
-                     'safetyCapped': safety, 'source': source,
-                     'roadName': road, 'wayRef': '', 'safetyCap': 0}
+    from test_planner_hook import mk_state     # the daemon's payload incl. the MAX fields
+    hook._sl_data = mk_state(speed_limit, source, safety, confirmed, road, cap=0)
 
   def _clock(self, monkeypatch, hook, t0=1000.0):
     """Fake monotonic clock for the ceiling ramp. `.tick(dt)` advances it."""
@@ -771,7 +775,7 @@ class TestPlannerHook:
     for _ in range(12):
       clk.tick(0.05)
       out = hook.on_v_cruise(100 / 3.6, 20.0, sm)
-    assert out == 100 / 3.6
+    assert out == pytest.approx(95 / 3.6)   # decision C: follows the lead's speed, not the set speed
 
   def test_lead_override_slow_lead_keeps(self, hook):
     self._sl(hook, 80, source=1)
@@ -805,8 +809,9 @@ class TestPlannerHook:
 
   # hold-floor behavior -------------------------------------
 
-  def test_inferred_spurious_drop_holds_speed(self, hook, monkeypatch):
-    """Same road, uncorroborated inferred drop → hold current speed, no brake."""
+  def test_inferred_drop_does_not_brake_hard(self, hook, monkeypatch):
+    """An inferred drop: no hold floor any more (the daemon's VISION hold filters the
+    flicker); the ceiling anchors at the car's speed and descends at <= 0.5 m/s2."""
     clk = self._clock(monkeypatch, hook)
     self._sl(hook, 100, source=2, road='A')
     hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
@@ -816,7 +821,7 @@ class TestPlannerHook:
     for _ in range(5):
       r = hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
       clk.tick(0.1)
-    assert r >= 100 / 3.6 - 0.2       # held at current speed
+    assert r >= 100 / 3.6 - 0.2       # anchored at the car's speed, descending gently
     assert r > 75 / 3.6               # definitely NOT braked toward 60
 
   def test_inferred_real_drop_new_road_slows(self, hook, monkeypatch):
@@ -827,7 +832,6 @@ class TestPlannerHook:
     hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
     self._sl(hook, 40, source=2, road='B')  # new road, real lower limit
     r = self._settle(hook, 120 / 3.6, 100 / 3.6, self._sm(), clk)
-    assert hook._baseline_ms == pytest.approx(40 * 1.15 / 3.6, abs=0.1)  # baseline reset
     assert r == pytest.approx(40 * 1.15 / 3.6, abs=0.1)   # cap enforced
 
   def test_inferred_recovery_allows_accel(self, hook, monkeypatch):
@@ -862,8 +866,8 @@ class TestPlannerHook:
       prev = r
     assert r <= 60 * 1.15 / 3.6 + 0.1   # settles at the dropped limit's target
 
-  def test_inferred_gas_release_holds_speed(self, hook, monkeypatch):
-    """Ramp 40, gas to 60, release → hold 60, no brake-back."""
+  def test_inferred_gas_release_anchors_at_speed(self, hook, monkeypatch):
+    """Ramp 40, gas to 60, release → the ceiling anchors at 60 and descends: no brake-back step."""
     clk = self._clock(monkeypatch, hook)
     self._sl(hook, 40, source=2, road='A')
     hook.on_v_cruise(120 / 3.6, 46 / 3.6, self._sm())
@@ -871,10 +875,11 @@ class TestPlannerHook:
     hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm(gas=True))
     clk.tick(0.1)
     r = hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm(gas=False))
-    assert r >= 60 / 3.6 - 0.2         # holds driver's speed, not braking to 46
+    assert r >= 60 / 3.6 - 0.2         # starts from the driver's speed, not a step to 46
 
-  def test_curve_gas_release_holds_speed(self, hook, monkeypatch):
-    """Curve/safety cap follows the gas too: hold driver's speed on release."""
+  def test_curve_gas_release_applies_the_cap_at_once(self, hook, monkeypatch):
+    """Curve/safety cap: the gas floor is retired (MAX block), so on release the cap is
+    assigned directly — a curve cannot wait out a ramp."""
     clk = self._clock(monkeypatch, hook)
     self._sl(hook, 40, source=4, safety=True, road='A')
     hook.on_v_cruise(120 / 3.6, 40 / 3.6, self._sm())
@@ -882,7 +887,7 @@ class TestPlannerHook:
     hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm(gas=True))
     clk.tick(0.1)
     r = hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm(gas=False))
-    assert r >= 60 / 3.6 - 0.2         # holds 60 over the curve cap
+    assert r == pytest.approx(40 / 3.6, abs=0.1)
 
   def test_curve_no_gas_brakes(self, hook):
     """Curve cap, no gas, no prior override → prompt braking."""
@@ -890,41 +895,39 @@ class TestPlannerHook:
     r = hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
     assert r == pytest.approx(40 / 3.6, abs=0.1)
 
-  def test_gas_floor_ratchets_and_clears(self, hook, monkeypatch):
-    """After release the hold follows the driver down and clears at the limit."""
+  def test_no_gas_floor_follows_the_driver_down(self, hook, monkeypatch):
+    """The gas floor (follow the driver down, clear at the limit) is retired: after the
+    release a curve cap is enforced at once, whatever speed the driver eases to."""
     clk = self._clock(monkeypatch, hook)
     self._sl(hook, 40, source=4, safety=True, road='A')
     hook.on_v_cruise(120 / 3.6, 40 / 3.6, self._sm())
     clk.tick(0.1)
-    hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm(gas=True))  # gas_floor = 60
+    hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm(gas=True))
     clk.tick(0.1)
-    r_hold = hook.on_v_cruise(120 / 3.6, 50 / 3.6, self._sm())  # ease to 50
-    assert r_hold == pytest.approx(50 / 3.6, abs=0.2)           # follows down
-    r_settle = hook.on_v_cruise(120 / 3.6, 40 / 3.6, self._sm())  # back at limit
-    assert hook._gas_floor_ms is None                          # cleared
-    assert r_settle == pytest.approx(40 / 3.6, abs=0.2)        # curve enforced again
+    assert hook.on_v_cruise(120 / 3.6, 50 / 3.6, self._sm()) == pytest.approx(40 / 3.6, abs=0.2)
+    assert not hasattr(hook, '_gas_floor_ms')
 
-  def test_road_change_clears_gas_floor(self, hook):
-    """A new road drops any carried gas hold."""
+  def test_road_change_changes_nothing(self, hook):
+    """Road identity no longer carries any hold (the floors are retired)."""
     self._sl(hook, 40, source=4, safety=True, road='A')
-    hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm(gas=True))  # gas_floor set on road A
-    self._sl(hook, 40, source=4, safety=True, road='B')        # new road
+    hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm(gas=True))
+    self._sl(hook, 40, source=4, safety=True, road='B')
     r = hook.on_v_cruise(120 / 3.6, 60 / 3.6, self._sm())
-    assert hook._gas_floor_ms is None
-    assert r == pytest.approx(40 / 3.6, abs=0.1)               # B's cap enforced, no carried hold
+    assert r == pytest.approx(40 / 3.6, abs=0.1)
 
-  def test_empty_road_disables_hold_keeps_identity(self, hook, monkeypatch):
-    """An empty road_id disables the baseline hold (no continuity claim without an
-    identity), but _road_id is retained so returning to the same named road is not
-    seen as a road change (no spurious reset of the gas hold / ramp)."""
+  def test_empty_road_id_changes_nothing(self, hook, monkeypatch):
+    """A dropout of the road name used to disable the baseline hold; there is none now,
+    so the limit drop descends the same way with or without a name."""
     clk = self._clock(monkeypatch, hook)
-    self._sl(hook, 100, source=2, road='A')
-    hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
-    clk.tick(0.1)
-    self._sl(hook, 60, source=2, road='')   # OSM dropout / unnamed way
-    hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
-    assert hook._baseline_ms is None                       # hold disabled without identity
-    assert hook._road_id == 'A'                            # identity retained (no false reset)
+    outs = {}
+    for road in ('A', ''):
+      hook._reset_all()
+      self._sl(hook, 100, source=2, road='A')
+      hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
+      clk.tick(0.1)
+      self._sl(hook, 60, source=2, road=road)
+      outs[road] = [(clk.tick(0.1), hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm()))[1] for _ in range(5)]
+    assert outs['A'] == outs['']
 
   def test_invalid_limit_resets_state(self, hook):
     self._sl(hook, 60, source=2, road='A')
@@ -932,8 +935,7 @@ class TestPlannerHook:
     self._sl(hook, 60, source=2, confirmed=False, road='A')
     r = hook.on_v_cruise(120 / 3.6, 25.0, self._sm())
     assert r == pytest.approx(120 / 3.6)
-    assert hook._baseline_ms is None
-    assert hook._gas_floor_ms is None
+    assert hook._ceiling_ms is None
 
   # baseline floor requires a road identity ------------------
 
@@ -946,34 +948,35 @@ class TestPlannerHook:
     hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
     self._sl(hook, 40, source=2, road='')           # vision cap → 40, still unnamed
     r = self._settle(hook, 120 / 3.6, 100 / 3.6, self._sm(), clk)
-    assert hook._baseline_ms is None                # baseline not built without identity
     assert r == pytest.approx(40 * 1.15 / 3.6, abs=0.1)   # enforced, not held
 
-  def test_floors_track_the_raw_limit_not_the_ramped_ceiling(self, hook, monkeypatch):
-    """The baseline floor means "highest limit seen on this road". If it
-    tracked the ceiling instead, a mid-ramp reading would bake the ramp's
-    transient into the floor and the hold would drift."""
+  def test_ceiling_tracks_the_raw_target_not_its_own_ramp(self, hook, monkeypatch):
+    """A drop mid-ramp re-targets the ceiling from where it is; the target is always the
+    published MAX, never a value remembered from the ramp."""
     clk = self._clock(monkeypatch, hook)
     self._sl(hook, 100, source=2, road='A')
     hook.on_v_cruise(40.0, 30.0, self._sm())
-    assert hook._baseline_ms == pytest.approx(100 * 1.10 / 3.6, abs=0.01)
-    self._sl(hook, 60, source=2, road='A')     # spurious drop, same road
+    assert hook._ceiling_ms == pytest.approx(100 * 1.10 / 3.6, abs=0.01)
+    self._sl(hook, 60, source=2, road='A')
     clk.tick(0.05)
     hook.on_v_cruise(40.0, 30.0, self._sm())
-    assert hook._baseline_ms == pytest.approx(100 * 1.10 / 3.6, abs=0.01)
+    assert hook._prev_target_ms == pytest.approx(69 / 3.6, abs=0.01)
 
-  def test_named_road_id_keeps_baseline_hold(self, hook, monkeypatch):
-    """With a road identity, spurious same-road drops are still held (unchanged)."""
+  def test_named_road_drop_descends_gently_not_held(self, hook, monkeypatch):
+    """The same-road hold (baseline floor) is retired: the VISION hold lives in the daemon;
+    the planner just descends at CEIL_A_DOWN from the car's speed, never in one step."""
     clk = self._clock(monkeypatch, hook)
     self._sl(hook, 100, source=2, road='S20')
     hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
     clk.tick(0.2)
-    self._sl(hook, 40, source=2, road='S20')        # spurious drop, same named road
-    r = None
-    for _ in range(5):
+    self._sl(hook, 40, source=2, road='S20')
+    prev = 100 / 3.6
+    for _ in range(25):
       r = hook.on_v_cruise(120 / 3.6, 100 / 3.6, self._sm())
       clk.tick(0.2)
-    assert r >= 100 / 3.6 - 0.2                      # held at current speed
+      assert prev - r <= hook.CEIL_A_DOWN * 0.2 + 1e-9    # no step
+      prev = r
+    assert prev < 100 / 3.6 - 1.0                        # and not held either
 
 
 # ============================================================

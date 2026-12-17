@@ -1,6 +1,7 @@
-"""Tests for planner_hook — the jerk-limited allowed-speed ceiling.
+"""Tests for planner_hook — the jerk-limited allowed-speed ceiling and the MAX-block targeting.
 
-Spec: docs/superpowers/specs/2026-09-10-speedlimitd-jerk-limited-ceiling-design.md
+Specs: docs/superpowers/specs/2026-09-10-speedlimitd-jerk-limited-ceiling-design.md,
+       docs/superpowers/specs/2026-12-17-speedlimitd-max-block-design.md
 """
 import os
 import sys
@@ -32,13 +33,52 @@ def ph(monkeypatch):
   importlib.reload(mod)
   mod._sl_sub = None
   mod._sl_data = None
-  mod._baseline_ms = None
-  mod._gas_floor_ms = None
-  mod._road_id = ''
+  mod._sl_data_t = None
+  mod._alive_sub = None
+  mod._alive_data = None
+  mod._alive_t = None
   mod._ceiling_ms = None
   mod._ceiling_rate = 0.0
   mod._last_t = None
+  # Tests set _sl_data directly and tick for simulated seconds, while the real daemon
+  # re-publishes at 5 Hz: the shim stamps the state (and, when mod._heartbeat_on, the card
+  # hook's heartbeat) as freshly received on every tick. mod._refresh = False freezes both,
+  # for the staleness tests. The default is the lower-only path: no heartbeat.
+  mod._orig_get_sl_data = mod._get_sl_data
+  mod._heartbeat_on = False
+  mod._refresh = True
+
+  def _shim():
+    n = mod.time.monotonic()
+    if mod._refresh:
+      if mod._sl_data is not None:
+        mod._sl_data_t = n
+      if mod._heartbeat_on:
+        mod._alive_data, mod._alive_t = {'t': n}, n
+  mod._get_sl_data = _shim
+  mod._get_alive_data = lambda: None
   return mod
+
+
+def mk_state(limit, source=2, safety=False, confirmed=True, road='A', cap=0, label=None):
+  """A speedLimitState payload as the daemon publishes it. The MAX fields come from
+  max_rule.compute_max, so the fixtures carry the daemon's own semantics: `limit` is the
+  road limit (or, with safety/source 4, the curve cap), `cap` the safetyCap (None = an
+  older daemon without the field), `label` the road label (default VISION)."""
+  from plugins.speedlimitd.max_rule import compute_max
+  d = {'confirmed': confirmed, 'speedLimit': limit, 'safetyCapped': safety, 'source': source,
+       'roadName': road, 'wayRef': ''}
+  if cap is not None:
+    d['safetyCap'] = cap
+  if not confirmed:
+    mx, lab = 0, 'MANUAL'
+  elif safety or source == 4:
+    mx, lab = (int(limit), 'CURVE') if limit > 0 else (0, 'MANUAL')
+  else:
+    mx, lab = compute_max('speedlimitd', limit, label or 'VISION', False, cap or 0, 0)
+  d.update(mode='speedlimitd' if confirmed else 'manual', maxKph=mx, maxLabel=lab,
+           roadLimit=limit, roadLabel=label or 'VISION', maxSeq=0)
+  return d
 
 
 DT = 0.05  # plannerd runs on modelV2 — DT_MDL
@@ -173,10 +213,8 @@ class TestCeilingInOnVCruise:
     sm.__getitem__ = MagicMock(side_effect=getitem)
     return sm
 
-  def _sl(self, ph, speed_limit, source=1, safety=False, confirmed=True, road='A'):
-    ph._sl_data = {'confirmed': confirmed, 'speedLimit': speed_limit,
-                   'safetyCapped': safety, 'source': source,
-                   'roadName': road, 'wayRef': '', 'safetyCap': 0}
+  def _sl(self, ph, speed_limit, source=1, safety=False, confirmed=True, road='A', label=None):
+    ph._sl_data = mk_state(speed_limit, source, safety, confirmed, road, cap=0, label=label)
 
   def _clock(self, ph, monkeypatch, t0=1000.0):
     """Fake monotonic clock. `clk['t'] += DT` advances one planner tick."""
@@ -270,7 +308,7 @@ class TestCeilingInOnVCruise:
     clk = self._clock(ph, monkeypatch)
     self._sl(ph, 80, source=1)
     ph.on_v_cruise(100 / 3.6, 25.0, self._sm())
-    self._sl(ph, 80, source=1, confirmed=False)
+    self._sl(ph, 0, source=1)                       # no limit (maxKph 0)
     clk['t'] += DT
     ph.on_v_cruise(100 / 3.6, 25.0, self._sm())
     assert ph._ceiling_ms is None
@@ -414,12 +452,12 @@ class TestEnforcementTelemetry:
     ph._sl_data = None
     ph.on_v_cruise(100 / 3.6, 25.0, self._sm())          # no_data
     self._sl(ph, 80, source=1, confirmed=False)
-    clk['t'] += DT; ph.on_v_cruise(100 / 3.6, 25.0, self._sm())   # unconfirmed
+    clk['t'] += DT; ph.on_v_cruise(100 / 3.6, 25.0, self._sm())   # manual
     self._sl(ph, 80, source=1)
     clk['t'] += DT; ph.on_v_cruise(100 / 3.6, 25.0, self._sm())   # capped
     clk['t'] += DT; ph.on_v_cruise(100 / 3.6, 25.0, self._sm(gas=True))  # gas
     states = [m['state'] for m in bus]
-    assert states == ['no_data', 'unconfirmed', 'capped', 'gas']
+    assert states == ['no_data', 'manual', 'capped', 'gas']
     assert len(bus) == 4, 'one sample per tick, no gaps in the series'
 
   def test_capped_sample_carries_the_ceiling_and_the_cap(self, ph, bus, monkeypatch):
@@ -474,14 +512,18 @@ class TestEnforcementTelemetry:
     for a, b in zip(rates, rates[1:]):
       assert abs(b - a) <= ph.CEIL_J_DOWN * DT + 1e-6
 
-  def test_floors_are_visible(self, ph, bus, monkeypatch):
+  def test_max_fields_are_visible_and_the_floors_are_gone(self, ph, bus, monkeypatch):
     clk = self._clock(ph, monkeypatch)
-    self._sl(ph, 60, source=2, road='A')
-    ph.on_v_cruise(120 / 3.6, 25.0, self._sm())
-    assert bus[-1]['baselineFloor'] > 0.0
+    self._sl(ph, 80, source=2, label='OSM')
+    ph.on_v_cruise(100 / 3.6, 25.0, self._sm())
+    m = bus[-1]
+    assert (m['maxKph'], m['maxLabel'], m['mode'], m['raiseAllowed']) == (88, 'OSM', 'speedlimitd', False)
+    ph._heartbeat_on = True
     clk['t'] += DT
-    ph.on_v_cruise(120 / 3.6, 25.0, self._sm(gas=True))
-    assert bus[-1]['gasFloor'] == pytest.approx(90.0, abs=0.1)
+    ph.on_v_cruise(60 / 3.6, 25.0, self._sm())
+    assert bus[-1]['raiseAllowed'] is True and bus[-1]['state'] == 'raised'
+    # the baseline / gas floors and the exit-intent release are retired
+    assert not {'baselineFloor', 'gasFloor', 'exitRelease'} & set(bus[-1])
 
   def test_lead_override_is_visible(self, ph, bus, monkeypatch):
     """The override engages after the 0.5 s entry debounce, not on the first tick."""
@@ -506,11 +548,11 @@ class TestEnforcementTelemetry:
     assert ph.on_v_cruise(100 / 3.6, 20.0, self._sm()) == pytest.approx(88 / 3.6, abs=0.01)
 
 
-class TestFloorReleaseReanchor:
-  """When a floor that was holding the output releases, the ceiling re-anchors
-  at the car's speed instead of letting the output fall to a ceiling that kept
-  descending in the background (route 536, 2026-11-11: 68 -> 54 km/h in one
-  update on a road change, -1.08 m/s2 at a request near 0).
+class TestAnchorsWithoutFloors:
+  """The baseline floor and the gas floor are retired (MAX block, 2026-12-17). Where a
+  floor used to hold the output at v_ego, the ceiling now anchors at v_ego once and
+  descends to MAX at CEIL_A_DOWN: after a gas release, and on a manual -> speedlimitd
+  switch above MAX. Neither steps the output down.
   """
   _sm = TestCeilingInOnVCruise._sm
   _sl = TestCeilingInOnVCruise._sl
@@ -523,129 +565,91 @@ class TestFloorReleaseReanchor:
       out = ph.on_v_cruise(v_cruise_kph / 3.6, v_kph / 3.6, sm or self._sm())
     return out
 
-  def _baseline_hold(self, ph, clk, hold_s=7.0):
-    """Inferred limit dropped 80 -> 40 while the car was at 56; the car then
-    runs at 68 with the baseline floor (92) holding the output at v_ego while
-    the ceiling descends underneath."""
-    self._sl(ph, 80, source=2, road='A')
-    self._tick(ph, clk, 100, 56)
-    self._sl(ph, 40, source=2, road='A')
-    self._tick(ph, clk, 100, 56)
-    out = self._tick(ph, clk, 100, 68, n=int(hold_s / DT))
-    assert out == pytest.approx(68 / 3.6, abs=1e-6), 'baseline floor should hold at v_ego'
-    assert ph._ceiling_ms < 62 / 3.6, 'ceiling should have descended under the hold'
-
-  def test_baseline_floor_release_does_not_step_the_output_down(self, ph, monkeypatch):
+  @pytest.mark.parametrize('heartbeat', [False, True])
+  def test_gas_release_above_max_does_not_step_the_output_down(self, ph, monkeypatch, heartbeat):
+    ph._heartbeat_on = heartbeat
     clk = self._clock(ph, monkeypatch)
-    self._baseline_hold(ph, clk)
-    v = 68 / 3.6
-    self._sl(ph, 40, source=2, road='B')          # road change drops the baseline
+    self._sl(ph, 40, source=2)                          # MAX 46
+    self._tick(ph, clk, 100, 68)
+    self._tick(ph, clk, 100, 68, sm=self._sm(gas=True), n=int(7.0 / DT))
     out = self._tick(ph, clk, 100, 68)
-    assert v - out <= ph.CEIL_A_DOWN * DT + 1e-9, 'output stepped down on floor release'
-
-  def test_baseline_floor_release_then_descends_at_the_ceiling_rate_from_v_ego(self, ph, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._baseline_hold(ph, clk)
-    v = 68 / 3.6
-    self._sl(ph, 40, source=2, road='B')
-    prev = self._tick(ph, clk, 100, 68)
+    assert 68 / 3.6 - out <= ph.CEIL_A_DOWN * DT + 1e-9, 'output stepped down on the gas release'
+    prev = out
     for _ in range(100):
       out = self._tick(ph, clk, 100, 68)
-      assert out <= prev + 1e-9
-      assert prev - out <= ph.CEIL_A_DOWN * DT + 1e-9
+      assert out <= prev + 1e-9 and prev - out <= ph.CEIL_A_DOWN * DT + 1e-9
       prev = out
-    # 5 s after the release it is still on the ramp from v_ego, nowhere near the old ceiling
-    assert prev < v - 0.5
-    assert prev > 58 / 3.6
+    assert prev < 68 / 3.6 - 0.5 and prev > 46 / 3.6
 
-  def test_empty_road_id_release_does_not_step_down_either(self, ph, monkeypatch):
-    """Route 536 seg 1: road name goes '' -> baseline cleared -> floor gone."""
+  def test_gas_release_descends_all_the_way_to_max(self, ph, monkeypatch):
+    ph._heartbeat_on = True
     clk = self._clock(ph, monkeypatch)
-    self._baseline_hold(ph, clk)
-    self._sl(ph, 40, source=2, road='')
-    out = self._tick(ph, clk, 100, 68)
-    assert 68 / 3.6 - out <= ph.CEIL_A_DOWN * DT + 1e-9
+    self._sl(ph, 40, source=2)
+    self._tick(ph, clk, 100, 68, sm=self._sm(gas=True), n=10)
+    out = self._tick(ph, clk, 100, 68, n=int(60.0 / DT))
+    assert out == pytest.approx(46 / 3.6, abs=1e-6)
 
-  def test_release_is_recorded_in_the_anchor_telemetry(self, ph, monkeypatch):
+  def test_gas_release_below_max_does_not_anchor(self, ph, monkeypatch):
+    ph._heartbeat_on = True
     clk = self._clock(ph, monkeypatch)
-    ph._pub = type("P", (), {"send": staticmethod(lambda d: sent.append(dict(d)))})()
-    ph._pub_ok = True
-    sent = []
-    self._baseline_hold(ph, clk)
-    ceil_before = ph._ceiling_ms * 3.6
-    self._sl(ph, 40, source=2, road='B')
-    self._tick(ph, clk, 100, 68)
-    m = sent[-1]
-    assert m['anchored'] is True
-    assert m['anchorFrom'] == pytest.approx(ceil_before, abs=0.2)
-    assert m['anchorTo'] == pytest.approx(68.0, abs=0.1)
-    self._tick(ph, clk, 100, 68)
-    assert sent[-1]['anchored'] is False
+    self._sl(ph, 40, source=2)
+    self._tick(ph, clk, 100, 30, sm=self._sm(gas=True), n=10)
+    self._tick(ph, clk, 100, 30)
+    assert ph._ceiling_ms == pytest.approx(46 / 3.6, abs=1e-9)
 
-  def test_gas_floor_release_does_not_step_the_output_down(self, ph, monkeypatch):
-    """Non-safety limit; the driver's gas floor holds at 68 while the ceiling
-    descends; a road change clears it."""
+  def test_gas_release_under_a_curve_cap_is_exact_at_once(self, ph, monkeypatch):
+    """A curve cap is assigned directly: the gas release never re-anchors above it."""
     clk = self._clock(ph, monkeypatch)
-    self._sl(ph, 80, source=1, road='A')
-    self._tick(ph, clk, 100, 68)
-    self._sl(ph, 40, source=1, road='A')
-    self._tick(ph, clk, 100, 68, sm=self._sm(gas=True), n=int(7.0 / DT))
-    out = self._tick(ph, clk, 100, 68, n=2)
-    assert out == pytest.approx(68 / 3.6, abs=1e-6), 'gas floor should hold'
-    assert ph._ceiling_ms < 66 / 3.6
-    self._sl(ph, 40, source=1, road='B')
-    out = self._tick(ph, clk, 100, 68)
-    assert 68 / 3.6 - out <= ph.CEIL_A_DOWN * DT + 1e-9
-
-  def test_safety_cap_still_acts_at_once_when_a_floor_releases(self, ph, monkeypatch):
-    """A curve cap (source 4) arriving on the release tick is applied exactly,
-    on that tick — the re-anchor never delays or raises it."""
-    clk = self._clock(ph, monkeypatch)
-    self._baseline_hold(ph, clk)
-    self._sl(ph, 50, source=4, safety=True, road='A')
-    out = self._tick(ph, clk, 100, 68)
-    assert out == pytest.approx(50 / 3.6, abs=1e-6)
-    assert ph._ceiling_ms == pytest.approx(50 / 3.6, abs=1e-6)
-
-  def test_gas_floor_release_under_a_safety_cap_is_not_reanchored(self, ph, monkeypatch):
-    """Route 536 seg 0 (src 4, limit 50): the gas floor clears on a road change
-    and the output goes straight to the safety cap. Unchanged."""
-    clk = self._clock(ph, monkeypatch)
-    self._sl(ph, 50, source=4, safety=True, road='')
-    self._tick(ph, clk, 100, 62.8, sm=self._sm(gas=True))
-    out = self._tick(ph, clk, 100, 62.8, n=5)
-    assert out == pytest.approx(62.8 / 3.6, abs=1e-6)
-    self._sl(ph, 50, source=4, safety=True, road='X')
+    self._sl(ph, 50, source=4, safety=True)
+    self._tick(ph, clk, 100, 62.8, sm=self._sm(gas=True), n=5)
     out = self._tick(ph, clk, 100, 62.8)
     assert out == pytest.approx(50 / 3.6, abs=1e-6)
 
-  def test_rising_limit_right_after_a_release_is_immediate(self, ph, monkeypatch):
-    """Route 536 seg 4 +7.2: limit 40 -> 60 (69 km/h) 0.2 s after the release."""
+  def test_the_anchor_is_one_event_in_the_telemetry(self, ph, monkeypatch):
+    sent = []
+    ph._pub = type("P", (), {"send": staticmethod(lambda d: sent.append(dict(d)))})()
+    ph._pub_ok = True
     clk = self._clock(ph, monkeypatch)
-    self._baseline_hold(ph, clk)
-    self._sl(ph, 40, source=2, road='B')
-    self._tick(ph, clk, 100, 68, n=4)
-    self._sl(ph, 60, source=2, road='B')
-    out = self._tick(ph, clk, 100, 68)
-    assert out == pytest.approx(69 / 3.6, abs=1e-6)
-    assert ph._ceiling_ms == pytest.approx(69 / 3.6, abs=1e-6)
+    self._sl(ph, 40, source=2)
+    self._tick(ph, clk, 100, 68, sm=self._sm(gas=True), n=5)
+    self._tick(ph, clk, 100, 68)
+    m = sent[-1]
+    assert m['anchored'] is True and m['anchorTo'] == pytest.approx(68.0, abs=0.1)
+    self._tick(ph, clk, 100, 68)
+    assert sent[-1]['anchored'] is False
 
-  def test_never_exceeds_v_cruise_in(self, ph, monkeypatch):
+  @pytest.mark.parametrize('heartbeat', [False, True])
+  def test_manual_to_speedlimitd_above_max_anchors(self, ph, monkeypatch, heartbeat):
+    ph._heartbeat_on = heartbeat
     clk = self._clock(ph, monkeypatch)
-    self._baseline_hold(ph, clk)
-    self._sl(ph, 40, source=2, road='B')
-    out = self._tick(ph, clk, 60, 68)      # cruise set below the car's speed
-    assert out <= 60 / 3.6 + 1e-9
+    self._sl(ph, 40, source=2, confirmed=False)         # manual at 90 km/h
+    self._tick(ph, clk, 100, 90, n=5)
+    assert ph._ceiling_ms is None
+    self._sl(ph, 40, source=2)                          # tap: speedlimitd, MAX 46
+    out = self._tick(ph, clk, 46, 90)                   # the card hook re-seeded the set speed at MAX
+    assert ph._ceiling_ms == pytest.approx(90 / 3.6, abs=1e-6)
+    if heartbeat:
+      assert out == pytest.approx(90 / 3.6, abs=1e-6), 'no one-step drop'
+    prev = out
+    for _ in range(40):
+      out = self._tick(ph, clk, 46, 90)
+      assert prev - out <= ph.CEIL_A_DOWN * DT + 1e-9
+      prev = out
 
-  def test_no_reanchor_when_the_car_slows_through_the_ceiling(self, ph, monkeypatch):
-    """A floor that simply ends because the car has caught the descending
-    ceiling must not lift the ceiling."""
+  def test_manual_to_speedlimitd_below_max_does_not_anchor(self, ph, monkeypatch):
     clk = self._clock(ph, monkeypatch)
-    self._baseline_hold(ph, clk)
-    c = ph._ceiling_ms
-    self._sl(ph, 40, source=2, road='B')
-    self._tick(ph, clk, 100, 45)           # car already below the ceiling
-    assert ph._ceiling_ms <= c + 1e-9
+    self._sl(ph, 40, source=2, confirmed=False)
+    self._tick(ph, clk, 100, 30, n=3)
+    self._sl(ph, 40, source=2)
+    self._tick(ph, clk, 100, 30)
+    assert ph._ceiling_ms == pytest.approx(46 / 3.6, abs=1e-9)
+
+  def test_a_fresh_start_above_max_is_not_anchored(self, ph, monkeypatch):
+    """Only a manual -> speedlimitd switch anchors; the first reading of a session is immediate."""
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 40, source=2)
+    self._tick(ph, clk, 100, 90)
+    assert ph._ceiling_ms == pytest.approx(46 / 3.6, abs=1e-9)
 
 
 class TestLeadOverrideDebounced:
@@ -664,13 +668,9 @@ class TestLeadOverrideDebounced:
     ph._pub_ok = True
     return sent
 
-  def _sl(self, ph, limit, source=2, safety=False, confirmed=True, road='A', cap=0):
+  def _sl(self, ph, limit, source=2, safety=False, confirmed=True, road='A', cap=0, label=None):
     """cap=None omits the field (an older daemon)."""
-    d = {'confirmed': confirmed, 'speedLimit': limit, 'safetyCapped': safety,
-         'source': source, 'roadName': road, 'wayRef': ''}
-    if cap is not None:
-      d['safetyCap'] = cap
-    ph._sl_data = d
+    ph._sl_data = mk_state(limit, source, safety, confirmed, road, cap, label)
 
   def _lead(self, kph):
     return self._sm(lead_present=True, lead_vLead=kph / 3.6)
@@ -697,7 +697,7 @@ class TestLeadOverrideDebounced:
     assert all(o < 101 / 3.6 for o in outs)
     out = self._run(ph, clk, 3, 70.0, sm)            # crosses 0.5 s
     assert self._states(bus, 3)[-1] == 'lead_override'
-    assert out[-1] == pytest.approx(101 / 3.6)
+    assert out[-1] == pytest.approx(63 / 3.6)       # decision C: the lead's speed, not the set speed
 
   # (c)
   def test_inferred_slow_lead_stays_capped(self, ph, bus, monkeypatch):
@@ -728,7 +728,9 @@ class TestLeadOverrideDebounced:
 
   # (e) / (f)
   @pytest.mark.parametrize('source,road', [(2, 'A'), (2, ''), (1, 'A')])
-  def test_release_is_anchored_at_v_ego(self, ph, bus, monkeypatch, source, road):
+  def test_release_is_anchored_at_the_override_output(self, ph, bus, monkeypatch, source, road):
+    """Decision C: the override outputs the lead's speed (70) while the car (80) is
+    faster; the release re-anchors the ceiling at that output, so nothing steps."""
     clk = self._clock(ph, monkeypatch)
     self._sl(ph, 60, source=source, road=road)
     self._run(ph, clk, 10, 80.0, self._sm())
@@ -740,11 +742,11 @@ class TestLeadOverrideDebounced:
     states = self._states(bus, 40)
     rel = next(i for i, st in enumerate(states) if st not in ('lead_hold', 'lead_override'))
     assert all(st == 'lead_hold' for st in states[:rel])
-    assert outs[rel] * 3.6 >= 80.0 - 0.1, 'release tick must not step below v_ego'
+    assert outs[rel] * 3.6 >= 70.0 - 0.1, 'release tick must not step below the override output'
     flags = [m['anchored'] for m in bus[-40:]]
     assert flags[rel] is True and flags.count(True) == 1
     m = bus[-40 + rel]
-    assert m['anchorTo'] == pytest.approx(80.0, abs=0.1)
+    assert m['anchorTo'] == pytest.approx(70.0, abs=0.1)
     for a, b in zip(outs[rel:], outs[rel + 1:]):
       assert b - a >= -ph.CEIL_A_DOWN * DT - 1e-6, 'descent faster than CEIL_A_DOWN'
 
@@ -768,7 +770,7 @@ class TestLeadOverrideDebounced:
     self._run(ph, clk, 30, 70.0, self._lead(63))
     outs = self._run(ph, clk, 10, 70.0, self._sm())         # 0.5 s gap
     assert set(self._states(bus, 10)) == {'lead_hold'}
-    assert all(o == pytest.approx(101 / 3.6) for o in outs)
+    assert all(o == pytest.approx(63 / 3.6) for o in outs)      # held at the lead's last speed
     self._run(ph, clk, 1, 70.0, self._lead(63))             # lead back: still ON
     assert bus[-1]['state'] == 'lead_override'
 
@@ -880,11 +882,11 @@ class TestLeadOverrideDebounced:
     assert bus[-1]['state'] == 'lead_hold'
     assert all(o == pytest.approx(cap / 3.6, abs=1e-6) for o in outs)
 
-  def test_safety_cap_above_v_cruise_is_not_binding(self, ph, bus, monkeypatch):
+  def test_safety_cap_above_the_lead_is_not_binding(self, ph, bus, monkeypatch):
     clk = self._clock(ph, monkeypatch)
     self._sl(ph, 40, source=2, road='', cap=120)
     outs = self._run(ph, clk, 30, 70.0, self._lead(63), v_cruise_kph=101.0)
-    assert outs[-1] == pytest.approx(101 / 3.6)
+    assert outs[-1] == pytest.approx(63 / 3.6)
 
   # --- 2026-11-12 replay fixes: hysteresis on the enforced target, gas floor ---
 
@@ -918,18 +920,18 @@ class TestLeadOverrideDebounced:
     self._run(ph, clk, 15, 80.0, self._lead(93))
     assert bus[-1]['state'] == 'lead_override'
 
-  def test_gas_floor_held_after_release_does_not_block_the_override(self, ph, bus, monkeypatch):
-    """Route 538 seg 19 +24.5-31: after a gas press the gas floor held for 6 s
-    and kept the override off while the lead ran 63-67 against a target of 46."""
+  def test_gas_release_does_not_block_the_override(self, ph, bus, monkeypatch):
+    """Route 538 seg 19 +24.5-31: the old gas floor kept the override off for 6 s
+    after a gas press. There is no gas floor now: the override runs its normal
+    0.5 s debounce right after the release."""
     clk = self._clock(ph, monkeypatch)
     self._sl(ph, 40, source=2, road='')
     self._run(ph, clk, 5, 61.0, self._sm(gas=True))
-    assert ph._gas_floor_ms is not None
     self._run(ph, clk, 8, 61.0, self._lead(65))
     assert 'lead_override' not in self._states(bus, 8)
     self._run(ph, clk, 4, 61.0, self._lead(65))
-    assert ph._gas_floor_ms is not None
     assert bus[-1]['state'] == 'lead_override'
+    assert not hasattr(ph, '_gas_floor_ms')
 
   def test_gas_press_still_clears_the_override(self, ph, bus, monkeypatch):
     clk = self._clock(ph, monkeypatch)
@@ -939,12 +941,12 @@ class TestLeadOverrideDebounced:
     self._run(ph, clk, 1, 61.0, self._sm(gas=True, lead_present=True, lead_vLead=65 / 3.6))
     assert bus[-1]['state'] == 'gas' and ph._lead_on is False
 
-  def test_release_with_the_gas_floor_still_set(self, ph, bus, monkeypatch):
+  def test_release_after_a_gas_press(self, ph, bus, monkeypatch):
     clk = self._clock(ph, monkeypatch)
     self._sl(ph, 40, source=2, road='')
     self._run(ph, clk, 5, 61.0, self._sm(gas=True))
     self._run(ph, clk, 40, 61.0, self._lead(65))
-    assert bus[-1]['state'] == 'lead_override' and ph._gas_floor_ms is not None
+    assert bus[-1]['state'] == 'lead_override'
     outs = self._run(ph, clk, 40, 61.0, self._sm())
     states = self._states(bus, 40)
     rel = next(i for i, st in enumerate(states) if st != 'lead_hold')
@@ -955,19 +957,18 @@ class TestLeadOverrideDebounced:
 
   # --- gate 2 fixes: floor bound, release anchor bound, fail closed ---
 
-  def test_override_never_outputs_below_the_held_floor(self, ph, bus, monkeypatch):
-    """Guess 40, safetyCap 50 (masked), driver gassed to 60 then released: the
-    gas floor holds 60. The override must not drop the output to 50."""
+  def test_override_is_bounded_by_the_cap_even_after_a_gas_press(self, ph, bus, monkeypatch):
+    """Guess 40, safetyCap 50 (masked), driver gassed to 60 then released. The old
+    gas floor held the override at 60; with no floors the cap bounds it at 50."""
     clk = self._clock(ph, monkeypatch)
     self._sl(ph, 40, source=2, road='', cap=50)
     self._run(ph, clk, 3, 60.0, self._sm(gas=True))
-    assert ph._gas_floor_ms == pytest.approx(60 / 3.6)
     outs = self._run(ph, clk, 40, 60.0, self._lead(63))
     assert 'lead_override' in self._states(bus, 40)
-    assert all(o * 3.6 >= 60.0 - 0.1 for o in outs)
+    assert all(o * 3.6 <= 50.0 + 0.1 for o in outs[15:])
     outs = self._run(ph, clk, 10, 60.0, self._sm())          # hold
     assert 'lead_hold' in self._states(bus, 10)
-    assert all(o * 3.6 >= 60.0 - 0.1 for o in outs)
+    assert all(o * 3.6 <= 50.0 + 0.1 for o in outs)
 
   def test_release_anchor_is_bounded_by_the_override_output(self, ph, bus, monkeypatch):
     """Override bounded at 50, car still at 58, lead gone: on hold expiry the
@@ -1007,17 +1008,14 @@ class TestLeadOverrideDebounced:
     self._run(ph, clk, 1, 50.0, self._sm())
     assert bus[-1]['safetyCap'] == 0
 
-  def test_baseline_floor_does_not_carry_the_lead_through_a_tightening_cap(self, ph, bus, monkeypatch):
-    """Director's probe: the baseline floor is min(baseline, v_ego) and rises with
-    the car, so only the HELD GAS floor may bound the override from below."""
+  def test_a_tightening_masked_cap_bounds_the_override_at_once(self, ph, bus, monkeypatch):
+    """Director's probe (2026-11-12): the car follows the lead to 70; a masked cap
+    that then tightens to 60 must bound the override the same tick."""
     clk = self._clock(ph, monkeypatch)
-    self._sl(ph, 80, source=2, road='A', cap=80)
-    self._run(ph, clk, 5, 60.0, self._sm())
-    self._sl(ph, 40, source=2, road='A', cap=80)           # baseline stays 88
+    self._sl(ph, 40, source=2, road='A', cap=80)
     self._run(ph, clk, 15, 60.0, self._lead(70))
     assert bus[-1]['state'] == 'lead_override'
     self._run(ph, clk, 20, 70.0, self._lead(70))           # car follows the lead to 70
-    assert bus[-1]['baselineFloor'] == pytest.approx(88.0, abs=0.1)   # running max; the floor is min(88, v_ego)
     self._sl(ph, 40, source=2, road='A', cap=60)           # cap tightens, still masked
     out = self._run(ph, clk, 1, 70.0, self._lead(70))[0]
     assert bus[-1]['state'] == 'lead_override'
@@ -1077,23 +1075,27 @@ class TestSafetyCapBoundsTheCappedPath:
       prev = o
 
   # (c)
-  def test_baseline_floor_cannot_hold_above_the_cap(self, ph, bus, monkeypatch):
+  def test_descending_output_is_bounded_by_the_cap(self, ph, bus, monkeypatch):
+    """No baseline floor holds the car at v_ego any more: the output is the descending
+    ceiling, and a masked cap bounds it at once."""
     clk = self._clock(ph, monkeypatch)
     outs = self._drop(ph, clk, 'A', 70.0)
-    assert outs[-1] * 3.6 == pytest.approx(70.0, abs=0.1)     # baseline floor holds the car
+    assert 69.0 < outs[-1] * 3.6 < 70.0     # anchored at v_ego, descending at <= 0.5 m/s2 (no hold)
     self._sl(ph, 40, source=2, road='A', cap=60)
     out = self._run(ph, clk, 1, 70.0, self._sm())[0]
     assert out == pytest.approx(60 / 3.6, abs=1e-6) and bus[-1]['safetyBound'] is True
 
   # (d)
-  def test_held_gas_floor_stays_above_the_cap(self, ph, bus, monkeypatch):
+  def test_gas_release_above_the_cap_is_bounded_too(self, ph, bus, monkeypatch):
+    """The old held gas floor could stay above the cap (user decision 2026-11-12);
+    the floors are retired, so the cap bounds the output after the release."""
     clk = self._clock(ph, monkeypatch)
     self._sl(ph, 40, source=2, road='', cap=60)
     self._run(ph, clk, 3, 65.0, self._sm(gas=True))
     out = self._run(ph, clk, 10, 65.0, self._sm())
-    assert ph._gas_floor_ms is not None
-    assert all(o * 3.6 == pytest.approx(65.0, abs=0.1) for o in out)
-    assert bus[-1]['safetyBound'] is False
+    assert out[0] * 3.6 == pytest.approx(60.0, abs=0.1)     # the anchor is clamped to the cap, then descends
+    assert all(o * 3.6 <= 60.0 + 1e-6 for o in out) and out == sorted(out, reverse=True)
+    assert any(m['safetyBound'] for m in bus)
 
   # (e)
   @pytest.mark.parametrize('cap', [90, 120])
@@ -1232,7 +1234,7 @@ class TestSafetyCapBoundsTheCappedPath:
     clk = self._clock(ph, monkeypatch)
     self._sl(ph, 40, source=2, road='', cap=cap)           # 0 = none, 120 > v_cruise
     outs = self._run(ph, clk, 30, 70.0, self._lead(63))
-    assert bus[-1]['state'] == 'lead_override' and outs[-1] == pytest.approx(101 / 3.6)
+    assert bus[-1]['state'] == 'lead_override' and outs[-1] == pytest.approx(63 / 3.6)
     assert bus[-1]['safetyBound'] is False
     self._run(ph, clk, 5, 70.0, self._sm())
     assert bus[-1]['state'] == 'lead_hold' and bus[-1]['safetyBound'] is False
@@ -1246,18 +1248,46 @@ class TestSafetyCapBoundsTheCappedPath:
     assert [m['safetyBound'] for m in bus] == [False, False]
 
 
-class TestExitIntentReleasesBaseline:
-  """A right blinker within EXIT_INTENT_S before a lower guess on a named road
-  releases the baseline (road-continuity) floor EXIT_CONFIRM_S after the drop
-  (route 53a seg 52-53 and 537 seg 10, the 金海高架路 exit: guess 80 -> 40 with
-  the floor holding the car at 86 km/h until the curve cap arrived). Left blinker,
-  hazards, no blinker, a late blinker and a short dip keep today's hold.
-  Spec: scratchpad plan_sl_exit_intent.md (rev 3).
-  """
+class TestExitIntentRetired:
+  """Exit intent (a right blinker before a lower guess released the baseline floor) is
+  retired with the floor: a VISION drop now passes the daemon's hold and descends at
+  CEIL_A_DOWN from the car's speed whatever the blinkers do."""
+  _sm = TestCeilingInOnVCruise._sm
+  _sl = TestCeilingInOnVCruise._sl
+  _clock = TestCeilingInOnVCruise._clock
+
+  @pytest.mark.parametrize('right,left', [(False, False), (True, False), (False, True), (True, True)])
+  def test_blinkers_change_nothing_on_a_drop(self, ph, monkeypatch, right, left):
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 80, source=2, road='A')
+    outs = []
+    for i in range(300):
+      clk['t'] += DT
+      if i == 10:
+        self._sl(ph, 40, source=2, road='A')
+      outs.append(ph.on_v_cruise(120 / 3.6, 70 / 3.6, self._sm(right=right, left=left)))
+    for a, b in zip(outs[12:], outs[13:]):
+      assert b <= a + 1e-9 and a - b <= ph.CEIL_A_DOWN * DT + 1e-9
+    assert outs[-1] < 70 / 3.6 - 0.5, 'no floor holds the car at v_ego'
+    assert not hasattr(ph, '_exit_intent') and not hasattr(ph, '_right_blink_t')
+
+  def test_exit_release_is_not_in_the_telemetry(self, ph, monkeypatch):
+    sent = []
+    ph._pub = type("P", (), {"send": staticmethod(lambda d: sent.append(dict(d)))})()
+    ph._pub_ok = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 40, source=2)
+    clk['t'] += DT
+    ph.on_v_cruise(100 / 3.6, 20.0, self._sm(right=True))
+    assert 'exitRelease' not in sent[-1]
+
+
+class TestMaxBlockPlanner:
+  """MAX block (spec 2026-12-17): the planner targets the daemon's maxKph, raises above the
+  driver's set speed only while the card hook's heartbeat is fresh, applies the lead rules
+  per source label (decision C), and keeps only the CURVE cap in manual mode."""
   _sm = TestCeilingInOnVCruise._sm
   _clock = TestCeilingInOnVCruise._clock
-  _sl = TestLeadOverrideDebounced._sl
-  _lead = TestLeadOverrideDebounced._lead
 
   @pytest.fixture
   def bus(self, ph):
@@ -1266,273 +1296,232 @@ class TestExitIntentReleasesBaseline:
     ph._pub_ok = True
     return sent
 
-  def _run(self, ph, clk, secs, v_kph, sm=None, v_cruise_kph=101.0):
-    """Tick at 20 Hz for `secs`; v_kph may be a constant or f(i). Returns outputs (m/s)."""
+  def _sl(self, ph, limit=80, label='OSM', max_kph=None, **kw):
+    ph._sl_data = mk_state(limit, label=label, **kw)
+    if max_kph is not None:
+      ph._sl_data['maxKph'] = max_kph
+
+  def _run(self, ph, clk, n, v_cruise_kph, v_ego_kph, sm=None):
     outs = []
-    for i in range(int(round(secs / DT))):
+    for _ in range(n):
       clk['t'] += DT
-      v = v_kph(i) if callable(v_kph) else v_kph
-      outs.append(ph.on_v_cruise(v_cruise_kph / 3.6, v / 3.6, sm or self._sm()))
+      outs.append(ph.on_v_cruise(v_cruise_kph / 3.6, v_ego_kph / 3.6, sm or self._sm()))
     return outs
 
-  def _until_drop(self, ph, clk, blink_before=3.0, right=True, left=False, car=86.0):
-    """Guess 80 (target 88) on road A; the blinker (if any) stops `blink_before` s
-    before the drop. The next tick must be given guess 40."""
-    self._sl(ph, 80, source=2, road='A')
-    self._run(ph, clk, 1.0, car)
-    self._run(ph, clk, 0.5, car, self._sm(right=right, left=left))
-    self._run(ph, clk, max(blink_before - DT, 0.0), car)
+  def _lead(self, kph):
+    return self._sm(lead_present=True, lead_vLead=kph / 3.6)
 
-  def _drop(self, ph, clk, secs, car=86.0, sm=None, cap=0):
-    self._sl(ph, 40, source=2, road='A', cap=cap)
-    return self._run(ph, clk, secs, car, sm)
+  # --- raise, fail closed ---------------------------------------------------
 
-  def _releases(self, bus, n):
-    return [m['exitRelease'] for m in bus[-n:]]
-
-  # (a)
-  def test_right_blinker_releases_one_second_after_the_drop(self, ph, bus, monkeypatch):
+  def test_raises_above_v_cruise_with_heartbeat(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
     clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0)
-    n0 = len(bus)
-    outs = self._drop(ph, clk, 5.0)
-    rel = [m['exitRelease'] for m in bus[n0:]]
-    k = rel.index(True)
-    assert k == 20 and sum(rel) == 1, 'release on the first tick at/after 1.0 s, once'
-    assert bus[n0 + k]['anchored'] is True
-    assert outs[k] * 3.6 == pytest.approx(86.0, abs=0.1)     # == the no-feature output
-    assert all(o * 3.6 == pytest.approx(86.0, abs=0.1) for o in outs[:k + 1])
-    prev, prev_rate = outs[k], 0.0
-    for i in range(k + 1, len(outs)):
-      assert outs[i] <= prev + 1e-9
-      assert prev - outs[i] <= ph.CEIL_A_DOWN * DT + 1e-9
-      rate = bus[n0 + i]['ceilingRate']
-      assert abs(rate - prev_rate) <= ph.CEIL_J_DOWN * DT + 1e-3
-      prev, prev_rate = outs[i], rate
-    assert outs[-1] < outs[k] - 0.5                          # it is descending now
-
-  # (b)
-  def test_no_blinker_floor_holds(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0, right=False)
-    outs = self._drop(ph, clk, 10.0)
-    assert not any(m['exitRelease'] for m in bus)
-    assert all(o * 3.6 == pytest.approx(86.0, abs=0.1) for o in outs)
-
-  # (c)
-  def test_left_blinker_only_holds(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0, right=False, left=True)
-    outs = self._drop(ph, clk, 10.0)
-    assert not any(m['exitRelease'] for m in bus)
-    assert all(o * 3.6 == pytest.approx(86.0, abs=0.1) for o in outs)
-
-  # (d)
-  def test_hazards_hold(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0, right=True, left=True)
-    outs = self._drop(ph, clk, 10.0)
-    assert not any(m['exitRelease'] for m in bus)
-    assert all(o * 3.6 == pytest.approx(86.0, abs=0.1) for o in outs)
-
-  # (e)
-  def test_blinker_older_than_five_seconds_holds(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 5.5)
-    self._drop(ph, clk, 10.0)
-    assert not any(m['exitRelease'] for m in bus)
-
-  def test_blinker_just_inside_five_seconds_counts(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 5.0)
-    self._drop(ph, clk, 3.0)
-    assert sum(m['exitRelease'] for m in bus) == 1
-
-  # (f)
-  def test_blinker_starting_after_the_drop_holds(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0, right=False)
-    self._drop(ph, clk, 0.5)
-    self._run(ph, clk, 0.5, 86.0, self._sm(right=True))
-    self._run(ph, clk, 8.0, 86.0)
-    assert not any(m['exitRelease'] for m in bus)
-
-  # (g)
-  def test_drop_shorter_than_one_second_does_not_release(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0)
-    self._drop(ph, clk, 0.9)
-    self._sl(ph, 80, source=2, road='A')
-    outs = self._run(ph, clk, 3.0, 86.0)
-    assert not any(m['exitRelease'] for m in bus)
-    assert ph._masked_since is None and ph._exit_intent is False
-    assert all(o * 3.6 == pytest.approx(88.0, abs=0.1) for o in outs)   # target 88 again
-    # a second dip starts a fresh window: 0.9 s again, still nothing
-    self._drop(ph, clk, 0.9)
-    assert not any(m['exitRelease'] for m in bus)
-
-  # (h)
-  def test_guess_recovering_after_a_release_lifts_the_output_at_once(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0)
-    self._drop(ph, clk, 3.0, car=80.0)
-    assert sum(m['exitRelease'] for m in bus) == 1
-    self._sl(ph, 80, source=2, road='A')
-    out = self._run(ph, clk, DT, 80.0)[0]
+    self._sl(ph, 80, 'OSM')                               # MAX 88
+    out = self._run(ph, clk, 1, 60.0, 60.0)[0]
     assert out == pytest.approx(88 / 3.6, abs=1e-6)
-    assert ph._baseline_ms == pytest.approx(88 / 3.6)
-    self._sl(ph, 40, source=2, road='A')                       # the floor is back: no new drop is a release w/o a blinker
-    outs = self._run(ph, clk, 5.0, 80.0)
-    assert not bus[-1]['exitRelease']
-    assert all(o * 3.6 == pytest.approx(80.0, abs=0.1) for o in outs)
+    assert bus[-1]['state'] == 'raised' and bus[-1]['raiseAllowed'] is True
 
-  # (i)
-  def test_road_change_inside_the_window_clears_it(self, ph, bus, monkeypatch):
+  def test_raise_stays_inside_the_stock_set_speed_range(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
     clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0)
-    self._drop(ph, clk, 0.5)
-    assert ph._masked_since is not None and ph._exit_intent is True
-    self._sl(ph, 40, source=2, road='B')
-    self._run(ph, clk, 3.0, 86.0)
-    assert not any(m['exitRelease'] for m in bus)
-    assert ph._masked_since is None and ph._exit_intent is False
+    self._sl(ph, 160, 'OSM')                              # MAX 176
+    assert self._run(ph, clk, 1, 100.0, 100.0)[0] == pytest.approx(145 / 3.6, abs=1e-6)
 
-  # (j)
-  def test_gas_press_clears_the_window_and_it_restarts_after(self, ph, bus, monkeypatch):
+  def test_no_seed_heartbeat_no_raise(self, ph, bus, monkeypatch):
+    clk = self._clock(ph, monkeypatch)                    # card hook absent: no heartbeat
+    self._sl(ph, 80, 'OSM')
+    out = self._run(ph, clk, 1, 60.0, 60.0)[0]
+    assert out == pytest.approx(60 / 3.6, abs=1e-6)
+    assert bus[-1]['state'] == 'not_binding' and bus[-1]['raiseAllowed'] is False
+
+  def test_lower_only_still_caps_at_max(self, ph, bus, monkeypatch):
     clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 2.0)
-    self._drop(ph, clk, 0.5)
-    assert ph._masked_since is not None
-    n0 = len(bus)
-    self._run(ph, clk, 1.5, 86.0, self._sm(gas=True))
-    assert {m['state'] for m in bus[n0:]} == {'gas'}
-    assert not any(m['exitRelease'] for m in bus[n0:])
-    assert ph._masked_since is None and ph._exit_intent is False
-    gas_floor = ph._gas_floor_ms
-    assert gas_floor == pytest.approx(86 / 3.6)
-    n1 = len(bus)
-    outs = self._run(ph, clk, 3.0, 86.0)
-    rel = [m['exitRelease'] for m in bus[n1:]]
-    assert rel.index(True) == 20 and sum(rel) == 1             # restarted from scratch
-    assert all(o >= gas_floor - 1e-9 for o in outs)
+    self._sl(ph, 80, 'OSM')
+    assert self._run(ph, clk, 1, 100.0, 60.0)[0] == pytest.approx(88 / 3.6, abs=1e-6)
 
-  # (k)
-  def test_blinker_during_a_gas_press_counts(self, ph, bus, monkeypatch):
+  def test_heartbeat_going_stale_stops_the_raise(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
     clk = self._clock(ph, monkeypatch)
-    self._sl(ph, 80, source=2, road='A')
-    self._run(ph, clk, 1.0, 86.0)
-    self._run(ph, clk, 0.5, 86.0, self._sm(gas=True, right=True))
-    self._run(ph, clk, 2.0, 86.0)
-    self._drop(ph, clk, 3.0)
-    assert sum(m['exitRelease'] for m in bus) == 1
+    self._sl(ph, 80, 'OSM')
+    assert self._run(ph, clk, 1, 60.0, 60.0)[0] == pytest.approx(88 / 3.6, abs=1e-6)
+    ph._refresh = False                                   # the card hook stops beating
+    last = ph._alive_t
+    outs = self._run(ph, clk, 30, 60.0, 60.0)             # 1.5 s later
+    assert outs[0] == pytest.approx(88 / 3.6, abs=1e-6)   # still inside the 1.0 s
+    assert outs[-1] == pytest.approx(60 / 3.6, abs=1e-6)  # past it
+    assert ph._alive_t == last
 
-  # (l)
-  def test_missing_car_state_or_attribute_never_releases_or_raises(self, ph, bus, monkeypatch):
+  @pytest.mark.parametrize('payload', [{'t': 0.0, 'alive': False}, {'t': 0.0}, {'alive': False, 't': 1e9}, {}, 'junk'])
+  def test_revoked_or_malformed_heartbeat_is_none(self, ph, bus, monkeypatch, payload):
     clk = self._clock(ph, monkeypatch)
-    self._sl(ph, 80, source=2, road='A')
-    self._run(ph, clk, 1.0, 86.0)
-    no_attr = MagicMock()
-    no_attr.__getitem__ = MagicMock(side_effect=lambda k: SimpleNamespace(gasPressed=False))
-    self._run(ph, clk, 0.5, 86.0, no_attr)
-    no_cs = MagicMock()
+    self._sl(ph, 80, 'OSM')
+    ph._refresh = False
+    ph._sl_data_t = clk['t']
+    ph._alive_data, ph._alive_t = payload, clk['t']
+    assert ph.on_v_cruise(60 / 3.6, 60 / 3.6, self._sm()) == pytest.approx(60 / 3.6, abs=1e-6)
+    assert bus[-1]['raiseAllowed'] is False
 
-    def getitem(k):
-      raise KeyError(k)
-    no_cs.__getitem__ = MagicMock(side_effect=getitem)
-    self._run(ph, clk, 0.5, 86.0, no_cs)
-    self._sl(ph, 40, source=2, road='A')
-    outs = self._run(ph, clk, 4.0, 86.0, no_cs)
-    outs += self._run(ph, clk, 4.0, 86.0, no_attr)
-    assert not any(m['exitRelease'] for m in bus)
-    assert all(o * 3.6 == pytest.approx(86.0, abs=0.1) for o in outs)
-
-  # (m)
-  def test_safety_cap_binds_at_once_and_after_the_release(self, ph, bus, monkeypatch):
+  def test_old_payload_t_is_not_a_heartbeat_even_if_just_received(self, ph, bus, monkeypatch):
     clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0)
-    self._drop(ph, clk, 0.5)
-    self._sl(ph, 40, source=2, road='A', cap=60)
-    out = self._run(ph, clk, DT, 86.0)[0]
-    assert out == pytest.approx(60 / 3.6, abs=1e-6) and bus[-1]['safetyBound'] is True
-    n0 = len(bus)
-    outs = self._run(ph, clk, 5.0, 86.0)
-    assert sum(m['exitRelease'] for m in bus[n0:]) == 1
-    assert all(o <= 60 / 3.6 + 1e-9 for o in outs)
+    self._sl(ph, 80, 'OSM')
+    ph._refresh = False
+    ph._sl_data_t = clk['t']
+    ph._alive_data, ph._alive_t = {'t': clk['t'] - 5.0}, clk['t']
+    assert ph.on_v_cruise(60 / 3.6, 60 / 3.6, self._sm()) == pytest.approx(60 / 3.6, abs=1e-6)
 
-  # (n)
-  def test_release_with_the_lead_override_on_changes_nothing_that_tick(self, ph, bus, monkeypatch):
+  def test_stale_state_passthrough(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
     clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0)
-    self._sl(ph, 40, source=2, road='A', cap=80)
-    n0 = len(bus)
-    outs = self._run(ph, clk, 1.5, 86.0, self._lead(90))
-    states = [m['state'] for m in bus[n0:]]
-    rel = [m['exitRelease'] for m in bus[n0:]]
-    k = rel.index(True)
-    assert k == 20 and states[k] == 'lead_override'
-    assert outs[k] == pytest.approx(80 / 3.6, abs=1e-6)       # the lead output, capped by safetyCap
-    assert ph._lead_on is True and ph._lead_held_ms == pytest.approx(80 / 3.6)
-    n1 = len(bus)
-    outs = self._run(ph, clk, 6.0, 86.0)                       # lead gone
-    assert 'lead_hold' in [m['state'] for m in bus[n1:]]
-    prev = 80 / 3.6
+    self._sl(ph, 80, 'OSM')
+    ph._refresh = False
+    ph._sl_data_t = clk['t'] - 1.5
+    ph._alive_data, ph._alive_t = {'t': clk['t']}, clk['t']
+    assert ph.on_v_cruise(100 / 3.6, 60 / 3.6, self._sm()) == pytest.approx(100 / 3.6)
+    assert bus[-1]['state'] == 'stale' and ph._ceiling_ms is None
+
+  def test_old_daemon_without_max_fields_is_passthrough(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    ph._sl_data = {'confirmed': True, 'speedLimit': 80, 'safetyCapped': False, 'source': 2, 'safetyCap': 0}
+    assert self._run(ph, clk, 1, 100.0, 60.0)[0] == pytest.approx(100 / 3.6)
+    assert bus[-1]['state'] == 'no_data'
+
+  def test_raise_is_not_ceilinged_by_v_cruise_but_a_curve_still_is(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 70, 'CURVE', source=4, safety=True)      # curve cap 70, no offset
+    assert self._run(ph, clk, 1, 100.0, 80.0)[0] == pytest.approx(70 / 3.6, abs=1e-6)
+    self._sl(ph, 80, 'OSM')
+    assert self._run(ph, clk, 1, 60.0, 60.0)[0] == pytest.approx(88 / 3.6, abs=1e-6)   # rises at once
+
+  # --- descent ---------------------------------------------------------------
+
+  def test_drop_descends_at_half_mps2(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 80, 'OSM')
+    self._run(ph, clk, 5, 88.0, 88.0)
+    self._sl(ph, 40, 'OSM')                               # MAX 88 -> 46
+    outs = self._run(ph, clk, 900, 46.0, 88.0)
+    prev = 88 / 3.6
     for o in outs:
-      assert o <= 80 / 3.6 + 1e-9 and o <= 86 / 3.6 + 1e-9
-      assert prev - o <= ph.CEIL_A_DOWN * DT + 1e-9, 'step on lead release'
-      prev = o
-    assert outs[-1] < 80 / 3.6 - 0.3 and ph._lead_on is False
-
-  # (o)
-  def test_exit_release_false_on_every_other_tick(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0)
-    self._drop(ph, clk, 3.0)
-    assert sum(m['exitRelease'] for m in bus) == 1
-    n0 = len(bus)
-    self._run(ph, clk, 2, 86.0, self._sm(gas=True))
-    ph._sl_data = None
-    self._run(ph, clk, 2, 86.0)
-    self._sl(ph, 40, source=2, road='A', confirmed=False)
-    self._run(ph, clk, 2, 86.0)
-    self._sl(ph, 80, source=2, road='A')
-    self._run(ph, clk, 2, 86.0)
-    tail = bus[n0:]
-    assert {m['state'] for m in tail} >= {'gas', 'no_data', 'unconfirmed'}
-    assert not any(m['exitRelease'] for m in tail)
-    assert all('exitRelease' in m for m in bus)
-
-  # (p)
-  def test_after_a_release_the_output_never_exceeds_the_release_tick_output(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._until_drop(ph, clk, 3.0)
-    n0 = len(bus)
-    outs = self._drop(ph, clk, 1.05, car=lambda i: 86.0 + 0.05 * i)
-    k = [m['exitRelease'] for m in bus[n0:]].index(True)
-    rel_out = outs[k]
-    outs = self._run(ph, clk, 10.0, lambda i: 88.0 + 0.1 * i)  # car keeps accelerating
-    assert all(o <= rel_out + 1e-9 for o in outs)
-
-  # (q)
-  def test_drop_during_gas_then_release_does_not_step_down_to_the_gas_floor(self, ph, bus, monkeypatch):
-    clk = self._clock(ph, monkeypatch)
-    self._sl(ph, 80, source=2, road='A')
-    self._run(ph, clk, 1.0, 80.0)
-    self._sl(ph, 40, source=2, road='A')
-    self._run(ph, clk, 0.5, 80.0, self._sm(gas=True, right=True))
-    gas_floor = ph._gas_floor_ms
-    assert gas_floor == pytest.approx(80 / 3.6)
-    n0 = len(bus)
-    outs = self._run(ph, clk, 5.0, lambda i: min(80.0 + 0.25 * i, 90.0))   # accelerating away
-    rel = [m['exitRelease'] for m in bus[n0:]]
-    k = rel.index(True)
-    assert k == 20 and sum(rel) == 1 and bus[n0 + k]['anchored'] is True
-    assert outs[k] >= outs[k - 1] - 0.1 / 3.6, 'one-tick drop to the gas floor'
-    prev = outs[k]
-    for o in outs[k + 1:]:
       assert o <= prev + 1e-9 and prev - o <= ph.CEIL_A_DOWN * DT + 1e-9
-      assert o >= gas_floor - 1e-9
       prev = o
-    assert outs[-1] == pytest.approx(gas_floor, abs=1e-6)
+    assert outs[-1] == pytest.approx(46 / 3.6, abs=1e-6)
+    assert min(b - a for a, b in zip(outs, outs[1:])) < -0.45 * DT   # it did reach the peak rate
+
+  def test_gas_release_descends_to_max(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 80, 'OSM')
+    self._run(ph, clk, 10, 88.0, 100.0, sm=self._sm(gas=True))
+    outs = self._run(ph, clk, 600, 88.0, 100.0)
+    assert outs[0] >= 100 / 3.6 - ph.CEIL_A_DOWN * DT - 1e-9
+    assert outs[-1] == pytest.approx(88 / 3.6, abs=1e-6)
+
+  def test_manual_to_speedlimitd_above_max_anchors(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 80, 'OSM', confirmed=False)
+    self._run(ph, clk, 5, 100.0, 100.0)
+    self._sl(ph, 80, 'OSM')
+    out = self._run(ph, clk, 1, 88.0, 100.0)[0]
+    assert out == pytest.approx(100 / 3.6, abs=1e-6)
+
+  # --- lead rules per label ----------------------------------------------------
+
+  def test_lead_cannot_exceed_osm_max(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 80, 'OSM')
+    outs = self._run(ph, clk, 60, 88.0, 88.0, sm=self._lead(110))
+    assert all(o == pytest.approx(88 / 3.6, abs=1e-6) for o in outs)
+    assert {m['state'] for m in bus} <= {'not_binding'}
+
+  def test_lead_manual_hard_limit(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 80, 'OSM', confirmed=False)              # manual: MAX is the driver's set speed
+    outs = self._run(ph, clk, 60, 80.0, 80.0, sm=self._lead(110))
+    assert all(o == pytest.approx(80 / 3.6, abs=1e-6) for o in outs)
+    assert bus[-1]['state'] == 'manual'
+
+  def test_lead_curve_cap_bounds(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 60, 'CURVE', source=4, safety=True, cap=60)
+    outs = self._run(ph, clk, 60, 100.0, 60.0, sm=self._lead(110))
+    assert all(o == pytest.approx(60 / 3.6, abs=1e-6) for o in outs)
+
+  def test_lead_vision_bounded_by_safety_cap(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 40, 'VISION', cap=60)                    # MAX 46, a curve cap of 60 above it
+    outs = self._run(ph, clk, 40, 46.0, 60.0, sm=self._lead(100))
+    assert bus[-1]['state'] == 'lead_override'
+    assert outs[-1] == pytest.approx(60 / 3.6, abs=1e-6) and bus[-1]['safetyBound'] is True
+
+  def test_lead_vision_capped_at_lead_last_speed(self, ph, bus, monkeypatch):
+    """Decision C: lead 100 over a VISION MAX of 80 -> 100; the lead follows its own speed,
+    never more; lead lost -> held for the hold, then descends to MAX at CEIL_A_DOWN."""
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 70, 'VISION', max_kph=80)
+    self._run(ph, clk, 5, 80.0, 80.0)
+    outs = self._run(ph, clk, 40, 80.0, 100.0, sm=self._lead(100))
+    assert bus[-1]['state'] == 'lead_override'
+    assert outs[-1] == pytest.approx(100 / 3.6, abs=1e-6)
+    outs = self._run(ph, clk, 10, 80.0, 100.0, sm=self._lead(110))   # lead speeds up: follows it
+    assert outs[-1] == pytest.approx(110 / 3.6, abs=1e-6)
+    outs = self._run(ph, clk, 10, 80.0, 100.0, sm=self._lead(90))    # lead slows, still above MAX
+    assert outs[-1] == pytest.approx(90 / 3.6, abs=1e-6)
+    outs = self._run(ph, clk, 10, 80.0, 100.0, sm=self._sm())        # lead lost, 0.5 s into the hold
+    assert bus[-1]['state'] == 'lead_hold'
+    assert all(o == pytest.approx(90 / 3.6, abs=1e-6) for o in outs)
+    outs = self._run(ph, clk, 700, 80.0, 100.0)
+    prev = outs[0]
+    for o in outs[1:]:
+      assert o <= prev + 1e-9 and prev - o <= ph.CEIL_A_DOWN * DT + 1e-9
+      prev = o
+    assert outs[0] >= 90 / 3.6 - ph.CEIL_A_DOWN * DT - 1e-9, 'released without a step'
+    assert outs[-1] == pytest.approx(80 / 3.6, abs=1e-6)
+
+  def test_lead_vision_without_heartbeat_is_bounded_by_the_set_speed(self, ph, bus, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 70, 'VISION', max_kph=80)
+    outs = self._run(ph, clk, 40, 85.0, 100.0, sm=self._lead(100))
+    assert bus[-1]['state'] == 'lead_override'
+    assert outs[-1] == pytest.approx(85 / 3.6, abs=1e-6)          # never above the driver's set speed
+
+  # --- manual mode ----------------------------------------------------------------
+
+  def test_manual_mode_curve_cap_applies(self, ph, bus, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 75, 'CURVE', source=4, safety=True, confirmed=False)
+    ph._sl_data.update(mode='manual', maxKph=75, maxLabel='CURVE')
+    out = self._run(ph, clk, 1, 100.0, 90.0)[0]
+    assert out == pytest.approx(75 / 3.6, abs=1e-6) and bus[-1]['state'] == 'capped'
+    assert bus[-1]['mode'] == 'manual' and bus[-1]['maxLabel'] == 'CURVE'
+
+  def test_manual_mode_curve_cap_above_set_speed_changes_nothing(self, ph, bus, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 75, 'CURVE', confirmed=False)
+    ph._sl_data.update(mode='manual', maxKph=75, maxLabel='CURVE')
+    assert self._run(ph, clk, 1, 70.0, 70.0)[0] == pytest.approx(70 / 3.6, abs=1e-6)
+
+  def test_manual_mode_passthrough_without_curve(self, ph, bus, monkeypatch):
+    ph._heartbeat_on = True
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 40, 'OSM', confirmed=False)
+    outs = self._run(ph, clk, 20, 130.0, 100.0)
+    assert all(o == pytest.approx(130 / 3.6) for o in outs) and bus[-1]['state'] == 'manual'
+    assert ph._ceiling_ms is None
+
+  def test_manual_mode_gas_suspends_the_curve_cap(self, ph, bus, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    self._sl(ph, 75, 'CURVE', confirmed=False)
+    ph._sl_data.update(mode='manual', maxKph=75, maxLabel='CURVE')
+    assert self._run(ph, clk, 1, 100.0, 90.0, sm=self._sm(gas=True))[0] == pytest.approx(100 / 3.6)
 
 
 class TestCurveSpeedEnabledHook:
@@ -1630,5 +1619,5 @@ class TestCurveSpeedEnabledHook:
     monkeypatch.setattr('os.path.exists', lambda p: True)
     ph._sl_sub = Sub()
     ph._sl_data_t = None
-    ph._get_sl_data()
+    ph._orig_get_sl_data()
     assert ph._sl_data == {'curveCaps': True} and ph._sl_data_t == 4321.0
