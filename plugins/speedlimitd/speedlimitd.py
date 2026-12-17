@@ -1375,7 +1375,7 @@ class SpeedLimitMiddleware:
     self._react_last_t = now
     a_y_meas = None
     v_ego_meas = 0.0
-    kappa_meas = None  # |yaw_rate| / max(v_ego, 0.1) — reused below as the
+    kappa_meas = None  # |yaw_rate| / v_ego, only when v_ego >= 2 m/s — reused below as the
                         # curvature_speed_cap() virtual apex point; stays None
                         # (no virtual point) unless deviceMotion is fresh and valid
                         # THIS tick — reusing the exact same freshness/validity
