@@ -479,7 +479,9 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   every other transition that lowers an output that was above the set speed (stale
   state, heartbeat loss, a lead release, a switch to manual with a lower set speed): an
   output guard (`_guard_output`) anchors at the previous output and descends on the
-  jerk-limited profile, never a one-tick step (curve / safety caps stay immediate).
+  jerk-limited profile, never a one-tick step beyond what the car is doing: the held output is
+  anchored at min(previous output, max(v_ego, target)), so a car below it is never let
+  accelerate (curve / safety caps stay immediate).
 - `gs_osm` (expressway promote) keeps mapping to the `VISION` label.
 
 ## Enforcement (`planner_hook.on_v_cruise`)
@@ -595,7 +597,7 @@ follows it. Key rules:
   speedlimitd. A switch to manual starts at the current speed (user, 2026-12-17): in
   speedlimitd mode, while engaged, the card hook keeps openpilot's set speed equal to
   MAX; on a tap / RESUME (the daemon reports manual with a newer `maxSeq`) it seeds
-  vEgo, rounded to the display unit, once; on a stalk press it seeds vEgo before the
+  vEgo, rounded to the display unit (floor 30 km/h / 19 mph), once; on a stalk press it seeds vEgo before the
   stock step (vEgo 90 + press = 91) and then asks for manual. Not while disengaged (the
   stock box would show MAX as set) and not when cruise is unavailable; only a set speed
   inside the stock range counts as a driver change (DSC off sets 255).

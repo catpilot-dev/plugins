@@ -313,8 +313,8 @@ def test_tap_seed_rounds_to_the_display_unit(env):
   assert env.helper.v_cruise_kph == pytest.approx(56 * 1.609344)
 
 
-@pytest.mark.parametrize('v_ego,expect', [(1.0, 8.0), (50.0, 145.0), (24.9, 90.0)])
-def test_tap_seed_is_clamped_to_the_stock_range(env, v_ego, expect):
+@pytest.mark.parametrize('v_ego,expect', [(1.0, 30.0), (2.2, 30.0), (50.0, 145.0), (24.9, 90.0)])
+def test_tap_seed_has_a_30_kph_floor_and_the_stock_ceiling(env, v_ego, expect):
   env.tick()
   env.v_ego = v_ego
   env.state(mode='manual', maxKph=0, maxSeq=1)
@@ -383,3 +383,19 @@ def test_a_press_the_stock_ignores_does_not_switch(env):
   assert env.helper.v_cruise_kph == 90                        # the seed of that tick
   env.tick()
   assert env.ch._latch is False and env.cmd.sent == [] and env.helper.v_cruise_kph == 88
+
+
+def test_tap_seed_floor_in_mph(env):
+  env.ch._is_metric = lambda: False
+  env.tick()
+  env.v_ego = 2.0                                            # 4.5 mph
+  env.state(mode='manual', maxKph=0, maxSeq=1)
+  env.tick(0.1)
+  assert env.helper.v_cruise_kph == pytest.approx(19 * 1.609344)   # 30 km/h in display units
+
+
+def test_stalk_seed_has_the_floor_too(env):
+  env.v_ego = 2.0
+  env.tick()
+  env.tick(stock=env.press_plus)
+  assert env.helper.v_cruise_kph == 31                       # 30 + one press

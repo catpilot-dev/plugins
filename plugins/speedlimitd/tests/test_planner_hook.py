@@ -1531,9 +1531,11 @@ class TestNoStepWhenTheTargetDrops:
   """Gate 2 (2026-12-17): any transition that lowers the output from ABOVE the set speed
   (speedlimitd -> manual by tap / RESUME / stalk latch, stale state, heartbeat loss during a
   lead override or a descent) descends at <= CEIL_A_DOWN from the previous output: continuous,
-  never a one-tick step. Anchoring at the previous output (not v_ego) keeps the setpoint
-  continuous; a car below the output simply sees the cap come down to it. Curve caps stay
-  immediate, and a driver's own set-speed step (not above the set speed before) is untouched."""
+  never a one-tick step. The held output is anchored at min(previous output, max(v_ego, new
+  target)) (gate 2 re-check): a car AT the output sees a perfectly continuous descent; a car
+  below it gets the cap brought down to where it is (no change in the setpoint gap) and never
+  accelerates after the driver asked to hold or slow. Curve caps stay immediate, and a
+  driver's own set-speed step (not above the set speed before) is untouched."""
   _sm = TestCeilingInOnVCruise._sm
   _clock = TestCeilingInOnVCruise._clock
 
@@ -1554,23 +1556,30 @@ class TestNoStepWhenTheTargetDrops:
       assert prev - o <= ph_A_DOWN * DT + 1e-6, f'output stepped {prev - o:.3f} m/s in one tick'
       prev = o
 
-  def _override(self, ph, clk):
-    """VISION MAX 46, lead 100, car following at 95: output follows the lead to 100."""
+  def _override(self, ph, clk, v_ego_kph=100):
+    """VISION MAX 46, lead 100, car AT the output (100): output follows the lead to 100."""
     ph._heartbeat_on = True
     ph._sl_data = mk_state(40, label='VISION')
-    outs = self._t(ph, clk, 46, 95, sm=self._lead(100), n=40)
+    outs = self._t(ph, clk, 46, v_ego_kph, sm=self._lead(100), n=40)
     assert outs[-1] == pytest.approx(100 / 3.6, abs=1e-6) and ph._sl_data['maxKph'] == 46
     return outs[-1]
+
+  def _anchored(self, ph, outs, v_ego_kph, target_kph):
+    """First tick at most max(v_ego, target); never above it again; no further step."""
+    cap = max(v_ego_kph, target_kph) / 3.6 + 1e-6
+    assert outs[0] <= cap, f'first tick {outs[0] * 3.6:.1f} above max(v_ego, target)'
+    assert all(o <= cap for o in outs)
+    self._no_step(outs[1:], outs[0])
 
   @pytest.mark.parametrize('via', ['tap', 'resume'])
   def test_tap_or_resume_to_manual_during_a_lead_override(self, ph, monkeypatch, via):
     clk = self._clock(ph, monkeypatch)
     prev = self._override(ph, clk)
     ph._sl_data = mk_state(40, label='VISION', confirmed=False)     # mode -> manual (toggle_confirm == set_mode)
-    # the card hook starts manual at the current speed: set speed = round(vEgo) = 95
-    outs = self._t(ph, clk, 95, 95, sm=self._lead(100), n=700)
+    # the card hook starts manual at the current speed: set speed = round(vEgo) = 100 = the output
+    outs = self._t(ph, clk, 100, 100, sm=self._lead(100), n=100)
     self._no_step(outs, prev)
-    assert outs[0] > 99 / 3.6 and outs[-1] == pytest.approx(95 / 3.6, abs=1e-6)
+    assert all(o == pytest.approx(100 / 3.6, abs=1e-6) for o in outs)
 
   def test_stalk_latch_tick(self, ph, monkeypatch):
     """The card hook latched on the stalk press: no heartbeat, set speed 47, daemon still speedlimitd."""
@@ -1578,21 +1587,68 @@ class TestNoStepWhenTheTargetDrops:
     prev = self._override(ph, clk)
     ph._heartbeat_on = False
     ph._alive_data = ph._alive_t = None
-    # stalk '+' seeds vEgo (95) before the stock step: set speed 96
-    outs = self._t(ph, clk, 96, 95, sm=self._lead(100), n=700)
+    # stalk '-' seeds vEgo (100) before the stock step: set speed 99
+    outs = self._t(ph, clk, 99, 100, sm=self._lead(100), n=700)
     self._no_step(outs, prev)
-    assert outs[-1] == pytest.approx(96 / 3.6, abs=1e-6)
+    assert outs[0] > 99.9 / 3.6 and outs[-1] == pytest.approx(99 / 3.6, abs=1e-6)
 
   def test_stale_state_during_a_lead_override(self, ph, monkeypatch):
     clk = self._clock(ph, monkeypatch)
     prev = self._override(ph, clk)
     ph._refresh = False
     ph._sl_data_t = clk['t']                 # last fresh stamp; goes stale after 1 s
-    outs = self._t(ph, clk, 46, 95, sm=self._lead(100), n=700)
+    outs = self._t(ph, clk, 46, 100, sm=self._lead(100), n=700)
     states = [o for o in outs]
     assert ph._ceiling_ms is None            # stale: passthrough
     self._no_step(outs, prev)
     assert outs[-1] == pytest.approx(46 / 3.6, abs=1e-6)
+
+  def test_tap_with_the_car_far_below_the_output(self, ph, monkeypatch):
+    """Repro (gate 2 re-check): catching up to a lead at 100 with the car at 70, tap -> manual
+    (set speed = 70). The output must come down to 70 at once and the car must not accelerate."""
+    clk = self._clock(ph, monkeypatch)
+    self._override(ph, clk, v_ego_kph=70)
+    ph._sl_data = mk_state(40, label='VISION', confirmed=False)
+    outs = self._t(ph, clk, 70, 70, sm=self._lead(100), n=100)
+    self._anchored(ph, outs, 70, 70)
+    assert outs[-1] == pytest.approx(70 / 3.6, abs=1e-6)
+
+  def test_stalk_minus_with_the_car_far_below_the_output(self, ph, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    self._override(ph, clk, v_ego_kph=70)
+    ph._heartbeat_on = False
+    ph._alive_data = ph._alive_t = None
+    outs = self._t(ph, clk, 69, 70, sm=self._lead(100), n=400)      # latch tick: set speed 69, still speedlimitd
+    self._anchored(ph, outs, 70, 69)
+    assert outs[-1] == pytest.approx(69 / 3.6, abs=1e-6)
+
+  def test_stale_state_with_the_car_far_below_the_output(self, ph, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    self._override(ph, clk, v_ego_kph=70)
+    ph._refresh = False
+    ph._sl_data_t = clk['t'] - 5.0           # already stale
+    outs = self._t(ph, clk, 70, 70, sm=self._lead(100), n=100)
+    self._anchored(ph, outs, 70, 70)
+
+  def test_lead_slows_then_leaves_the_cap_follows_the_lead_down(self, ph, monkeypatch):
+    """Decision C with a braking lead: the cap is the lead's LAST speed, not the guard's old
+    output. Lead 100 -> 60 with the car following, then the lead leaves: the car never rises
+    above the lead's last speed (60) on its way down to MAX 46."""
+    clk = self._clock(ph, monkeypatch)
+    self._override(ph, clk)
+    v, lead = 100.0, 100.0
+    outs = []
+    for _ in range(400):                                     # lead brakes at 2 m/s2, the car follows it
+      lead = max(60.0, lead - 2 * 3.6 * DT)
+      o = self._t(ph, clk, 46, v, sm=self._lead(lead))[0]
+      v = max(60.0, v - 2 * 3.6 * DT)
+      outs.append(o)
+    assert outs[-1] <= 60 / 3.6 + 1e-6, 'the cap lags the lead it follows'
+    assert ph._lead_speed_ms == pytest.approx(60 / 3.6, abs=1e-6)
+    after = self._t(ph, clk, 46, 60, sm=self._sm(), n=900)    # the lead leaves
+    assert all(o <= 60 / 3.6 + 1e-6 for o in after), 'the cap rose above the lead\'s last speed'
+    self._no_step(after, outs[-1])
+    assert after[-1] == pytest.approx(46 / 3.6, abs=1e-6)
 
   def test_heartbeat_loss_during_a_descent(self, ph, monkeypatch):
     clk = self._clock(ph, monkeypatch)

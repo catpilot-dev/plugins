@@ -47,6 +47,8 @@ _metric = True
 _metric_t = -1e9
 CRUISE_LONG_PRESS = 50    # stock long-press interval (cruise.py)
 KPH_PER_MPH = 1.609344
+MANUAL_SEED_MIN_KPH = 30   # a manual start never below 30 km/h (a tap while crawling): 19 mph in imperial
+MANUAL_SEED_MIN_MPH = 19
 
 
 def _is_metric() -> bool:
@@ -71,9 +73,9 @@ def _vego_set_speed(CS):
   except (AttributeError, TypeError, ValueError):
     return None
   if _is_metric():
-    kph = float(round(v * 3.6))
+    kph = float(max(round(v * 3.6), MANUAL_SEED_MIN_KPH))
   else:
-    kph = round(v * 2.2369363) * KPH_PER_MPH
+    kph = max(round(v * 2.2369363), MANUAL_SEED_MIN_MPH) * KPH_PER_MPH
   return float(min(max(kph, V_CRUISE_MIN), V_CRUISE_MAX))
 
 
