@@ -3,7 +3,7 @@
 `speedlimitd` is a **hybrid plugin**: a background process (`speedlimitd.py`,
 5 Hz, `only_onroad`) that fuses several speed sources into a single
 `speedLimitState` message on the plugin bus, plus a set of UI/planner **hooks**
-that read that message to draw the on-screen sign and cap cruise speed. It has
+that read that message to draw the MAX block and set the cruise speed. It has
 no required process dependencies (`dependencies: []`) — it reads pre-downloaded
 offline OSM tiles directly (`osm_query.OsmTileReader`). That tile reader is
 speedlimitd's **sole OSM source**: road identity, highway class and posted
@@ -454,12 +454,44 @@ Vision is noisy, so nearly every input is debounced before it moves the limit:
   brake schedule with one number; splitting them is what removed the brake
   spikes. Safety caps still clamp the published limit down immediately.
 
-## Enforcement & gas override (`planner_hook.on_v_cruise`)
+## MAX rule (daemon)
 
-The hook drains `speedLimitState` from the bus and returns a possibly-reduced
-`v_cruise`. It **only ever lowers or holds** — `floored_target < v_cruise`
-returns the target, otherwise `v_cruise` is unchanged. Key rules:
+`max_rule.py` (pure functions) turns the fused limit into the **MAX** the screen
+shows and the planner targets; `speedlimitd.py` publishes it as `maxKph` (integer
+km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
+`CURVE` / `MANUAL`) and `mode`.
 
+- **speedlimitd mode:** road limit + offset (+15 % below 80 km/h, +10 % from 80,
+  rounded half up; none when `safetyCapped`). A curve cap below that, or any curve
+  cap when there is no road limit, wins and is labelled `CURVE`.
+- **manual mode:** MAX is the driver's own set speed (`maxKph` 0); only a curve cap
+  below the set speed shows, as `CURVE`, in both modes.
+- **Steadiness.** An `OSM` limit change applies at once. A `VISION` change, up or
+  down, applies only after it has held continuously for `VISION_HOLD_S = 4.5 s`
+  (`VisionHold`; the first value ever seen applies immediately). Sized on routes
+  5a0-5ba: 4.5 s removes 93 % of VISION flickers that returned within 5 s.
+- **Drops** are gentle: the planner descends to a lower MAX at
+  `CEIL_A_DOWN = 0.5` m/s² (below); curve caps are assigned directly.
+- `gs_osm` (expressway promote) keeps mapping to the `VISION` label.
+
+## Enforcement (`planner_hook.on_v_cruise`)
+
+The hook drains `speedLimitState` and returns the set speed the planner uses.
+The daemon decides the MAX (see [MAX rule](#max-rule-daemon)); the hook only
+follows it. Key rules:
+
+- **Fresh state only.** One max-age, `STATE_MAX_AGE_S = 1.0` s from receipt. Stale,
+  missing, or a payload without the MAX fields (older daemon) behaves as if
+  speedlimitd were off: the set speed passes through unchanged.
+- **Manual mode** is a passthrough. The only exception is a CURVE cap, which is
+  assigned directly (`min(v_cruise, maxKph)`); a gas press suspends it.
+- **speedlimitd mode** targets `maxKph` (already offset by the daemon). The output
+  may be **raised above the driver's set speed** — the car drives up to MAX — but
+  only while the card-process hook vouches that it keeps the set speed at MAX: a
+  fresh heartbeat on `speedlimit_seed_alive` (`HEARTBEAT_MAX_AGE_S = 1.0`). Without
+  it the hook is lower-only (`min(v_cruise, ceiling)`), so a missing or crashed
+  card hook can never make the car speed up. A raise never exceeds the stock
+  set-speed range (`RAISE_MAX_KPH = 145`).
 - **Jerk-limited ceiling.** The enforced target does not jump between limits.
   `_ceiling_ms` slides toward `limit + offset` under a trapezoidal acceleration
   profile (`_advance_ceiling`), so both its value and its slope stay continuous
@@ -468,12 +500,10 @@ returns the target, otherwise `v_cruise` is unchanged. Key rules:
   DCC deceleration on this car (corr +0.746), so a step in the target is a
   brake spike — the old 3 s ladder produced three of them per drop.
 
-  **Only the descent is shaped.** A rising limit is applied at once. The hook
-  only ever lowers `v_cruise`, so raising the ceiling merely stops capping —
-  DCC's own ~+0.5 m/s² envelope shapes the acceleration from there, and
-  ramping the release only delayed it. This also means a safety cap lifts on
-  the tick the curve ends, instead of holding the car down while a ramp
-  catches up.
+  **Only the descent is shaped.** A rising MAX is applied at once; DCC's own
+  ~+0.5 m/s² envelope shapes the acceleration from there, and ramping the rise
+  only delayed it. A safety cap lifts on the tick the curve ends, instead of
+  holding the car down while a ramp catches up.
 
   The stop budget is measured against the error remaining **after** the tick's
   travel (`|err| - |rate|·dt`). The textbook `sqrt(2·j·|err|)` is optimistic by
@@ -485,8 +515,8 @@ returns the target, otherwise `v_cruise` is unchanged. Key rules:
 
   The ceiling is a **pure function of the limit history**: it never reads
   `v_ego` or `v_cruise`, so a given limit change always produces the same
-  trajectory. It keeps advancing while the gas is pressed (the gas *floor* is
-  what suspends enforcement), and it survives a `road_id` change — resetting it
+  trajectory. It keeps advancing while the gas is pressed (the gas press only
+  suspends the output), and it survives a `road_id` change — resetting it
   there would reintroduce the jump. `_reset_all()` clears it, so the next valid
   limit is applied immediately rather than ramped from stale state.
 
@@ -520,130 +550,55 @@ returns the target, otherwise `v_cruise` is unchanged. Key rules:
   of the limit from there on. Bite delay across the real route-45f drops went
   from 3.7–22.2 s to one tick.
 
-  **Floor-release re-anchor (2026-11-11).** The ceiling keeps descending while a
-  floor (baseline or gas) holds the output at the car's speed, so when the floor
-  released the output fell in one update to a ceiling that had never been in
-  effect — route 536: a road change reset the baseline and `vCruiseOut` went
-  68.1 → 54.4 km/h at a request near 0, braking −1.08 m/s². The rule: on the
-  tick a floor that was holding the output above the ceiling lets go, the
-  ceiling re-anchors to `min(held output, max(v_ego, target))` — only upward,
-  never above what was being output, never below the target — and descends from
-  there at its normal rate. A rising limit is still immediate, and **safety caps
-  are excluded** (they assign the target directly and keep acting at once, so a
-  gas floor cleared under a source-4 cap still drops to the cap). Logged in
-  `anchored`/`anchorFrom`/`anchorTo` (here `anchorTo` > `anchorFrom`).
-- **Comfort offset** (`_effective_offset_percent`): the enforced target is the
-  limit **+15%** below 80 km/h, **+10%** at/above 80 km/h, and **+0%** (exact)
-  when `safetyCapped`. *(This corrects the old README's +40/+30/+10 tiers,
-  which no longer exist.)*
-- **Gas override.** `carState.gasPressed` suspends enforcement entirely (all
-  sources, incl. safety caps) and raises a **hold floor** to current speed; on
-  release enforcement resumes from there, ratcheting the floor down with the
-  driver until eased back to target.
-- **Baseline (road-continuity) floor.** For inferred limits (`source == 2`, not
-  safety-capped) *with an OSM road identity*, a running-max floor rejects
-  spurious downward jitter when lane lines fade. Without a road_id (unnamed
-  ramp/link) the hold is invalid — the inferred/vision cap is allowed to slow
-  the car.
-  **Exit-intent release (2026-11-13).** The running max never decays on a named
-  road, so an exit whose lane-count guess drops (route 53a seg 52-53 and 537
-  seg 10, the 金海高架路 exit: guess 80 -> 40 at 86 km/h) was held at v_ego for
-  8-13 s until the curve cap arrived. A **right** blinker within
-  `EXIT_INTENT_S` (5 s) before the first masked tick (target more than 0.3 km/h
-  under the baseline), with the lower guess then held `EXIT_CONFIRM_S` (1 s),
-  sets the baseline to the new target (`exitRelease`). Only a right blinker
-  before the drop: a left blinker preceded an 11 s lane-line fade (538 seg 39),
-  hazards set both bits, and a blinker that starts after the drop was never an
-  exit; the intent is latched on the first masked tick. The ceiling re-anchors
-  in the release branch itself (`min(held output, max(v_ego, target))`, rate 0),
-  not in the floor-release block, so a held gas floor under v_ego cannot drop the
-  output in one tick; it then descends at `CEIL_A_DOWN`. The window clears on a
-  gas press (it restarts after the pedal), a road change, a reset, any tick the
-  baseline block does not run, and when the guess is no longer masked. Safety
-  cap bound, lead override and gas floor are unchanged. Replay of 19 routes: 32
-  releases, no strict exceed of safetyCap.
-  Known cost: a right lane change followed by a lane-count dip eases the car at
-  up to 0.5 m/s² until the guess recovers, and a guess that recovers only
-  part-way (80 -> 40 -> 60) leaves the floor released at the new target (replay
-  worst non-exit as driven 8 km/h for 4 s, 518 seg 24; lead-free 13.6 km/h on a
-  service road ahead of a turn, 51b seg 7).
-- **Lead override.** If `radarState.leadOne` travels above the ENFORCED target
-  (limit + offset), a non-safety confirmed limit of
-  ANY source (inferred included since 2026-11-12) is skipped (likely wrong data).
-  Trigger with hysteresis (2026-11-12 replay): entry needs
-  `lead_kph > target_kph x (1 + LEAD_ENTER_MARGIN)` (0.05); once ON a tick stays
-  qualifying while `lead_kph > target_kph x (1 + LEAD_STAY_MARGIN)` (0.0). The
-  old `limit x 1.10` (`LEAD_OVERRIDE_THRESHOLD`, retired) sat at or under the
-  target, so on 538 seg 25-26 (guessed 80, target 88, car at 88, lead 86-92)
-  the override flipped up to 6 times a minute; confirmed limits get the same
-  rule. A gas floor still held after release no longer blocks the override
-  (538 seg 19 +24.5-31: it stayed off for 6 s while the lead ran 63-67 against
-  a target of 46 and the car coasted 61 -> 55); a gas PRESS still clears it.
-  Route 538: a lane-count guess of 40 pulled the car 83 -> 50 km/h at -0.5 m/s²
-  while the lead ran 50-63 km/h and pulled away; the baseline floor does not
-  cover unnamed roads. Half of the measured qualifying episodes were one-to-five
-  ticks, so it is debounced with its own state (`_lead_q_s`, `_lead_on`,
-  `_lead_last_q_t`, `_lead_held_ms`; `_floor_held_ms` keeps its meaning):
-  ON after `LEAD_OVERRIDE_ENTER_S = 0.5` s of continuous qualifying ticks, OFF
-  `LEAD_OVERRIDE_HOLD_S = 1.0` s after the last one. A safety-capped tick, a gas
-  press (the gas floor owns the release) or `_reset_all` clear it at once, with
-  no hold and no re-anchor. During ON the ceiling stays a pure function of the
-  limit. On the hold-expiry tick the ceiling re-anchors once,
-  `min(v_ego at last ON tick, max(v_ego, target))`, BEFORE the floors are
-  applied, so a baseline floor below v_ego is never the release output; if v_ego
-  is below target the ceiling is untouched. While ON (override and hold) the
-  output is `min(v_cruise, max(safetyCap, held gas floor))`
-  whenever the daemon's `safetyCap` > 0 (no gas floor counts as 0), so a fast
-  lead never lifts a curve/reactive cap, including one above the
-  guessed limit. The gas floor term keeps a masked cap below it from stepping the
-  output down under the driver (the floor is <= v_ego, so it never accelerates).
-  The baseline floor is deliberately excluded: it is `min(baseline, v_ego)` and
-  rises with the car, so under an override it would let a lead's lift carry
-  through a tightening cap. Each ON tick records `_lead_held_ms = min(v_ego, override output)`, so the
-  release anchor can never be above what the override was outputting (override
-  bounded at 50 with the car at 58 would otherwise jump to 58 on release). A
-  payload WITHOUT `safetyCap` (older daemon) fails closed: nothing qualifies, an
-  ON override is cleared, no hold. A safety-capped tick still gets the cap directly and
-  immediately.
-  The lead is read from `leadOne.present` (0.11.2 renamed `status`, upstream
-  #38339). Until 2026-11-11 the hook still read `status`, which raises on
-  0.11.2 and was swallowed, so the override never fired there (routes 517–536).
-- **Confirmation** is sticky, starts **True** onroad, and toggles only on an
-  explicit command (UI MAX-box tap → `set_mode` on `speedlimit_mode_cmd_ui`;
-  steering-wheel RESUME → `toggle_confirm` on `speedlimit_cmd_car`), 1 s debounced. It never
-  auto-resets on limit change, disengage, or process restart.
+  **Gas release.** The ceiling keeps descending under the pedal. On the tick the
+  pedal is released above the ceiling there is no hold floor: the ceiling
+  re-anchors at `v_ego` and descends to MAX at `CEIL_A_DOWN`, so the car eases
+  back instead of braking to MAX in one step. The same anchor is used when
+  switching from manual back to speedlimitd while above MAX.
+  Logged in `anchored`/`anchorFrom`/`anchorTo`.
+- **Offset and curve caps.** The offset (+15 % below 80 km/h, +10 % from 80) is
+  applied by the daemon (`max_rule.offset_percent`), not here. A CURVE MAX or a
+  `safetyCapped` tick is assigned directly, immediately, with no ramp.
+- **Gas override.** `carState.gasPressed` suspends enforcement (all sources, incl.
+  safety caps) and returns the set speed unchanged. There is no hold floor, no
+  road-continuity baseline floor and no exit-intent release: those were retired
+  with the MAX block (VISION changes are steadied by the daemon's 4.5 s hold
+  instead, and the descent is the shaped −0.5 m/s² ramp).
+- **Lead override (VISION only).** A faster car ahead is a hint that a guessed
+  limit is too low. When the MAX label is `VISION` (not a safety cap) and the lead
+  is above MAX (enter at ×1.05, stay at ×1.00), the car may follow it above MAX —
+  never faster than the lead's **last** speed (decision C), held through the
+  override hold, bounded by the daemon's `safetyCap` when > 0. `OSM` and `MANUAL`
+  MAX are hard limits and `CURVE` is a safety cap: none can be overridden, and a
+  fast lead never lifts a curve/reactive cap (route 2fd). Debounce: ON after
+  `LEAD_OVERRIDE_ENTER_S = 0.5` s of continuous qualifying ticks, OFF
+  `LEAD_OVERRIDE_HOLD_S = 1.0` s after the last. On release the ceiling re-anchors
+  once at `min(held output, max(v_ego, MAX))` and descends to MAX at `CEIL_A_DOWN`.
+  A safety-capped tick or a gas press clears it at once. A payload without
+  `safetyCap` fails closed (nothing qualifies). Without the heartbeat the override
+  output is also bounded by the set speed. The lead is read from `leadOne.present`.
+- **Mode** (`speedlimitd` / `manual`) is sticky and starts in speedlimitd on each
+  onroad session. It changes only on an explicit command: UI MAX-box tap (`set_mode`
+  on `speedlimit_mode_cmd_ui`), short steering-wheel RESUME (`toggle_confirm` on
+  `speedlimit_cmd_car`), or a stalk +/- press in speedlimitd mode (card hook,
+  `set_mode` manual on `speedlimit_mode_cmd_car`). Changes are debounced 1 s and never
+  happen on a limit change or disengage. A daemon restart within the same onroad
+  session restores the mode (persisted with the session id); a new drive starts in
+  speedlimitd. A switch to manual starts at MAX: the card hook keeps openpilot's set
+  speed equal to MAX while in speedlimitd mode, so a stalk press steps from it
+  (MAX 88 + press = 89).
 
-**Safety-cap bound on the capped path (2026-11-12 follow-up).** The hook sees only
-the daemon's minimum, so a safety-class cap ABOVE a guessed limit (not
-`safetyCapped`) was enforced by nothing outside the lead override while the
-ceiling descended toward the guess or the baseline floor held the car at v_ego
-(route 537 seg 10: the cap tightened 80/60/50/40 under the floor and the hook
-acted only when it reached the guess; 538 seg 28 52.9 -> 50). With `safetyCap` > 0
-in the payload: (1) the ceiling is clamped to the cap once (`_ceiling_ms,
-_ceiling_rate = cap, 0.0`), after the lead-release and floor-release anchors and
-before the floors are applied, so nothing lifts it back and the descent resumes
-from the cap; (2) the output is `min(max(ceiling, floor), max(cap, held gas
-floor))` - only a held gas floor may stay above the cap (user decision; it is
-most of the measured above-cap time), the baseline floor may not; (3)
-`_floor_held_ms` records the bounded output, so a floor release with the cap
-clearing on the same tick anchors at or below the previous output. A cap
-appearing below the current output steps it to the cap at once (curve caps stay
-immediate). Telemetry `safetyBound` marks those ticks. A missing field or
-`safetyCap` 0 leaves the path unchanged (the override path still fails closed).
-Side effect: a safety cap at or below the guess that the daemon does not flag
-`safetyCapped` (e.g. guess 40 / cap 40; at the time only the G/S map-curve
-look-ahead cap, since removed, could produce one) now binds without the comfort
-offset (46 -> 40), as a visible safety cap does.
-Masked-to-visible hand-over: while the cap is masked, the clamped ceiling keeps
-descending toward the guess at <= 0.5 m/s2, so the output can sit below the cap
-(after ~12 s masked it reaches the guess target, e.g. 46). When the cap later
-becomes the visible minimum (the guess rose above it) the output rises to the cap:
-the normal release of a risen limit, present before this change too.
+**Safety-cap bound (2026-11-12, kept).** The daemon publishes `safetyCap`, the
+lowest safety-class candidate, even when a guessed limit is lower than it. With
+`safetyCap` > 0 the ceiling is clamped to it once (`_ceiling_ms = cap`, rate 0)
+and the output never exceeds it (no offset, immediately), including on the lead
+override path. Telemetry `safetyBound` marks those ticks. A missing field or 0
+leaves the path unchanged (the override still fails closed).
 
 ### Enforcement telemetry (`speedLimitEnforce` topic)
 
 `speedLimitState` describes what the **limit** is. The enforcement side — the
-ceiling, the anchor, the floors, whether the cap even bound — used to be
+ceiling, the anchor, whether the cap even bound — used to be
 invisible, so a drive could only be analysed by inferring the cap from
 `longitudinalPlan.aTarget`, which is the MPC output with lead-following mixed
 in. `on_v_cruise` therefore publishes one sample per tick on **every** path
@@ -652,16 +607,15 @@ enforcement.
 
 | field | meaning |
 |-------|---------|
-| `state` | `no_data` / `unconfirmed` / `no_limit` / `gas` / `lead_override` (ON and qualifying) / `lead_hold` (ON, inside the 1 s hold) / `capped` / `not_binding` |
-| `safetyBound` | True on a tick where the safety-cap bound moved the ceiling or lowered the output (False on every other tick, incl. gas / no_data / unconfirmed); also True on `lead_override` / `lead_hold` ticks whose output the cap lowered below `v_cruise` |
-| `exitRelease` | True on the one tick the exit-intent release set the baseline to the new target (right blinker within 5 s before the drop, lower guess held 1 s); False on every other tick, incl. gas / no_data / unconfirmed |
+| `state` | `no_data` / `stale` / `manual` / `no_limit` / `gas` / `lead_override` (ON and qualifying) / `lead_hold` (ON, inside the 1 s hold) / `capped` / `raised` (output above the set speed, heartbeat fresh) / `not_binding` |
+| `safetyBound` | True on a tick where the safety-cap bound moved the ceiling or lowered the output (False on every other tick, incl. gas / no_data); also True on `lead_override` / `lead_hold` ticks whose output the cap lowered below `v_cruise` |
 | `leadKph` | `leadOne.vLead` in km/h when `present`, else 0.0 |
 | `vEgo`, `vCruiseIn`, `vCruiseOut` | km/h; `capActive` = did the hook actually lower it |
 | `limit`, `source`, `safetyCapped`, `safetyCap` | echo of the driving `speedLimitState` sample, so the series is self-contained |
-| `target` | limit + offset, km/h — the ramp's destination |
+| `target` | MAX (limit + offset, curve cap or manual), km/h — the ramp's destination |
 | `ceiling`, `ceilingRate` | the ramped cap (km/h) and its slope (m/s²) — jerk compliance is directly measurable |
 | `anchored`, `anchorFrom`, `anchorTo` | one-tick anchor event; invisible otherwise |
-| `baselineFloor`, `gasFloor` | km/h, 0 = inactive |
+| `maxKph`, `maxLabel`, `mode`, `raiseAllowed` | echo of the MAX the hook followed, and whether the card-hook heartbeat allowed a raise |
 
 `bus_logger` discovers topics by scanning `/tmp/plugin_bus/` and re-scans
 periodically, so this needs no registration — samples land in `pluginBusLog`
@@ -671,7 +625,7 @@ in the rlog.
 
 | Hook | Module.function | Role |
 |---|---|---|
-| `planner.v_cruise` | `planner_hook.on_v_cruise` | Cap cruise speed to the confirmed limit (never raises) |
+| `planner.v_cruise` | `planner_hook.on_v_cruise` | Target MAX in speedlimitd mode (may raise above the set speed while the card-hook heartbeat is fresh; lower-only otherwise); curve cap only in manual mode |
 | `ui.render_overlay` | `ui_overlay.on_render_overlay` | Draw the MAX source label (and a dimmed MAX when cruise is not set); handle the MAX-box tap |
 | `ui.hud_set_speed_override` | `ui_overlay.on_hud_set_speed_override` | Put `maxKph` (display units) in the stock MAX box while cruise is set; stock otherwise |
 | `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive |
@@ -716,7 +670,7 @@ with an older subset; the live dict is the authoritative payload:
 |---|---|
 | `speedLimit` | displayed limit (km/h, snapped, post display-ladder) |
 | `source` | winning source id: 1 = YOLO, 2 = base inference, 4 = safety cap |
-| `confirmed` | user confirm state (sticky) |
+| `confirmed` | mode as a bool (True = speedlimitd mode; sticky) |
 | `confidence` | winning candidate's confidence (0–1) |
 | `inferenceMode` | `'osm'` (OSM maxspeed base), `'gs_osm'` (expressway promote), or `'lane_count'` |
 | `yoloSpeed` | YOLO reading (km/h; placeholder, 0) |

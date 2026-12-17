@@ -1,7 +1,7 @@
 # Speed Limit Daemon
 
-Watches the speed limit and slows the car for sharp curves and highway
-ramps — without ever speeding you up.
+Works out the allowed maximum speed for the road you are on, shows it in the
+MAX box, and slows the car for sharp curves and highway ramps.
 
 ## What it does
 
@@ -35,13 +35,24 @@ Whatever these sources suggest, the car always obeys the **lowest** of them.
 
 ## What it will and won't do
 
-- It only ever **slows the car or holds it** — it never accelerates on its own.
-  If the limit rises, you speed back up yourself.
+- **In speedlimitd mode the car drives up to MAX.** MAX is the road's limit plus
+  a small comfort margin (15 % below 80 km/h, 10 % from 80), or a curve limit when
+  a bend is the lower number. openpilot's set speed follows it, so the car speeds
+  up when MAX rises as well as slowing when it falls.
+- **How fast it reacts.** A map (OSM) limit takes effect at once. A limit the
+  camera has guessed (VISION) only changes MAX after it has stayed steady for
+  4.5 seconds, so a passing misread does not make the car jump. When MAX drops,
+  the car eases down gently (about 0.5 m/s²) rather than braking hard. Curve
+  limits are shown as MAX with the **CURVE** label in both modes.
+- **A faster car ahead.** With an OSM (map) limit or in manual mode, MAX is a hard
+  limit. With a VISION (guessed) limit, if the car ahead is clearly faster, the
+  guess is probably too low, so your car may follow it above MAX, never faster
+  than that car's last speed and never above a curve or safety limit.
 - **The gas pedal always wins.** Press the accelerator and enforcement is
-  suspended for as long as you're on the pedal; when you lift off, it holds
-  your new speed rather than yanking you back down.
-- When it's enforcing, the deceleration is shaped to be comfortable — it leans
-  on the same smooth braking the car already uses for cruise.
+  suspended for as long as you're on the pedal. When you lift off, the car eases
+  back down to MAX smoothly instead of dropping to it in one step.
+- When it's slowing the car, the deceleration is shaped to be comfortable — it
+  leans on the same smooth braking the car already uses for cruise.
 
 ## Turning it on and off
 
@@ -53,9 +64,10 @@ Two things you control while driving:
   screen, or press RESUME briefly while cruise is engaged. In *speedlimitd* mode, MAX is the allowed
   maximum speed for the road and openpilot's set speed follows it. In *manual*
   mode the set speed is yours alone (only a curve slow-down can still cap it) and
-  the label reads **MANUAL**. Changing the set speed with the steering-wheel
-  stalk switches to manual. The mode you pick stays until you change it again, and
-  it is shown whether or not cruise is set: with cruise off, MAX appears dimmed
+  the label reads **MANUAL**. Pressing + or − on the steering-wheel
+  stalk switches to manual, starting from the MAX you were looking at (MAX 88 and
+  one press gives 89). The mode you pick stays until you change it again — even if
+  speedlimitd restarts during the drive; a new drive starts in speedlimitd mode. It is shown whether or not cruise is set: with cruise off, MAX appears dimmed
   in the box and the box still takes taps.
 - **Who slows the car for curves.** openpilot 1.0 has its own curve slow-down
   (*CurveSpeed*). *Curve Speed (speedlimitd)* in the Driving panel picks which
