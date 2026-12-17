@@ -36,13 +36,14 @@ deviceMotion ─► measured a_y ─► reactive-a_y cap ───────�
         └► measured κ ─► curve-cap virtual apex point ────────────────┘            │
                                                                                    ▼
                                           planner.v_cruise hook ─► cap cruise speed
-                                          ui.render_overlay hook ─► draw sign + tap
+                                          ui.hud_set_speed_override / ui.render_overlay ─► MAX block + label + tap
 ```
 
 The daemon never *is* the speed source in the controller; it publishes
 `speedLimitState`, and the planner hook (`planner_hook.on_v_cruise`) decides
-whether and how much to cap. The sign overlay (`ui_overlay.py`) reads the same
-message and handles the confirm/cancel tap.
+whether and how much to cap. The MAX-block overlay (`ui_overlay.py`) reads the same
+message, draws MAX and its source label, and handles the mode tap (see
+[MAX block (UI)](#max-block-ui)).
 
 ## Source fusion — "lowest valid reading wins"
 
@@ -608,8 +609,8 @@ returns the target, otherwise `v_cruise` is unchanged. Key rules:
   #38339). Until 2026-11-11 the hook still read `status`, which raises on
   0.11.2 and was swallowed, so the override never fired there (routes 517–536).
 - **Confirmation** is sticky, starts **True** onroad, and toggles only on an
-  explicit `toggle_confirm` command (UI sign tap → `speedlimit_cmd_ui`, or a
-  steering-wheel command → `speedlimit_cmd_car`), 1 s debounced. It never
+  explicit command (UI MAX-box tap → `set_mode` on `speedlimit_mode_cmd_ui`;
+  steering-wheel RESUME → `toggle_confirm` on `speedlimit_cmd_car`), 1 s debounced. It never
   auto-resets on limit change, disengage, or process restart.
 
 **Safety-cap bound on the capped path (2026-11-12 follow-up).** The hook sees only
@@ -671,8 +672,8 @@ in the rlog.
 | Hook | Module.function | Role |
 |---|---|---|
 | `planner.v_cruise` | `planner_hook.on_v_cruise` | Cap cruise speed to the confirmed limit (never raises) |
-| `ui.render_overlay` | `ui_overlay.on_render_overlay` | Draw the speed-limit sign; handle tap-to-confirm |
-| `ui.hud_set_speed_override` | `ui_overlay.on_hud_set_speed_override` | No-op — returns default; MAX block keeps showing the user's set cruise speed |
+| `ui.render_overlay` | `ui_overlay.on_render_overlay` | Draw the MAX source label (and a dimmed MAX when cruise is not set); handle the MAX-box tap |
+| `ui.hud_set_speed_override` | `ui_overlay.on_hud_set_speed_override` | Put `maxKph` (display units) in the stock MAX box while cruise is set; stock otherwise |
 | `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive |
 
 The process itself (`speedlimitd`, `only_onroad`) is declared under
@@ -680,6 +681,31 @@ The process itself (`speedlimitd`, `only_onroad`) is declared under
 **not** registered in `plugin.json` (speedLimitState moved to the plugin bus);
 there is **no** `planner.subscriptions` / `ui.state_subscriptions` registration
 — *(both corrections to the old README's hook table).*
+
+## MAX block (UI)
+
+The round sign is gone; the stock MAX box is the one speed block. `ui_overlay.py`:
+
+- **Number.** `ui.hud_set_speed_override` (called by the HUD only while cruise is set)
+  returns `set_speed_text` = `maxKph` in display units (km/h, or mph converted and
+  rounded) when `speedLimitState` is fresh and `maxKph > 0`; otherwise the stock
+  set speed shows. `maxKph == 0` means "use the manual value".
+- **Label.** `ui.render_overlay` draws `maxLabel` (`OSM` / `VISION` / `CURVE` /
+  `MANUAL`) centred just under the box; in manual mode it reads `MANUAL` (or
+  `CURVE` when a curve cap is the shown value).
+- **Cruise not set.** The stock box shows "-"; the overlay covers it with a dimmed
+  MAX and its label (when `maxKph > 0`), and still takes taps.
+- **Tap.** A tap released inside the box publishes
+  `{'action': 'set_mode', 'mode': <opposite of the published mode>}` on
+  `speedlimit_mode_cmd_ui` (this UI process is that topic's only publisher). The
+  command is idempotent, so a double tap cannot flip back. The box is registered
+  as an overlay zone so the tap does not toggle the sidebar.
+- **Freshness.** One max-age, `STATE_MAX_AGE_S = 1.0` s, measured from the UI's
+  receipt of the message. Stale or missing state: stock block, no label, taps
+  ignored.
+- **Geometry** mirrors `hud_renderer._draw_set_speed`: x = `rect.x + 60 +
+  (172 - w) // 2`, y = `rect.y + 45`, w = 200 (metric) / 172 (imperial), h = 204.
+  If the stock box moves, `_MAX_*` in `ui_overlay.py` must follow.
 
 ## `speedLimitState` telemetry (plugin bus dict, 5 Hz)
 
@@ -723,7 +749,6 @@ restart.
 
 | Param | Default | Note |
 |---|---|---|
-| `ShowSpeedLimitSign` | `1` (true) | Draw the on-screen sign (enforcement unaffected); re-checked ~every 2 s by the overlay |
 | `MapdCurveTargetLatAccel` | `1.5` | Proactive vision curve-cap target a_y (m/s²), clamp [1.0, 3.0] |
 | `MapdReactLatAccel` | `2.5` | Reactive measured-a_y threshold (m/s²), clamp [1.8, 3.0]; **0 disables** the reactive cap |
 | `CurveSpeedEnabled` | `1` (only an explicit `0` is off) | Driving-panel toggle "Curve Speed (speedlimitd)" (openpilot 1.0): ON = both curve caps run and upstream's CurveSpeed is neutralised; OFF = both caps off, upstream CurveSpeed is the only curve slow-down. See [Curve speed ownership on 1.0](#curve-speed-ownership-on-10) |

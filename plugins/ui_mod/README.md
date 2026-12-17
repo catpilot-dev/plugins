@@ -35,7 +35,7 @@ ui_mod adds two panels to Settings:
 
 - **Driving** — everything about how the car drives: personality
   (aggressive / standard / relaxed) plus a toggle for each installed driving
-  plugin (Lane Centering, Speed Limit Sign, Road Info, Look
+  plugin (Lane Centering, Road Info, Look
   Ahead Steering, …). When a car is recognized, that car's **own settings**
   (e.g. BMW lane-change and steering options) appear in this same list, under
   the car's emblem and fingerprint.

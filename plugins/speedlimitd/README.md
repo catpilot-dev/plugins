@@ -7,7 +7,7 @@ ramps — without ever speeding you up.
 
 speedlimitd keeps a running estimate of the speed limit on the road you're on
 and, when you let it, caps openpilot's cruise speed to it. It draws that limit
-on the driving screen as a round speed-limit sign.
+on the driving screen in the MAX box, with the source named underneath.
 
 It works out the limit from what it can see and what it knows about the road:
 
@@ -49,17 +49,14 @@ Enable or disable the whole plugin from **Settings → Plugins**.
 
 Two things you control while driving:
 
-- **Confirm / cancel the limit.** Tap the speed-limit sign on the driving
-  screen to toggle enforcement. The sign is shown at **half brightness** when
-  it's only a suggestion and at **full brightness** when it's actively capping
-  your cruise speed. It starts confirmed (active) as soon as you go onroad.
-
-| Enforcing | Suggestion only |
-|-----------|-----------------|
-| <img src="../../docs/speedlimitd_active.jpg" alt="Speed limit sign at full brightness, cruise capped to the limit" /> | <img src="../../docs/speedlimitd_inactive.jpg" alt="Speed limit sign dimmed, cruise left at the driver's setting" /> |
-| Sign at full brightness. The 100 limit is confirmed, so MAX drops to 105 and the car is held there. | Sign dimmed. The same 100 limit is known but not enforced, so MAX stays at your own 120. |
-- **Show or hide the sign.** *Show Speed Limit Sign* in the plugin's settings
-  turns the on-screen sign on or off (enforcement is unaffected).
+- **Switch between speedlimitd and manual.** Tap the MAX box on the driving
+  screen, or press RESUME briefly while cruise is engaged. In *speedlimitd* mode, MAX is the allowed
+  maximum speed for the road and openpilot's set speed follows it. In *manual*
+  mode the set speed is yours alone (only a curve slow-down can still cap it) and
+  the label reads **MANUAL**. Changing the set speed with the steering-wheel
+  stalk switches to manual. The mode you pick stays until you change it again, and
+  it is shown whether or not cruise is set: with cruise off, MAX appears dimmed
+  in the box and the box still takes taps.
 - **Who slows the car for curves.** openpilot 1.0 has its own curve slow-down
   (*CurveSpeed*). *Curve Speed (speedlimitd)* in the Driving panel picks which
   one is in charge. On (the default): this plugin's curve caps slow the car and
@@ -69,14 +66,14 @@ Two things you control while driving:
 
 ### Where the limit came from
 
-A small white label under the sign names the source:
+The small white label under the MAX box names where the number came from:
 
 - **OSM** — a posted speed limit read from OpenStreetMap map data.
 - **VISION** — inferred from what the camera sees (lane count, road type) or
   lowered by a curve/lateral-acceleration safety cap. This is the normal label
   on ordinary roads.
-- **YOLO** — read directly off a road sign. Not active yet; sign reading is
-  still in development.
+- **CURVE** — a curve or cornering safety cap is lower than the road limit.
+- **MANUAL** — you are in manual mode; the number is your own set speed.
 
 ## Using OSM speed limits
 

@@ -96,14 +96,6 @@ def content_rect():
   return _Rect(30, 30, 1780, 1020)
 
 
-class TestConstants:
-  def test_sign_dimensions(self, overlay):
-    assert overlay.SPEED_SIGN_RADIUS_METRIC == 100   # diameter 200 = MAX block width
-    assert overlay.SPEED_SIGN_RADIUS_IMPERIAL == 86   # diameter 172
-    assert overlay.SPEED_SIGN_BORDER_RATIO == 0.1  # Vienna Convention: 1/10 diameter
-    assert overlay.SPEED_SIGN_FONT_SIZE == 84
-
-
 class TestLazyInit:
   def test_fonts_none_before_init(self, overlay):
     assert overlay._font_bold is None
@@ -117,97 +109,26 @@ class TestLazyInit:
   def test_ensure_init_idempotent(self, overlay):
     overlay._ensure_init()
     overlay._ensure_init()
-    # _font_bold set once, second call is a no-op
     assert overlay._font_bold is not None
+
+  def test_no_ui_imports_at_module_level(self, overlay):
+    """UI libs (raylib_nb, gui_app, fonts) load inside the hooks, never at import."""
+    assert overlay.rl is None and overlay.gui_app is None and overlay.get_font is None
 
 
 class TestStateSubscriptionsHook:
-  """Test the ui.state_subscriptions hook (now a passthrough, speedLimitState on plugin_bus)."""
+  """ui.state_subscriptions is a passthrough (speedLimitState lives on the plugin bus)."""
 
   def test_passthrough(self, overlay):
     services = ["modelV2", "controlsState", "deviceState"]
-    result = overlay.on_state_subscriptions(services)
-    assert result == ["modelV2", "controlsState", "deviceState"]
+    assert overlay.on_state_subscriptions(services) == ["modelV2", "controlsState", "deviceState"]
 
   def test_returns_same_list(self, overlay):
     services = ["modelV2"]
-    result = overlay.on_state_subscriptions(services)
-    assert result is services
-
-
-class TestUpdateState:
-  def test_no_speed_limit_state(self, overlay, mock_openpilot):
-    """When no speedLimitState received, state stays at defaults."""
-    overlay._ensure_init()
-    overlay._sl_data = None
-    overlay._update_state()
-    assert overlay._speed_limit == 0.0
-    assert overlay._speed_limit_source == 2
-    assert overlay._speed_limit_confirmed is False
-
-  def test_speed_limit_state_received(self, overlay, mock_openpilot):
-    """When speedLimitState dict is set, state is updated."""
-    overlay._ensure_init()
-    overlay._sl_data = {'speedLimit': 80.0, 'source': 0, 'confirmed': True}
-    overlay._update_state()
-    assert overlay._speed_limit == 80.0
-    assert overlay._speed_limit_source == 0
-    assert overlay._speed_limit_confirmed is True
-
-  def test_speed_limit_unconfirmed(self, overlay, mock_openpilot):
-    overlay._ensure_init()
-    overlay._sl_data = {'speedLimit': 60.0, 'source': 1, 'confirmed': False}
-    overlay._update_state()
-    assert overlay._speed_limit == 60.0
-    assert overlay._speed_limit_confirmed is False
-
-  def test_source_as_int(self, overlay, mock_openpilot):
-    """Source is a plain int in the plugin_bus dict."""
-    overlay._ensure_init()
-    overlay._sl_data = {'speedLimit': 100.0, 'source': 2, 'confirmed': False}
-    overlay._update_state()
-    assert overlay._speed_limit_source == 2
-
-
-class TestSourceLabel:
-  """OSM / YOLO / VISION indicator — posted vs inferred is the distinction."""
-
-  def test_yolo_source(self, overlay):
-    overlay._speed_limit_source = 1
-    overlay._inference_mode = ''
-    assert overlay._source_label() == 'YOLO'
-
-  def test_osm_posted_maxspeed(self, overlay):
-    overlay._speed_limit_source = 2
-    overlay._inference_mode = 'osm'
-    assert overlay._source_label() == 'OSM'
-
-  def test_gs_osm_is_vision_not_osm(self, overlay):
-    """gs_osm takes only the road CLASS from OSM; the number is table-inferred."""
-    overlay._speed_limit_source = 2
-    overlay._inference_mode = 'gs_osm'
-    assert overlay._source_label() == 'VISION'
-
-  def test_lane_count_is_vision(self, overlay):
-    overlay._speed_limit_source = 2
-    overlay._inference_mode = 'lane_count'
-    assert overlay._source_label() == 'VISION'
-
-  def test_safety_cap_is_vision(self, overlay):
-    """source 4 = curvature / reactive a_y cap, both vision-derived."""
-    overlay._speed_limit_source = 4
-    overlay._inference_mode = 'osm'
-    assert overlay._source_label() == 'VISION'
-
-  def test_update_state_reads_inference_mode(self, overlay):
-    overlay._sl_data = {'speedLimit': 100, 'source': 2, 'inferenceMode': 'osm'}
-    overlay._sl_sub = None
-    overlay._update_state()
-    assert overlay._inference_mode == 'osm'
+    assert overlay.on_state_subscriptions(services) is services
 
 
 def _mouse_release(x, y):
-  """Create a mock MouseEvent with left_released=True at (x, y)."""
   pos = MagicMock()
   pos.x = x
   pos.y = y
@@ -217,177 +138,214 @@ def _mouse_release(x, y):
   return ev
 
 
-def _mouse_noop():
-  """Create a mock MouseEvent with left_released=False."""
-  ev = MagicMock()
-  ev.left_released = False
-  return ev
+def _set_state(overlay, age=0.0, **kw):
+  """Install a speedLimitState as if received `age` seconds ago."""
+  import time
+  state = {'maxKph': 88, 'maxLabel': 'OSM', 'mode': 'speedlimitd', 'roadLimit': 80,
+           'roadLabel': 'OSM', 'maxSeq': 1}
+  state.update(kw)
+  overlay._state = state
+  overlay._state_t = time.monotonic() - age
 
 
-class TestHandleTap:
-  def test_no_tap_does_nothing(self, overlay, mock_openpilot, content_rect):
+def _texts(rl_mock):
+  return [c[0][1] for c in rl_mock.draw_text_ex.call_args_list]
+
+
+def _frame(overlay, mock_openpilot, content_rect, taps=(), cruise_set=True):
+  """One UI frame: HUD hook (only when cruise is set) then the overlay hook."""
+  mock_openpilot['gui_app'].mouse_events = list(taps)
+  if cruise_set:
+    overlay.on_hud_set_speed_override(None, 'g', 'w', 90.0, True)
+  return overlay.on_render_overlay(None, content_rect)
+
+
+class TestSetSpeedText:
+  def test_set_speed_text_is_max_kmh(self, overlay):
+    _set_state(overlay, maxKph=88)
+    assert overlay.on_hud_set_speed_override(None, 'g', 'w', 90.0, True) == {'set_speed_text': '88'}
+
+  def test_set_speed_text_is_max_mph(self, overlay):
+    _set_state(overlay, maxKph=88)   # 88 km/h = 54.7 mph
+    assert overlay.on_hud_set_speed_override(None, 'g', 'w', 55.0, False) == {'set_speed_text': '55'}
+
+  def test_manual_returns_default(self, overlay):
+    """Manual mode, nothing to show (maxKph 0): the stock set speed stays."""
+    _set_state(overlay, maxKph=0, maxLabel='MANUAL', mode='manual')
+    assert overlay.on_hud_set_speed_override('DEFAULT', 'g', 'w', 90.0, True) == 'DEFAULT'
+
+  def test_ui_stale_state_shows_stock(self, overlay):
+    _set_state(overlay, age=1.5, maxKph=88)
+    assert overlay.on_hud_set_speed_override('DEFAULT', 'g', 'w', 90.0, True) == 'DEFAULT'
+
+  def test_no_state_shows_stock(self, overlay):
+    assert overlay.on_hud_set_speed_override('DEFAULT', 'g', 'w', 90.0, True) == 'DEFAULT'
+
+
+class TestLabel:
+  @pytest.mark.parametrize('mode,max_label,shown', [
+    ('speedlimitd', 'OSM', 'OSM'),
+    ('speedlimitd', 'VISION', 'VISION'),
+    ('speedlimitd', 'CURVE', 'CURVE'),
+    ('speedlimitd', 'MANUAL', 'MANUAL'),
+    ('manual', 'MANUAL', 'MANUAL'),
+    ('manual', 'CURVE', 'CURVE'),
+  ])
+  def test_label_text_per_state(self, overlay, mock_openpilot, content_rect, mode, max_label, shown):
+    _set_state(overlay, mode=mode, maxLabel=max_label, maxKph=70 if mode == 'speedlimitd' else 0)
+    _frame(overlay, mock_openpilot, content_rect)
+    assert shown in _texts(sys.modules['raylib_nb'])
+
+  def test_manual_mode_always_manual_label(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, mode='manual', maxLabel='OSM', maxKph=0)
+    _frame(overlay, mock_openpilot, content_rect)
+    assert _texts(sys.modules['raylib_nb']) == ['MANUAL']
+
+  def test_label_centred_under_box(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay)
+    _frame(overlay, mock_openpilot, content_rect)
+    x, y, w, h = overlay._max_box(content_rect)
+    px, py = sys.modules['raylib_nb'].Vector2.call_args_list[0][0]
+    assert px == pytest.approx(x + w / 2 - 40.0 / 2)   # measure mock width = 40
+    assert py > y + h
+
+  def test_stale_draws_nothing_no_label(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, age=1.2)
+    _frame(overlay, mock_openpilot, content_rect)
+    assert sys.modules['raylib_nb'].draw_text_ex.call_count == 0
+
+
+class TestMaxBoxGeometry:
+  """Mirrors hud_renderer._draw_set_speed (catpilot rebase/v1.0)."""
+
+  def test_metric(self, overlay, mock_openpilot, content_rect):
     overlay._ensure_init()
-    overlay._speed_limit = 80.0
-    overlay._speed_limit_confirmed = False
+    mock_openpilot['ui_state'].is_metric = True
+    assert overlay._max_box(content_rect) == (30 + 60 + (172 - 200) // 2, 30 + 45, 200, 204)
 
-    mock_openpilot['gui_app'].mouse_events = [_mouse_noop()]
-    overlay._handle_tap(content_rect)
-
-    assert overlay._speed_limit_confirmed is False
-
-  def test_tap_inside_sign_toggles_confirmed(self, overlay, mock_openpilot, content_rect):
-    overlay._ensure_init()
-    overlay._speed_limit = 80.0
-    overlay._speed_limit_confirmed = False
-
-    # Tap at the sign center
-    cx, cy, r = overlay._sign_geometry(content_rect)
-    mock_openpilot['gui_app'].mouse_events = [_mouse_release(cx, cy)]
-    overlay._handle_tap(content_rect)
-
-    assert overlay._speed_limit_confirmed is True
-    mock_openpilot['plugin_bus_pub'].send.assert_called_with({'action': 'toggle_confirm'})
-
-  def test_tap_outside_sign_no_toggle(self, overlay, mock_openpilot, content_rect):
-    overlay._ensure_init()
-    overlay._speed_limit = 80.0
-    overlay._speed_limit_confirmed = False
-
-    # Tap far from sign
-    mock_openpilot['gui_app'].mouse_events = [_mouse_release(800.0, 600.0)]
-    overlay._handle_tap(content_rect)
-
-    assert overlay._speed_limit_confirmed is False
-
-  def test_tap_on_edge_of_sign(self, overlay, mock_openpilot, content_rect):
-    """Tap exactly at radius boundary should still register."""
-    overlay._ensure_init()
-    overlay._speed_limit = 60.0
-    overlay._speed_limit_confirmed = True
-
-    cx, cy, r = overlay._sign_geometry(content_rect)
-
-    # Tap at exactly the radius distance (on the boundary)
-    mock_openpilot['gui_app'].mouse_events = [_mouse_release(cx + r, cy)]
-    overlay._handle_tap(content_rect)
-
-    # Should toggle: confirmed True → False
-    assert overlay._speed_limit_confirmed is False
-    mock_openpilot['plugin_bus_pub'].send.assert_called_with({'action': 'toggle_confirm'})
-
-  def test_tap_just_outside_radius(self, overlay, mock_openpilot, content_rect):
-    """Tap 1px beyond radius should not register."""
-    overlay._ensure_init()
-    overlay._speed_limit = 60.0
-    overlay._speed_limit_confirmed = False
-
-    cx, cy, r = overlay._sign_geometry(content_rect)
-
-    mock_openpilot['gui_app'].mouse_events = [_mouse_release(cx + r + 1.0, cy)]
-    overlay._handle_tap(content_rect)
-
-    assert overlay._speed_limit_confirmed is False
-
-
-class TestOnRenderOverlay:
-  def test_returns_none(self, overlay, mock_openpilot, content_rect):
-    """Void hook — always returns None."""
-    mock_openpilot['gui_app'].mouse_events = []
-    with patch('raylib_nb.draw_circle'), patch('raylib_nb.draw_text_ex'):
-      result = overlay.on_render_overlay(None, content_rect)
-    assert result is None
-
-  def test_no_draw_when_speed_limit_zero(self, overlay, mock_openpilot, content_rect):
-    """When speed limit is 0, nothing should be drawn."""
-    overlay._sl_data = None
-    mock_openpilot['gui_app'].mouse_events = []
-    with patch('raylib_nb.draw_circle') as mock_draw_circle:
-      overlay.on_render_overlay(None, content_rect)
-
-    mock_draw_circle.assert_not_called()
-
-  def test_draws_when_speed_limit_active(self, overlay, mock_openpilot, content_rect):
-    """When speed limit > 0, sign should be drawn."""
-    overlay._sl_data = {'speedLimit': 80.0, 'source': 0, 'confirmed': True}
-
-    mock_openpilot['gui_app'].mouse_events = []
-    with patch('raylib_nb.draw_circle') as mock_draw_circle, \
-         patch('raylib_nb.draw_text_ex') as mock_draw_text:
-      overlay.on_render_overlay(None, content_rect)
-
-    # Should draw outer ring + inner fill = 2 draw_circle calls
-    assert mock_draw_circle.call_count == 2
-    # Should draw speed text + source label
-    assert mock_draw_text.call_count == 2
-
-  def test_alpha_confirmed_vs_unconfirmed(self, overlay, mock_openpilot, content_rect):
-    """Confirmed = alpha 255, unconfirmed = alpha 128 — on the SIGN RING.
-
-    Asserts the FIRST rl.Color call, which is the red outer ring
-    (_draw_speed_limit_sign draws it before anything else). Membership in the
-    full colour list is not a valid check any more: the source label under the
-    sign draws an unconditional rl.Color(255, 255, 255, 255), so 255 is always
-    present and the confirmed case would pass even if the ring's alpha were
-    hard-wired to 128.
-    """
-    rl_mock = sys.modules['raylib_nb']
-    for confirmed, expected_alpha in [(True, 255), (False, 128)]:
-      overlay._sl_data = {'speedLimit': 60.0, 'source': 1, 'confirmed': confirmed}
-
-      color_alphas = []
-      rl_mock.Color = MagicMock(side_effect=lambda r, g, b, a: color_alphas.append(a) or MagicMock(a=a))
-
-      import importlib
-      importlib.reload(overlay)
-      overlay = __import__('plugins.speedlimitd.ui_overlay', fromlist=['ui_overlay'])
-      overlay._sl_data = {'speedLimit': 60.0, 'source': 1, 'confirmed': confirmed}
-      overlay.on_render_overlay(None, content_rect)
-
-      assert color_alphas, "sign was not drawn at all"
-      assert color_alphas[0] == expected_alpha, (
-        f"ring alpha {color_alphas[0]}, expected {expected_alpha} "
-        f"(confirmed={confirmed}); all colour alphas: {color_alphas}")
-
-
-class TestDrawPositioning:
-  def test_sign_centered_under_max_block(self, overlay, mock_openpilot, content_rect):
-    """Sign center x should match MAX block center x."""
-    overlay._ensure_init()
-    cx, cy, r = overlay._sign_geometry(content_rect)
-    # MAX block center for metric: rect.x + 60 + 200/2 = rect.x + 160
-    expected_cx = int(content_rect.x) + 60 + (172 - 200) // 2 + 200 // 2
-    assert cx == expected_cx
-    assert r == overlay.SPEED_SIGN_RADIUS_METRIC
-
-  def test_sign_below_max_block_with_gap(self, overlay, mock_openpilot, content_rect):
-    """Sign top should be GAP pixels below MAX block bottom."""
-    overlay._ensure_init()
-    cx, cy, r = overlay._sign_geometry(content_rect)
-    max_bottom = int(content_rect.y) + 45 + 204
-    assert cy == max_bottom + overlay.SPEED_SIGN_GAP + r
-
-  def test_imperial_uses_smaller_radius(self, overlay, mock_openpilot, content_rect):
-    """Imperial mode uses 172px diameter sign."""
+  def test_imperial(self, overlay, mock_openpilot, content_rect):
     overlay._ensure_init()
     mock_openpilot['ui_state'].is_metric = False
-    cx, cy, r = overlay._sign_geometry(content_rect)
-    assert r == overlay.SPEED_SIGN_RADIUS_IMPERIAL
+    assert overlay._max_box(content_rect) == (30 + 60, 30 + 45, 172, 204)
 
-  def test_sign_position_relative_to_content_rect(self, overlay, mock_openpilot, content_rect):
-    """Sign should be positioned relative to content_rect origin."""
-    overlay._sl_data = {'speedLimit': 100.0, 'source': 0, 'confirmed': True}
 
-    mock_openpilot['gui_app'].mouse_events = []
-    with patch('raylib_nb.draw_circle') as mock_draw_circle, \
-         patch('raylib_nb.draw_text_ex'):
-      overlay.on_render_overlay(None, content_rect)
+class TestTap:
+  def _center(self, overlay, content_rect):
+    x, y, w, h = overlay._max_box(content_rect)
+    return x + w / 2, y + h / 2
 
-    # First call is outer ring — check cx, cy, r
-    call_args = mock_draw_circle.call_args_list[0][0]
-    expected_cx, expected_cy, expected_r = overlay._sign_geometry(content_rect)
-    assert call_args[0] == expected_cx
-    assert call_args[1] == expected_cy
-    assert call_args[2] == expected_r
+  def test_tap_inside_max_box_sends_set_mode(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, mode='speedlimitd')
+    overlay._ensure_init()
+    _frame(overlay, mock_openpilot, content_rect, taps=[_mouse_release(*self._center(overlay, content_rect))])
+    mock_openpilot['plugin_bus_pub'].send.assert_called_once_with({'action': 'set_mode', 'mode': 'manual'})
+
+  def test_tap_in_manual_sends_speedlimitd(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, mode='manual', maxKph=0, maxLabel='MANUAL')
+    overlay._ensure_init()
+    _frame(overlay, mock_openpilot, content_rect, taps=[_mouse_release(*self._center(overlay, content_rect))])
+    mock_openpilot['plugin_bus_pub'].send.assert_called_once_with({'action': 'set_mode', 'mode': 'speedlimitd'})
+
+  def test_publishes_only_on_ui_mode_topic(self, overlay, mock_openpilot):
+    overlay._ensure_init()
+    topics = [c[0][0] for c in sys.modules['openpilot.selfdrive.plugins.plugin_bus'].PluginPub.call_args_list]
+    assert topics == ['speedlimit_mode_cmd_ui']
+
+  def test_tap_outside_ignored(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay)
+    overlay._ensure_init()
+    x, y, w, h = overlay._max_box(content_rect)
+    for px, py in [(800, 600), (x - 2, y + h / 2), (x + w + 2, y + h / 2), (x + w / 2, y + h + 2)]:
+      _frame(overlay, mock_openpilot, content_rect, taps=[_mouse_release(px, py)])
+    mock_openpilot['plugin_bus_pub'].send.assert_not_called()
+
+  def test_tap_on_stale_state_ignored(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, age=2.0)
+    overlay._ensure_init()
+    _frame(overlay, mock_openpilot, content_rect, taps=[_mouse_release(*self._center(overlay, content_rect))])
+    mock_openpilot['plugin_bus_pub'].send.assert_not_called()
+
+  def test_press_without_release_ignored(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay)
+    overlay._ensure_init()
+    ev = _mouse_release(*self._center(overlay, content_rect))
+    ev.left_released = False
+    _frame(overlay, mock_openpilot, content_rect, taps=[ev])
+    mock_openpilot['plugin_bus_pub'].send.assert_not_called()
+
+  def test_tap_zone_registered(self, overlay, mock_openpilot, content_rect, monkeypatch):
+    zones = MagicMock()
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.ui.onroad', MagicMock())
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.ui.onroad.overlay_zones', zones)
+    _set_state(overlay)
+    _frame(overlay, mock_openpilot, content_rect)
+    zones.register_rect_zone.assert_called_once_with(*overlay._max_box(content_rect))
+
+
+class TestDisengaged:
+  def test_disengaged_draws_dimmed_max(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, maxKph=88, maxLabel='VISION')
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
+    texts = _texts(sys.modules['raylib_nb'])
+    assert '88' in texts and 'VISION' in texts
+
+  def test_disengaged_max_is_dimmed(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, maxKph=88)
+    rl_mock = sys.modules['raylib_nb']
+    rl_mock.Color = MagicMock(side_effect=lambda r, g, b, a: (r, g, b, a))
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
+    by_text = {c[0][1]: c[0][5] for c in rl_mock.draw_text_ex.call_args_list}
+    assert by_text['88'][3] < 255
+
+  def test_engaged_does_not_redraw_number(self, overlay, mock_openpilot, content_rect):
+    """With cruise set the stock box shows MAX through the hook; only the label is ours."""
+    _set_state(overlay, maxKph=88)
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=True)
+    assert _texts(sys.modules['raylib_nb']) == ['OSM']
+
+  def test_disengaged_mph(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, maxKph=88)
+    mock_openpilot['ui_state'].is_metric = False
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
+    assert '55' in _texts(sys.modules['raylib_nb'])
+
+  def test_disengaged_manual_no_number(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, mode='manual', maxKph=0, maxLabel='MANUAL')
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
+    assert _texts(sys.modules['raylib_nb']) == ['MANUAL']
+
+  def test_disengaged_still_accepts_taps(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay)
+    overlay._ensure_init()
+    x, y, w, h = overlay._max_box(content_rect)
+    _frame(overlay, mock_openpilot, content_rect, taps=[_mouse_release(x + w / 2, y + h / 2)], cruise_set=False)
+    mock_openpilot['plugin_bus_pub'].send.assert_called_once_with({'action': 'set_mode', 'mode': 'manual'})
+
+  def test_cruise_flag_is_per_frame(self, overlay, mock_openpilot, content_rect):
+    """A frame with cruise set must not leak 'cruise set' into the next frame."""
+    _set_state(overlay)
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=True)
+    sys.modules['raylib_nb'].draw_text_ex.reset_mock()
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
+    assert '88' in _texts(sys.modules['raylib_nb'])
+
+
+class TestNoSign:
+  def test_no_sign_drawn(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay)
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
+    assert sys.modules['raylib_nb'].draw_circle.call_count == 0
+
+  def test_sign_code_removed(self, overlay):
+    for name in ('_draw_speed_limit_sign', '_show_sign_enabled', '_sign_geometry',
+                 '_source_label', 'SPEED_SIGN_RADIUS_METRIC'):
+      assert not hasattr(overlay, name), name
+
+  def test_param_removed_from_plugin_json(self):
+    import json
+    import pathlib
+    cfg = json.loads((pathlib.Path(__file__).parent.parent / 'plugin.json').read_text())
+    assert 'ShowSpeedLimitSign' not in cfg.get('params', {})
 
 
 class TestCurveSpeedToggleRow:

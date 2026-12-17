@@ -172,17 +172,8 @@ class DrivingLayout(Widget):
       )
       items.append(self._lane_centering)
 
-    # --- Speed Limit Sign (if speedlimitd plugin present) ---
+    # --- Road Info / OSM (if speedlimitd plugin present) ---
     if os.path.isdir(os.path.join(PLUGINS_DIR, 'speedlimitd')):
-      current = read_plugin_param('speedlimitd', 'ShowSpeedLimitSign') != '0'
-      self._speed_limit_sign = toggle_item(
-        "Speed Limit Sign",
-        "Show inferred speed limit sign on the driving HUD.",
-        current,
-        callback=self._on_speed_limit_sign,
-      )
-      items.append(self._speed_limit_sign)
-
       current_road = read_plugin_param('ui_mod', 'RoadInfoOverlay') != '0'
       self._road_info = toggle_item(
         "Road Info",
@@ -259,9 +250,6 @@ class DrivingLayout(Widget):
 
   def _on_pace_lift(self, state):
     write_plugin_param('pace_lift', 'PaceLiftEnabled', '1' if state else '0')
-
-  def _on_speed_limit_sign(self, state):
-    write_plugin_param('speedlimitd', 'ShowSpeedLimitSign', '1' if state else '0')
 
   def _on_road_info(self, state):
     write_plugin_param('ui_mod', 'RoadInfoOverlay', '1' if state else '0')

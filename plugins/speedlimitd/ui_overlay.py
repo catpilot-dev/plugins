@@ -1,264 +1,213 @@
-"""Speed limit sign overlay — renders Vienna-style speed limit sign on the HUD.
+"""MAX block overlay — the allowable maximum speed with its source label.
 
-Registered as a ui.render_overlay hook callback. Uses stock UI lib directly:
-  - raylib_nb for drawing primitives (circles, text)
-  - fonts.py shared helper for font access
-  - ui_state.sm for speedLimitState data
-  - plugin bus for tap-to-confirm toggle
+The stock MAX box (hud_renderer) shows the set speed. With speedlimitd running,
+the daemon publishes the MAX it wants shown in `speedLimitState` (maxKph, maxLabel,
+mode); this module:
+  - ui.hud_set_speed_override: puts maxKph in the stock box (cruise set only).
+  - ui.render_overlay: draws the source label (OSM / VISION / CURVE / MANUAL)
+    centred just under the box, draws a dimmed MAX over the stock "-" when cruise
+    is not set, and turns a tap on the box into a mode switch
+    (speedlimitd <-> manual) on plugin-bus topic `speedlimit_mode_cmd_ui`.
+
+State older than STATE_MAX_AGE_S (or missing) shows the stock block, no label,
+and ignores taps. All UI imports are lazy (inside the hooks).
 """
-import raylib_nb as rl
-from openpilot.system.ui.lib.application import gui_app, FontWeight
-from fonts import get_font, measure
+import time
 
-# Layout constants — sign diameter matches MAX block width, centered below it
-SPEED_SIGN_RADIUS_METRIC = 100    # diameter 200 = metric MAX width
-SPEED_SIGN_RADIUS_IMPERIAL = 86   # diameter 172 = imperial MAX width
-SPEED_SIGN_BORDER_RATIO = 0.1     # red ring = 1/10 diameter (Vienna Convention)
-SPEED_SIGN_GAP = 30               # vertical gap between MAX block bottom and sign top
-SPEED_SIGN_FONT_SIZE = 84
-SOURCE_LABEL_FONT_SIZE = 36       # source indicator below the sign
-SOURCE_LABEL_GAP = 12             # gap between sign bottom and label top
-
-# MAX block layout (mirrors hud_renderer.py UIConfig)
+# Stock MAX box geometry (mirrors hud_renderer.UIConfig / _draw_set_speed, rebase/v1.0)
 _MAX_X_OFFSET = 60
 _MAX_Y_OFFSET = 45
 _MAX_WIDTH_METRIC = 200
 _MAX_WIDTH_IMPERIAL = 172
 _MAX_HEIGHT = 204
+_NUMBER_Y = 77            # stock number row (y offset inside the box)
+_NUMBER_FONT_SIZE = 90
 
+LABEL_FONT_SIZE = 36
+LABEL_GAP = 10            # box bottom to label top
+STATE_MAX_AGE_S = 1.0     # one max-age for speedLimitState, same as every consumer
+KPH_TO_MPH = 0.621371
+_DIM_ALPHA_NUMBER = 120
+_DIM_ALPHA_LABEL = 150
 
-# Module-level state (initialized lazily on first render frame)
-# ui_state is lazily imported in _ensure_init to avoid circular import
-# when the plugin registry loads this module during ui_state.__init__.
+# Module-level state (initialised lazily on the first frame)
+rl = None
+gui_app = None
+get_font = None
+measure = None
 ui_state = None
 _font_bold = None
 _font_medium = None
-_speed_limit = 0.0
-_speed_limit_source = 2  # roadTypeInference default
-_inference_mode = ''       # 'osm' | 'gs_osm' | 'lane_count'
-_speed_limit_confirmed = False
-_tap_hold_until = 0.0  # Hold local confirmed state until this time (monotonic)
+
+_sl_sub = None
+_state = None             # newest speedLimitState dict
+_state_t = 0.0            # monotonic receipt time
+_cruise_set_frame = False  # the stock hook ran this frame => cruise is set
+_tap_pub = None
 
 
 def _ensure_init():
-  """Lazy init — imports deferred until first render frame."""
-  global _font_bold, _font_medium, ui_state
+  """Lazy init — imports deferred until the first hook call that draws."""
+  global rl, gui_app, get_font, measure, _font_bold, _font_medium, ui_state
   if _font_bold is None:
-    font_bold = get_font(FontWeight.BOLD)
+    import raylib_nb as _rl
+    from openpilot.system.ui.lib.application import gui_app as _gui_app, FontWeight
+    from fonts import get_font as _get_font, measure as _measure
+    font_bold = _get_font(FontWeight.BOLD)
     if font_bold is None:
       return  # fonts not ready yet — retry next frame
     from openpilot.selfdrive.ui.ui_state import ui_state as _ui_state
-    ui_state = _ui_state
+    rl, gui_app, get_font, measure, ui_state = _rl, _gui_app, _get_font, _measure, _ui_state
     _font_bold = font_bold
-    _font_medium = get_font(FontWeight.MEDIUM)
-    _ensure_tap_pub()  # create PUB socket early so ZMQ handshake completes before first tap
+    _font_medium = _get_font(FontWeight.MEDIUM)
+    _ensure_tap_pub()  # create PUB socket early so the ZMQ handshake completes before the first tap
 
 
-_sl_sub = None
-_sl_data = None
+def _ensure_tap_pub():
+  """Create the mode-command publisher eagerly (avoids slow-joiner loss on the first tap).
+  This process is the only publisher on speedlimit_mode_cmd_ui."""
+  global _tap_pub
+  if _tap_pub is None:
+    try:
+      from openpilot.selfdrive.plugins.plugin_bus import PluginPub
+      _tap_pub = PluginPub('speedlimit_mode_cmd_ui')
+    except Exception:
+      pass
 
 
-def _update_state():
-  """Read speedLimitState from plugin bus."""
-  global _speed_limit, _speed_limit_source, _speed_limit_confirmed, _inference_mode
-  global _sl_sub, _sl_data
-  import time
-
-  # Recreate sub if socket was recycled (speedlimitd restart deletes + rebinds)
+def _poll():
+  """Drain speedLimitState from the plugin bus; keep the newest and when it arrived."""
+  global _sl_sub, _state, _state_t
   import os
-  _sl_socket_path = '/tmp/plugin_bus/speedLimitState'
-  if _sl_sub is not None and not os.path.exists(_sl_socket_path):
+  path = '/tmp/plugin_bus/speedLimitState'
+  # Recreate the sub if the socket was recycled (speedlimitd restart deletes + rebinds)
+  if _sl_sub is not None and not os.path.exists(path):
     try:
       _sl_sub.close()
     except Exception:
       pass
     _sl_sub = None
-
-  if _sl_sub is None and os.path.exists(_sl_socket_path):
+  if _sl_sub is None and os.path.exists(path):
     try:
       from openpilot.selfdrive.plugins.plugin_bus import PluginSub
       _sl_sub = PluginSub(['speedLimitState'])
     except Exception:
       pass
-
   if _sl_sub is not None:
     try:
       msg = _sl_sub.drain('speedLimitState')
-      if msg is not None and isinstance(msg, tuple) and len(msg) == 2:
-        _, _sl_data = msg
+      if isinstance(msg, tuple) and len(msg) == 2 and isinstance(msg[1], dict):
+        _state, _state_t = msg[1], time.monotonic()
     except Exception:
       pass
 
-  if _sl_data is not None:
-    _speed_limit = _sl_data.get('speedLimit', 0)
-    _speed_limit_source = _sl_data.get('source', 2)
-    _inference_mode = _sl_data.get('inferenceMode', '')
-    if time.monotonic() >= _tap_hold_until:
-      _speed_limit_confirmed = _sl_data.get('confirmed', False)
+
+def _fresh():
+  """The newest speedLimitState if it is younger than STATE_MAX_AGE_S, else None."""
+  if _state is None or not (0.0 <= time.monotonic() - _state_t <= STATE_MAX_AGE_S):
+    return None
+  return _state
 
 
-def _sign_geometry(content_rect):
-  """Compute sign center (cx, cy) and radius, aligned to MAX block."""
-  is_metric = ui_state.is_metric
-  max_w = _MAX_WIDTH_METRIC if is_metric else _MAX_WIDTH_IMPERIAL
-  r = SPEED_SIGN_RADIUS_METRIC if is_metric else SPEED_SIGN_RADIUS_IMPERIAL
-  # MAX block x uses imperial width for centering offset
-  max_x = int(content_rect.x) + _MAX_X_OFFSET + (_MAX_WIDTH_IMPERIAL - max_w) // 2
-  cx = max_x + max_w // 2
-  max_bottom = int(content_rect.y) + _MAX_Y_OFFSET + _MAX_HEIGHT
-  cy = max_bottom + SPEED_SIGN_GAP + r
-  return cx, cy, r
-
-
-def _source_label() -> str:
-  """Which source produced the displayed limit: posted, sign-read, or inferred.
-
-  'gs_osm' maps to VISION deliberately — in that mode OSM supplies only the
-  road class while the number comes from the lane-count/road-type table. The
-  distinction drawn here is posted vs inferred, which is what makes the label
-  a useful on-road check: on a G/S expressway, OSM means the posted tag passed
-  the gate, VISION means it was rejected or absent.
-
-  YOLO cannot appear yet — speedlimitd's yolo_speed is a permanent 0 until
-  sign vision is wired. The branch is here so that work needs no UI change.
-  """
-  if _speed_limit_source == 1:
-    return 'YOLO'
-  if _speed_limit_source == 2 and _inference_mode == 'osm':
-    return 'OSM'
-  return 'VISION'
-
-
-def _draw_speed_limit_sign(content_rect):
-  """Draw Vienna-style speed limit sign (red circle, white fill, black number).
-
-  50% opacity when unconfirmed (suggestion), 100% when confirmed (active).
-  Source indicator below the sign: "OSM" / "YOLO" / "VISION".
-  """
-  cx, cy, r = _sign_geometry(content_rect)
-
-  # Register interactive zone so tapping sign doesn't toggle sidebar
+def _max_kph(state) -> int:
   try:
-    from openpilot.selfdrive.ui.onroad.overlay_zones import register_circle_zone
-    register_circle_zone(cx, cy, r)
-  except ImportError:
-    pass
-  alpha = 255 if _speed_limit_confirmed else 128
-
-  # Red outer ring
-  rl.draw_circle(cx, cy, r, rl.Color(220, 30, 30, alpha))
-
-  # White inner fill (border = 1/10 diameter per Vienna Convention)
-  border = r * SPEED_SIGN_BORDER_RATIO * 2
-  rl.draw_circle(cx, cy, r - border, rl.Color(255, 255, 255, alpha))
-
-  # Speed number (black)
-  speed_text = str(round(_speed_limit))
-  text_color = rl.Color(0, 0, 0, alpha)
-  text_size = measure(_font_bold, speed_text, SPEED_SIGN_FONT_SIZE)
-  rl.draw_text_ex(
-    _font_bold,
-    speed_text,
-    rl.Vector2(cx - text_size.x / 2, cy - text_size.y / 2),
-    SPEED_SIGN_FONT_SIZE,
-    0,
-    text_color,
-  )
-
-  # Source indicator, centred below the sign. Full-opacity white regardless of
-  # the sign's confirmed alpha — it is a diagnostic readout, and legibility
-  # over a bright camera feed matters more than matching the sign's
-  # suggestion/active semantics.
-  label = _source_label()
-  label_size = measure(_font_medium, label, SOURCE_LABEL_FONT_SIZE)
-  rl.draw_text_ex(
-    _font_medium,
-    label,
-    rl.Vector2(cx - label_size.x / 2, cy + r + SOURCE_LABEL_GAP),
-    SOURCE_LABEL_FONT_SIZE,
-    0,
-    rl.Color(255, 255, 255, 255),
-  )
+    return int(state.get('maxKph', 0))
+  except (TypeError, ValueError):
+    return 0
 
 
-_tap_pub = None
+def _display_text(kph: int, is_metric: bool) -> str:
+  return str(kph if is_metric else round(kph * KPH_TO_MPH))
 
 
-def _ensure_tap_pub():
-  """Eagerly create the tap command publisher so ZMQ subscription handshake
-  completes before the user ever taps (avoids slow-joiner message loss)."""
-  global _tap_pub
-  if _tap_pub is None:
-    try:
-      from openpilot.selfdrive.plugins.plugin_bus import PluginPub
-      _tap_pub = PluginPub('speedlimit_cmd_ui')
-    except Exception:
-      pass
+def _label(state) -> str:
+  if state.get('mode') == 'manual':
+    return 'MANUAL' if state.get('maxLabel') != 'CURVE' else 'CURVE'
+  return state.get('maxLabel') or 'MANUAL'
 
 
-def _handle_tap(content_rect):
-  """Check for tap on speed limit sign — toggle confirmed state via plugin bus."""
-  global _speed_limit_confirmed, _tap_hold_until
-  cx, cy, r = _sign_geometry(content_rect)
+def _max_box(content_rect):
+  """(x, y, w, h) of the stock MAX box — identical to hud_renderer._draw_set_speed."""
+  w = _MAX_WIDTH_METRIC if ui_state.is_metric else _MAX_WIDTH_IMPERIAL
+  x = int(content_rect.x) + _MAX_X_OFFSET + (_MAX_WIDTH_IMPERIAL - w) // 2
+  y = int(content_rect.y) + _MAX_Y_OFFSET
+  return x, y, w, _MAX_HEIGHT
+
+
+def _draw_centered(font, text, cx, y, size, color):
+  width = measure(font, text, size).x
+  rl.draw_text_ex(font, text, rl.Vector2(cx - width / 2, y), size, 0, color)
+
+
+def _draw_dimmed_max(state, box):
+  """Cruise not set: stock shows '-'; cover it and show MAX dimmed."""
+  x, y, w, h = box
+  rl.draw_rectangle_rounded(rl.Rectangle(x + 12, y + _NUMBER_Y - 4, w - 24, 100), 0.3, 10, rl.Color(10, 10, 10, 235))
+  text = _display_text(_max_kph(state), ui_state.is_metric)
+  _draw_centered(_font_bold, text, x + w / 2, y + _NUMBER_Y, _NUMBER_FONT_SIZE,
+                 rl.Color(255, 255, 255, _DIM_ALPHA_NUMBER))
+
+
+def _handle_tap(state, box):
+  """A tap inside the MAX box asks the daemon for the opposite mode (idempotent set_mode)."""
+  x, y, w, h = box
   for ev in gui_app.mouse_events:
     if not ev.left_released:
       continue
-    dx = ev.pos.x - cx
-    dy = ev.pos.y - cy
-    if dx * dx + dy * dy <= r * r:
-      import time
-      _speed_limit_confirmed = not _speed_limit_confirmed
-      _tap_hold_until = time.monotonic() + 2.0  # hold local state until speedlimitd catches up
+    if x <= ev.pos.x <= x + w and y <= ev.pos.y <= y + h:
+      mode = 'manual' if state.get('mode') != 'manual' else 'speedlimitd'
       if _tap_pub is not None:
         try:
-          _tap_pub.send({'action': 'toggle_confirm'})
+          _tap_pub.send({'action': 'set_mode', 'mode': mode})
         except Exception:
           pass
       break
 
 
 def on_state_subscriptions(services):
-  """Hook callback for ui.state_subscriptions (no-op, speedLimitState moved to plugin_bus)."""
+  """Hook callback for ui.state_subscriptions (no-op, speedLimitState is on the plugin bus)."""
   return services
 
 
 def on_hud_set_speed_override(default, max_color, set_speed_color, set_speed, is_metric):
-  """Hook callback for ui.hud_set_speed_override.
+  """Hook callback for ui.hud_set_speed_override (called only while cruise is set).
 
-  MAX block always shows user's set cruise speed. Speed limit info is
-  shown in the speed limit sign overlay instead.
-  """
-  return default
-
-
-def _show_sign_enabled():
-  """Check ShowSpeedLimitSign param (cached, refreshed lazily)."""
-  global _show_sign_cache, _show_sign_check_time
-  import time
-  now = time.monotonic()
-  if not hasattr(_show_sign_enabled, '_cache_until') or now > _show_sign_enabled._cache_until:
-    import os
-    val = None
-    try:
-      param_path = '/data/plugins/speedlimitd/data/ShowSpeedLimitSign'
-      if os.path.isfile(param_path):
-        val = open(param_path).read().strip()
-    except Exception:
-      pass
-    _show_sign_enabled._value = val != '0'
-    _show_sign_enabled._cache_until = now + 2.0  # re-check every 2s
-  return _show_sign_enabled._value
+  Fresh state with maxKph > 0: the stock box shows MAX. Otherwise stock."""
+  global _cruise_set_frame
+  _cruise_set_frame = True
+  _poll()
+  state = _fresh()
+  if state is None or _max_kph(state) <= 0:
+    return default
+  return {'set_speed_text': _display_text(_max_kph(state), is_metric)}
 
 
 def on_render_overlay(default, content_rect):
   """Hook callback for ui.render_overlay. Called each frame inside scissor mode."""
+  global _cruise_set_frame
+  cruise_set, _cruise_set_frame = _cruise_set_frame, False
   _ensure_init()
-  _update_state()
+  if rl is None:
+    return None
+  _poll()
+  state = _fresh()
+  if state is None:
+    return None
 
-  if _speed_limit > 0 and _show_sign_enabled():
-    _draw_speed_limit_sign(content_rect)
-    _handle_tap(content_rect)
+  box = _max_box(content_rect)
+  try:
+    from openpilot.selfdrive.ui.onroad.overlay_zones import register_rect_zone
+    register_rect_zone(*box)   # a tap on the box must not toggle the sidebar
+  except ImportError:
+    pass
 
+  if not cruise_set and _max_kph(state) > 0:
+    _draw_dimmed_max(state, box)
+  alpha = 255 if cruise_set else _DIM_ALPHA_LABEL
+  x, y, w, h = box
+  _draw_centered(_font_medium, _label(state), x + w / 2, y + h + LABEL_GAP, LABEL_FONT_SIZE,
+                 rl.Color(255, 255, 255, alpha))
+  _handle_tap(state, box)
   return None
 
 

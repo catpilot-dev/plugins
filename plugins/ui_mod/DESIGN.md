@@ -38,9 +38,8 @@ installed/removed plugins appear). The rows, in order:
    control.
 2. **Lane Centering in Turns** — if `lane_centering` present; toggles
    `LaneCenteringEnabled`.
-3. **Speed Limit Sign**, **Road Info**, **OSM Data Integration** — if
-   `speedlimitd` present; toggle `speedlimitd`'s `ShowSpeedLimitSign` and
-   `OsmDataIntegration`, and ui_mod's own `RoadInfoOverlay`. The OSM toggle
+3. **Road Info**, **OSM Data Integration** — if
+   `speedlimitd` present; toggle `speedlimitd`'s `OsmDataIntegration`, and ui_mod's own `RoadInfoOverlay`. The OSM toggle
    can add a conditional missing-tiles warning row directly under it — see
    below.
 4. **Look Ahead Steering** — if `look_ahead` present; toggles
@@ -213,7 +212,6 @@ ui_mod's **own** param is a file in its data dir
 |---|---|---|
 | `RoadInfoOverlay` | ui_mod data dir | Road-name overlay on/off (default off) |
 | `LaneCenteringEnabled` | lane_centering data dir | Lane Centering toggle |
-| `ShowSpeedLimitSign` | speedlimitd data dir | Speed-limit sign toggle |
 | `OsmDataIntegration` | speedlimitd data dir | OSM-as-base-speed toggle; ui_mod reads/writes it like any other cross-plugin toggle — the region-resolved default and freshness/priority logic live entirely in speedlimitd |
 | `OsmTilesMissing` | speedlimitd data dir, **write-owned by speedlimitd** | Missing-offline-tiles flag consumed by `_osm_tiles_missing()` for the warning row; ui_mod only ever reads it, never writes it |
 | `LookAheadEnabled` | look_ahead data dir | Look Ahead Steering toggle |
