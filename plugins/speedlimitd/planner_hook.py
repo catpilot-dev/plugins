@@ -71,6 +71,14 @@ _prev_target_ms = None  # previous tick's raw target, to detect a fresh drop
 _was_manual = False   # last valid tick was manual mode: the next speedlimitd tick anchors at v_ego
 _after_gas = False    # a gas press ended: re-anchor the ceiling at v_ego on the next tick
 
+# Output guard: continuity of OUR raised output (see _guard_output).
+_gd_ms = None         # guarded output while it descends (None = guard idle)
+_gd_rate = 0.0
+_prev_out_ms = None   # previous tick's output
+_prev_vin_ms = None   # previous tick's incoming set speed
+_out_slope = 0.0      # previous tick's output slope (m/s2)
+_gd_last_t = None
+
 # Lead-override state.
 _lead_q_s = 0.0          # continuous qualifying time (s)
 _lead_on = False         # override active (entered the debounce, not yet released)
@@ -236,6 +244,40 @@ def _gas_pressed(sm) -> bool:
     return False
 
 
+def _guard_output(out, v_cruise, now, hard, enabled=True):
+  """Continuity of the raised output. While the planner raises above the set speed (a MAX
+  above it, a lead override), ANY transition that lowers the output — tap / RESUME / stalk
+  latch to manual, stale state, heartbeat loss, a lead release — must descend, not step.
+  So when the previous output was above the previous set speed (ours, not the driver's) and
+  this tick would drop it by more than the descent rate allows, hold the previous output
+  and let it come down on the jerk-limited ceiling profile (CEIL_A_DOWN / CEIL_J_DOWN),
+  starting from its last slope. Anchored at the previous output, not v_ego: the setpoint
+  stays continuous (a car below it just sees the cap come down to it); v_ego-anchoring
+  would itself be a step. `hard` (curve / safety cap, or None) is never held above:
+  those stay immediate. A driver's own set-speed step is not ours and is not guarded."""
+  global _gd_ms, _gd_rate, _prev_out_ms, _prev_vin_ms, _out_slope, _gd_last_t
+  dt = min(max(now - _gd_last_t, 0.0), CEIL_DT_MAX) if _gd_last_t is not None else 0.0
+  _gd_last_t = now
+  final = out
+  if enabled:
+    if _gd_ms is None and _prev_out_ms is not None and _prev_vin_ms is not None \
+        and _prev_out_ms > _prev_vin_ms + 1e-6 and out < _prev_out_ms - CEIL_A_DOWN * dt - 1e-6:
+      _gd_ms, _gd_rate = _prev_out_ms, min(0.0, max(-CEIL_A_DOWN, _out_slope))
+    if _gd_ms is not None:
+      g, r = _advance_ceiling(_gd_ms, _gd_rate, out, dt)
+      if hard is not None and g > hard:
+        g, r = hard, 0.0
+      if g <= out + 1e-9:
+        _gd_ms, _gd_rate = None, 0.0
+      else:
+        _gd_ms, _gd_rate, final = g, r, g
+  else:
+    _gd_ms, _gd_rate = None, 0.0
+  _out_slope = (final - _prev_out_ms) / dt if (_prev_out_ms is not None and dt > 0) else 0.0
+  _prev_out_ms, _prev_vin_ms = final, v_cruise
+  return final
+
+
 def _reset_all():
   """Clear the ceiling and the lead override. Clearing the ceiling means the
   next valid limit is applied immediately rather than ramped from a stale value."""
@@ -261,7 +303,10 @@ def on_v_cruise(v_cruise, v_ego, sm):
         'leadKph': round(_lead_kph(sm), 1), 'safetyCap': 0, 'safetyBound': False,
         'maxKph': 0, 'maxLabel': '', 'mode': '', 'raiseAllowed': False}
 
-  def _emit(out, state):
+  hard = [None]    # a curve / safety cap bounding this tick's output: never held above by the guard
+
+  def _emit(out, state, guard=True):
+    out = _guard_output(out, v_cruise, time.monotonic(), hard[0], enabled=guard)
     tl['state'] = state
     tl['vCruiseOut'] = round(out * KPH, 1)
     tl['capActive'] = out < v_cruise - 1e-9
@@ -296,9 +341,10 @@ def on_v_cruise(v_cruise, v_ego, sm):
     _reset_all()
     _was_manual = True
     if _gas_pressed(sm):
-      return _emit(v_cruise, 'gas')
+      return _emit(v_cruise, 'gas', guard=False)
     if max_label == 'CURVE' and max_kph > 0:
       out = min(v_cruise, max_kph * CV.KPH_TO_MS)
+      hard[0] = max_kph * CV.KPH_TO_MS
       return _emit(out, 'capped' if out < v_cruise - 1e-9 else 'manual')
     return _emit(v_cruise, 'manual')
 
@@ -319,6 +365,8 @@ def on_v_cruise(v_cruise, v_ego, sm):
   # A curve cap (CURVE label or a safety-capped tick) is assigned directly: a
   # tightening curve cannot wait out a 24 s ramp.
   direct = max_label == 'CURVE' or bool(safety_capped)
+  if direct:
+    hard[0] = target_ms
   gas = _gas_pressed(sm)
 
   # Advance the jerk-limited ceiling toward the target. This runs before the
@@ -368,7 +416,7 @@ def on_v_cruise(v_cruise, v_ego, sm):
   if gas:
     _after_gas = True
     _clear_lead()
-    return _emit(v_cruise, 'gas')
+    return _emit(v_cruise, 'gas', guard=False)
   _after_gas = False
 
   # Lead override (debounced, VISION only). Qualifying = a VISION MAX that is not
@@ -416,6 +464,8 @@ def on_v_cruise(v_cruise, v_ego, sm):
   if cap_ms is not None and _ceiling_ms > cap_ms:
     _ceiling_ms, _ceiling_rate = cap_ms, 0.0
     tl['safetyBound'] = True
+  if cap_ms is not None:
+    hard[0] = cap_ms if hard[0] is None else min(hard[0], cap_ms)
 
   # Override output (decision C): follow the lead, never faster than it — the
   # lead's LAST speed (held through the hold) — and never below the ceiling; bounded

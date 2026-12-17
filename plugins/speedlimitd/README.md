@@ -65,8 +65,9 @@ Two things you control while driving:
   maximum speed for the road and openpilot's set speed follows it. In *manual*
   mode the set speed is yours alone (only a curve slow-down can still cap it) and
   the label reads **MANUAL**. Pressing + or − on the steering-wheel
-  stalk switches to manual, starting from the MAX you were looking at (MAX 88 and
-  one press gives 89). The mode you pick stays until you change it again — even if
+  stalk switches to manual. Every switch to manual (tap, RESUME or stalk) starts at your
+  current speed, rounded to the display unit; a stalk press then steps from it (at
+  90 km/h one press gives 91). The mode you pick stays until you change it again — even if
   speedlimitd restarts during the drive; a new drive starts in speedlimitd mode. It is shown whether or not cruise is set: with cruise off, MAX appears dimmed
   in the box and the box still takes taps.
 - **Who slows the car for curves.** openpilot 1.0 has its own curve slow-down

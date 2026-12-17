@@ -2,7 +2,7 @@
 
 ## Quick Reference
 
-- **22 hook call sites** in catpilot (selfdrive + system) on openpilot 1.0, plus plugin-dispatched hooks (see below)
+- **24 hook call sites** in catpilot (selfdrive + system) on openpilot 1.0, plus plugin-dispatched hooks (see below)
 - **Zero overhead** when no plugins registered (~50ns per call)
 - **Fail-safe**: plugin exceptions revert to default value, log error, skip remaining plugins
 - **Lazy loading**: each process loads plugins on first `hooks.run()` call
@@ -22,6 +22,8 @@ call site exists but no current plugin registers on it.
 | `controls.curvature_correction` | `openpilot/selfdrive/controls/controlsd.py` | lane_keeping | `(curvature, model_v2, v_ego, lane_changing, lat_delay=) → curvature` |
 | `controls.post_actuators` | `openpilot/selfdrive/controls/controlsd.py` | bmw_e9x_e8x | `(None, actuators, CS, long_plan) → None` (void) |
 | `car.cruise_initialized` | `openpilot/selfdrive/car/card.py` | bmw_e9x_e8x | `(None, v_cruise_helper, CS_prev) → None` (void) |
+| `car.v_cruise_update` | `openpilot/selfdrive/car/card.py` | speedlimitd | `(None, v_cruise_helper, CS, enabled, prev_enabled) → None` (void). Runs BEFORE the stock set-speed step (`update_v_cruise`): a callback may seed `v_cruise_helper.v_cruise_kph` / `v_cruise_cluster_kph`, and a button press then steps from the seeded value. speedlimitd seeds its MAX while engaged |
+| `car.v_cruise_updated` | `openpilot/selfdrive/car/card.py` | speedlimitd | `(None, v_cruise_helper, CS, enabled, prev_enabled) → None` (void). Runs AFTER the stock step and after `car.cruise_initialized`, before `CS.vCruise` is written: a callback sees the stock result and may amend the helper. speedlimitd uses it to notice a driver change of its seeded set speed |
 | `selfdrived.events_filter` | `openpilot/selfdrive/selfdrived/selfdrived.py` | bmw_e9x_e8x | `(None, events, CS, CS_prev, enabled) → None` (void). bmw_e9x_e8x also uses it to strip 1.0's `startupCruiseCanceled` |
 | `selfdrived.not_running_filter` | `openpilot/selfdrive/selfdrived/selfdrived.py` | c3_compat | `(not_running, ) → subset of not_running` (frozenset; anything else is ignored) |
 

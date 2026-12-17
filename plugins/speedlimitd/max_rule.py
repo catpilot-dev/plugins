@@ -8,6 +8,7 @@ publishes the result in speedLimitState (maxKph / maxLabel).
 Spec: docs/superpowers/specs/2026-12-17-speedlimitd-max-block-design.md
 """
 import math
+from collections import deque
 
 # A VISION limit change (rise or dip) must hold this long before it is applied.
 # Sized from the published limit of routes 5a0..5ba (6.4 h, 802 VISION changes,
@@ -54,31 +55,50 @@ def compute_max(mode: str, road_limit_kph: float, road_label: str, safety_capped
 class VisionHold:
   """Steadiness gate for the road limit.
 
-  OSM values pass at once. A VISION value (and any change to or from the
-  currently applied (limit, label) that involves VISION) is returned only after
-  the new value has held continuously for hold_s; a flicker that reverts, or a
-  different candidate, restarts the wait. The first value ever seen is applied
-  immediately (nothing to hold against)."""
+  OSM values pass at once. A VISION limit is applied only once the raw value has stayed
+  on ONE side of the applied value for hold_s: a drop applies when the raw has been
+  continuously BELOW the applied value that long (the highest raw seen in that window is
+  applied); a rise when it has been continuously ABOVE (the lowest raw seen). So a staircase
+  80 -> 70 -> 60 is applied hold_s after it first went below, and a flicker that returns to
+  the applied value, however brief, restarts the wait. A VISION label over an applied OSM
+  value of the same limit is held the same way. The first value ever seen is applied
+  immediately (nothing to hold against).
+
+  (An earlier rule restarted the wait on every NEW candidate; on routes 5a0..5ba that left
+  the applied limit above the raw guess for up to 16 s.)"""
 
   def __init__(self, hold_s: float = VISION_HOLD_S):
     self.hold_s = hold_s
     self._applied: tuple[float, str] | None = None
-    self._cand: tuple[float, str] | None = None
-    self._cand_since = 0.0
+    self._hist: deque = deque()          # (t, limit, label) since the last OSM / reset
+
+  def _run(self, pred, agg):
+    """(start_t, aggregate) of the newest unbroken run of entries satisfying pred."""
+    start, val = None, None
+    for t, lim, lab in reversed(self._hist):
+      if lab != 'VISION' or not pred(lim):
+        break
+      start = t
+      val = lim if val is None else agg(val, lim)
+    return start, val
 
   def update(self, limit_kph: float, label: str, now: float) -> tuple[float, str]:
-    new = (limit_kph, label)
     if self._applied is None or label == 'OSM':
-      self._applied = new
-      self._cand = None
-      return new
-    if new == self._applied:
-      self._cand = None
+      self._applied = (limit_kph, label)
+      self._hist.clear()
       return self._applied
-    if new != self._cand:
-      self._cand = new
-      self._cand_since = now
-    if now - self._cand_since >= self.hold_s - 1e-9:
-      self._applied = new
-      self._cand = None
+    self._hist.append((now, limit_kph, label))
+    while self._hist and now - self._hist[0][0] > 4.0 * self.hold_s + 10.0:
+      self._hist.popleft()
+    a_lim, a_lab = self._applied
+    if limit_kph < a_lim:
+      start, val = self._run(lambda v: v < a_lim, max)
+    elif limit_kph > a_lim:
+      start, val = self._run(lambda v: v > a_lim, min)
+    elif a_lab != label:                 # same limit, OSM -> VISION
+      start, val = self._run(lambda v: v == a_lim, max)
+    else:
+      return self._applied
+    if start is not None and now - start >= self.hold_s - 1e-9:
+      self._applied = (val, 'VISION')
     return self._applied

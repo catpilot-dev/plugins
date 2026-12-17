@@ -467,11 +467,19 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
 - **manual mode:** MAX is the driver's own set speed (`maxKph` 0); only a curve cap
   below the set speed shows, as `CURVE`, in both modes.
 - **Steadiness.** An `OSM` limit change applies at once. A `VISION` change, up or
-  down, applies only after it has held continuously for `VISION_HOLD_S = 4.5 s`
-  (`VisionHold`; the first value ever seen applies immediately). Sized on routes
+  down, applies only after the raw value has stayed on one side of the applied value for
+  `VISION_HOLD_S = 4.5 s` (`VisionHold`): a drop once it was continuously below (the
+  highest raw seen in that window is applied), a rise once continuously above (the
+  lowest); a staircase 80 -> 70 -> 60 applies 4.5 s after it first went below, and a
+  flicker back to the applied value restarts the wait. The first value ever seen applies
+  immediately. Sized on routes
   5a0-5ba: 4.5 s removes 93 % of VISION flickers that returned within 5 s.
 - **Drops** are gentle: the planner descends to a lower MAX at
-  `CEIL_A_DOWN = 0.5` m/s² (below); curve caps are assigned directly.
+  `CEIL_A_DOWN = 0.5` m/s² (below); curve caps are assigned directly. The same holds for
+  every other transition that lowers an output that was above the set speed (stale
+  state, heartbeat loss, a lead release, a switch to manual with a lower set speed): an
+  output guard (`_guard_output`) anchors at the previous output and descends on the
+  jerk-limited profile, never a one-tick step (curve / safety caps stay immediate).
 - `gs_osm` (expressway promote) keeps mapping to the `VISION` label.
 
 ## Enforcement (`planner_hook.on_v_cruise`)
@@ -584,9 +592,13 @@ follows it. Key rules:
   `set_mode` manual on `speedlimit_mode_cmd_car`). Changes are debounced 1 s and never
   happen on a limit change or disengage. A daemon restart within the same onroad
   session restores the mode (persisted with the session id); a new drive starts in
-  speedlimitd. A switch to manual starts at MAX: the card hook keeps openpilot's set
-  speed equal to MAX while in speedlimitd mode, so a stalk press steps from it
-  (MAX 88 + press = 89).
+  speedlimitd. A switch to manual starts at the current speed (user, 2026-12-17): in
+  speedlimitd mode, while engaged, the card hook keeps openpilot's set speed equal to
+  MAX; on a tap / RESUME (the daemon reports manual with a newer `maxSeq`) it seeds
+  vEgo, rounded to the display unit, once; on a stalk press it seeds vEgo before the
+  stock step (vEgo 90 + press = 91) and then asks for manual. Not while disengaged (the
+  stock box would show MAX as set) and not when cruise is unavailable; only a set speed
+  inside the stock range counts as a driver change (DSC off sets 255).
 
 **Safety-cap bound (2026-11-12, kept).** The daemon publishes `safetyCap`, the
 lowest safety-class candidate, even when a guessed limit is lower than it. With

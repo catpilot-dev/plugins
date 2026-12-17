@@ -103,13 +103,74 @@ class TestVisionHold:
     assert h.update(60, 'VISION', 8.5) == (60, 'VISION')
     assert h.update(60, 'VISION', 20.0) == (60, 'VISION')
 
-  def test_candidate_change_restarts_the_hold(self):
+  def test_rise_applies_the_lowest_raw_seen_in_the_window(self):
+    """Gate 2: the window is 'continuously ABOVE the applied value', not 'the same candidate':
+    a rise through 80 then 100 applies the lowest seen once it has held above for hold_s."""
     h = mr.VisionHold(3.0)
     h.update(60, 'VISION', 0.0)
     h.update(80, 'VISION', 1.0)
-    assert h.update(100, 'VISION', 3.5) == (60, 'VISION')   # 80 never held 3 s
-    assert h.update(100, 'VISION', 6.4) == (60, 'VISION')
-    assert h.update(100, 'VISION', 6.5) == (100, 'VISION')
+    assert h.update(100, 'VISION', 3.5) == (60, 'VISION')
+    assert h.update(100, 'VISION', 3.9) == (60, 'VISION')
+    assert h.update(100, 'VISION', 4.0) == (80, 'VISION')      # above 60 continuously since 1.0: lowest seen = 80
+
+  def test_drop_applies_the_highest_raw_seen_in_the_window(self):
+    h = mr.VisionHold(3.0)
+    h.update(100, 'VISION', 0.0)
+    h.update(80, 'VISION', 1.0)
+    h.update(60, 'VISION', 2.0)
+    assert h.update(60, 'VISION', 3.9) == (100, 'VISION')
+    assert h.update(60, 'VISION', 4.0) == (80, 'VISION')       # below 100 continuously since 1.0: highest seen = 80
+
+  def test_staircase_drop_applies_after_hold(self):
+    """80 -> 70 -> 60, steps 2 s apart: the first value below applies hold_s after the raw first
+    went below (not after the LAST step), then 60 hold_s after it went below 70."""
+    h = mr.VisionHold(3.0)
+    h.update(80, 'VISION', 0.0)
+    out = {}
+    for k in range(0, 121):
+      t = k * 0.1
+      raw = 80 if t < 2.0 else (70 if t < 4.0 else 60)
+      out[round(t, 1)] = h.update(raw, 'VISION', t)
+    assert out[4.9] == (80, 'VISION')
+    assert out[5.0] == (70, 'VISION')            # first below at t=2.0; window max = 70
+    assert out[6.9] == (70, 'VISION')
+    assert out[7.0] == (60, 'VISION')            # below 70 since t=4.0
+    assert out[12.0] == (60, 'VISION')
+
+  def test_staircase_rise_applies_after_hold(self):
+    h = mr.VisionHold(3.0)
+    h.update(60, 'VISION', 0.0)
+    out = {}
+    for k in range(0, 121):
+      t = k * 0.1
+      raw = 60 if t < 2.0 else (70 if t < 4.0 else 80)
+      out[round(t, 1)] = h.update(raw, 'VISION', t)
+    assert out[4.9] == (60, 'VISION')
+    assert out[5.0] == (70, 'VISION')
+    assert out[7.0] == (80, 'VISION')
+
+  def test_applied_never_lags_a_steady_raw_by_more_than_the_hold(self):
+    """Any steady raw value is applied at most hold_s after it started, however the path got there."""
+    h = mr.VisionHold(3.0)
+    t = 0.0
+    h.update(100, 'VISION', t)
+    for raw in (90, 70, 95, 50, 60, 40):                       # a jittery descent: no value steady 3 s
+      for _ in range(10):
+        t += 0.2
+        h.update(raw, 'VISION', t)
+    for _ in range(40):
+      t += 0.1
+      out = h.update(40, 'VISION', t)
+    assert out == (40, 'VISION')
+
+  def test_equal_value_resets_both_windows(self):
+    h = mr.VisionHold(3.0)
+    h.update(60, 'VISION', 0.0)
+    h.update(80, 'VISION', 1.0)
+    h.update(60, 'VISION', 3.5)                                 # back to the applied value
+    assert h.update(80, 'VISION', 4.0) == (60, 'VISION')
+    assert h.update(80, 'VISION', 6.9) == (60, 'VISION')
+    assert h.update(80, 'VISION', 7.0) == (80, 'VISION')
 
   def test_osm_change_immediate(self):
     h = mr.VisionHold(3.0)
