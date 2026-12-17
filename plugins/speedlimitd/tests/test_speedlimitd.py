@@ -1330,6 +1330,51 @@ class TestMeasuredCurvatureApexWiring:
     assert mw.curvature_cap == 30  # virtual apex point bound and floored
 
 
+class TestApexGateAtStandstill:
+  """Route 5bb (2026-12-17): at a stop the localizer's yaw noise (median 0.002, p99 0.013 rad/s) over
+  max(v, 0.1) is a "curvature" of ~0.02 - cap 30, label CURVE at every traffic light. The measured
+  apex term is gated below 2 m/s; the model-path cap and the reactive cap are untouched."""
+  _model = TestMeasuredCurvatureApexWiring._model
+  _mw = TestMeasuredCurvatureApexWiring._mw
+
+  def _tick(self, sld, model, yaw, v_dm):
+    mw = self._mw(sld)
+    lp = MagicMock()
+    lp.angularVelocityDevice.valid = True
+    lp.angularVelocityDevice.z = yaw
+    lp.velocityDevice.valid = True
+    lp.velocityDevice.x = v_dm
+    sm = MagicMock()
+    sm.updated = {'modelV2': True, 'gpsLocationExternal': False, 'deviceMotion': True}
+    sm.update = MagicMock()
+    sm.__getitem__ = MagicMock(side_effect=lambda k: model if k == 'modelV2' else (lp if k == 'deviceMotion' else MagicMock()))
+    mw.sm = sm
+    mw.lane_count_stable = 4
+    mw.update()
+    return mw
+
+  def test_standstill_yaw_noise_gives_no_curve_cap_and_no_curve_label(self, sld):
+    mw = self._tick(sld, self._model(0.0, 20.0, 50.0), yaw=0.013, v_dm=0.3)
+    assert mw.curvature_cap == 0
+    p = mw._sl_pub.send.call_args[0][0]
+    assert p['safetyCap'] == 0 and p['maxLabel'] != 'CURVE' and p['curvatureCap'] == 0
+
+  def test_just_below_the_gate_no_apex_term_at_the_gate_it_is_back(self, sld):
+    model = self._model(0.0, 20.0, 50.0)
+    assert self._tick(sld, model, yaw=0.6, v_dm=1.9).curvature_cap == 0     # kappa 0.32, but v < 2 m/s
+    assert self._tick(sld, model, yaw=0.12, v_dm=2.0).curvature_cap == 30   # kappa 0.06 at 2 m/s: applies
+
+  def test_a_genuine_low_speed_model_turn_still_caps(self, sld):
+    """A path-predicted turn (yaw 0.3 rad/s at 6 m/s, kappa 0.05 -> floor 30) caps even at v_meas 0.3."""
+    mw = self._tick(sld, self._model(0.30, 6.0, 5.0), yaw=0.013, v_dm=0.3)
+    assert mw.curvature_cap == 30
+
+  def test_the_five_to_forty_kph_behaviour_is_unchanged(self, sld):
+    """3 m/s (11 km/h): the apex term is on, as before."""
+    mw = self._tick(sld, self._model(0.0, 20.0, 50.0), yaw=0.15, v_dm=3.0)    # kappa 0.05
+    assert mw.curvature_cap == 30
+
+
 class TestCurvatureCapEnforcementVsDisplay:
   """self.curvature_cap is the RAW enforcement value; only the published/
   displayed limit is snapped to a standard speed (review fix)."""

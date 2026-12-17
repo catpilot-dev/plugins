@@ -351,6 +351,11 @@ TIGHT_CURVE_FACTOR = 0.75  # a_y target derate at hairpin-class curvature. Route
 
 # Curvature below this is a straight road (~330 m radius); the vision curve
 # cap's gate.
+KAPPA_MEAS_MIN_V = 2.0   # m/s (7.2 km/h): the measured-apex term |yaw|/v is only meaningful above this.
+                         # Route 5bb (2026-12-17): at a stop the localizer's yaw noise (median 0.002,
+                         # p99 0.013 rad/s) over max(v, 0.1) read as kappa ~0.02 -> cap 30 and a CURVE
+                         # label at every traffic light (505 of 556 stop samples, 489 from this term
+                         # alone). The model-path cap and the reactive cap are not gated.
 CURVE_GATE_KAPPA = 0.003
 
 
@@ -1384,7 +1389,8 @@ class SpeedLimitMiddleware:
         if getattr(av, 'valid', True) and getattr(vd, 'valid', True):
           v_ego_meas = abs(float(vd.x))
           a_y_meas = v_ego_meas * float(av.z)
-          kappa_meas = abs(float(av.z)) / max(v_ego_meas, 0.1)
+          if v_ego_meas >= KAPPA_MEAS_MIN_V:
+            kappa_meas = abs(float(av.z)) / v_ego_meas
       except Exception:
         a_y_meas = None
         v_ego_meas = 0.0
