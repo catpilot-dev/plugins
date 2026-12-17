@@ -24,9 +24,10 @@ and drive stats, and the extra Settings panels.
 
 - If enabled, the current **road name / highway ref** shows at the bottom of
   the screen (read from the speed-limit plugin).
-- openpilot 1.0 removed the experimental-mode button (e2e is always on), so
-  the car-emblem button of earlier catpilot releases is gone. Your car's
-  emblem still shows on the home screen.
+- openpilot 1.0 removed the experimental-mode button (e2e is always on). Your
+  car's emblem still shows on the home screen, and on the driving view it is
+  back in the top-right corner where the button used to be, as a plain logo
+  (white brand icon on a dark circle, not tappable).
 
 ### Settings
 

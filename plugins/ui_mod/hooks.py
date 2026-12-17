@@ -1,8 +1,9 @@
 """Hook handlers for UI customizations.
 
 Registers the Driving and Plugins settings panels, replaces PrimeWidget
-with DriveStatsWidget, and wires up the ecosystem update badge. (openpilot 1.0
-removed the experimental-mode button, so the branded emblem button is gone.)
+with DriveStatsWidget, and wires up the ecosystem update badge. The onroad
+overlay hook draws the brand emblem (where the experimental-mode button used to
+be) and then the road info label.
 """
 
 _drive_tracker = None
@@ -21,6 +22,18 @@ def on_settings_extend(default, settings):
   global _driving_key, _plugins_key
   _driving_key = settings.add_panel("Driving", DrivingLayout())
   _plugins_key = settings.add_panel("Plugins", PluginsLayout())
+
+
+def on_render_overlay(default, content_rect):
+  """ui.render_overlay: a plugin gets one callback per hook, so both of ui_mod's overlays run from here."""
+  import brand_emblem
+  import road_info_overlay
+  try:
+    brand_emblem.on_render_overlay(default, content_rect)
+  except Exception:
+    pass
+  road_info_overlay.on_render_overlay(default, content_rect)
+  return default
 
 
 def on_home_extend(default, home):

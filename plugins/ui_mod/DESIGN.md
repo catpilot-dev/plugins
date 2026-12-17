@@ -17,7 +17,7 @@ From `plugin.json`, all handlers in `hooks.py` unless noted:
 | `ui.main_extend` | `on_main_extend` | Makes **Driving** the default Settings panel; wires the home "plugins" affordance to open the Plugins panel. |
 | `ui.state_tick` | `on_state_tick` | Ticks the `DriveTracker` each UI frame; throttles target FPS (20 offroad, 60 onroad) on `started` transitions. |
 | `ui.state_subscriptions` | `on_state_subscriptions` | Appends `pluginBusLog` to the UI's cereal subscriptions (used for replay of plugin-bus topics). |
-| `ui.render_overlay` (prio 40) | `road_info_overlay.on_render_overlay` | Draws the current road name / highway ref at the bottom of the onroad HUD. |
+| `ui.render_overlay` (prio 40) | `on_render_overlay` | One callback per hook per plugin, so it runs both overlays: `brand_emblem.on_render_overlay` (white brand icon on a 30 % black circle, 192 px, top-right of the content rect at the old experimental-button spot: x = right - 30 - 192, y = top + 30; CarParams retried every 1 s until known, icon loaded once; priority 40 keeps it under c3_compat's SSD pill at 70, which shares the corner) and `road_info_overlay.on_render_overlay` (current road name / highway ref at the bottom of the onroad HUD). |
 | `device.health_check` (prio 50) | `on_health_check` | Reports `{"ui_mod": {"status": "ok"}}`. |
 
 ## Panel-injection architecture
@@ -234,6 +234,7 @@ ui_mod/
   drive_tracker.py     # DriveTracker — live drive-stats accumulator + COD POST
   route_map.py         # RouteMapRenderer — CartoDB dark tiles + GPS trace
   route_map_widget.py  # RouteMapWidget — home left column wrapper
+  brand_emblem.py      # ui.render_overlay — brand icon in the top-right corner (old exp-button spot)
   road_info_overlay.py # ui.render_overlay — road name/ref from speedlimitd
-  tests/               # test_drive_tracker.py, test_driving_panel_osm.py, test_road_info_overlay.py, test_route_map.py
+  tests/               # test_brand_emblem.py, test_drive_tracker.py, test_driving_panel_osm.py, test_road_info_overlay.py, test_route_map.py
 ```

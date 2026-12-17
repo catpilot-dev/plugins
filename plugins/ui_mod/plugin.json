@@ -6,7 +6,7 @@
   "max_openpilot": "1.0.99",
   "type": "hook",
   "author": "catpilot",
-  "description": "Drive stats, route map, road info overlay, driving/plugins panels",
+  "description": "Drive stats, route map, brand emblem and road info overlays, driving/plugins panels",
   "device_filter": ["tici", "tizi"],
   "hooks": {
     "ui.settings_extend": {
@@ -30,7 +30,7 @@
       "function": "on_state_subscriptions"
     },
     "ui.render_overlay": {
-      "module": "road_info_overlay",
+      "module": "hooks",
       "function": "on_render_overlay",
       "priority": 40
     },
