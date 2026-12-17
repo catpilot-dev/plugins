@@ -4029,8 +4029,8 @@ class TestMaxBlock:
     # candidate shows up; not applied until the hold has passed
     assert self._tick(mw, 0.2)['roadLimit'] == 40
     assert self._tick(mw, 1.0)['roadLimit'] == 40
-    assert self._tick(mw, 2.5)['roadLimit'] == 40
-    assert self._tick(mw, 2.0)['roadLimit'] > 40     # 5.7 s after the candidate appeared
+    assert self._tick(mw, 1.4)['roadLimit'] == 40    # 2.6 s after the candidate appeared: still held
+    assert self._tick(mw, 1.0)['roadLimit'] > 40     # 3.6 s: applied (hold 3.0 s)
 
   def test_manual_mode_set_speed_and_curve(self, sld, monkeypatch, tmp_path):
     mw = self._mw(sld, monkeypatch, tmp_path, set_kph=100.0)

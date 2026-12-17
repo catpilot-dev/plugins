@@ -11,10 +11,11 @@ import math
 from collections import deque
 
 # A VISION limit change (rise or dip) must hold this long before it is applied.
-# Sized from the published limit of routes 5a0..5ba (6.4 h, 802 VISION changes,
-# 205 of them back at the prior value within 5 s): 4.5 s is the smallest hold
-# >= 3.0 s that removes >= 90 % of those (93 %; 3.0 s removes 66 %, 4.0 s 85 %).
-VISION_HOLD_S = 4.5
+# 2026-12-17: 3.0 s (was 4.5 s, sized from routes 5a0..5ba: smallest hold >= 3.0 s removing
+# >= 90 % of the 5-s flickers). The first drive (5bb) found 4.5 s slow; replayed on 5a0..5bb,
+# 3.0 s plus the same-name guard (VisionHold, below) gives today's false-drop count with
+# faster rises and drops where the road name changes.
+VISION_HOLD_S = 3.0
 
 MODE_SPEEDLIMITD = 'speedlimitd'
 MODE_MANUAL = 'manual'

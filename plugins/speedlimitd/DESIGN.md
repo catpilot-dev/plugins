@@ -468,12 +468,14 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   below the set speed shows, as `CURVE`, in both modes.
 - **Steadiness.** An `OSM` limit change applies at once. A `VISION` change, up or
   down, applies only after the raw value has stayed on one side of the applied value for
-  `VISION_HOLD_S = 4.5 s` (`VisionHold`): a drop once it was continuously below (the
+  `VISION_HOLD_S = 3.0 s` (`VisionHold`): a drop once it was continuously below (the
   highest raw seen in that window is applied), a rise once continuously above (the
-  lowest); a staircase 80 -> 70 -> 60 applies 4.5 s after it first went below, and a
+  lowest); a staircase 80 -> 70 -> 60 applies 3.0 s after it first went below, and a
   flicker back to the applied value restarts the wait. The first value ever seen applies
   immediately. Sized on routes
-  5a0-5ba: 4.5 s removes 93 % of VISION flickers that returned within 5 s.
+  5a0-5ba: 4.5 s removed 93 % of VISION flickers that returned within 5 s; the first drive
+  (5bb) found that slow, and 3.0 s with the same-name guard (below) gives the same false-drop
+  count on 5a0-5bb (hold 2.5 / 3.0 / 3.5 / 4.5 s without a guard: 43 / 38 / 30 / 24 false drops).
 - **Drops** are gentle: the planner descends to a lower MAX at
   `CEIL_A_DOWN = 0.5` m/s² (below); curve caps are assigned directly. The same holds for
   every other transition that lowers an output that was above the set speed (stale
@@ -574,7 +576,7 @@ follows it. Key rules:
 - **Gas override.** `carState.gasPressed` suspends enforcement (all sources, incl.
   safety caps) and returns the set speed unchanged. There is no hold floor, no
   road-continuity baseline floor and no exit-intent release: those were retired
-  with the MAX block (VISION changes are steadied by the daemon's 4.5 s hold
+  with the MAX block (VISION changes are steadied by the daemon's 3.0 s hold
   instead, and the descent is the shaped −0.5 m/s² ramp).
 - **Lead override (VISION only).** A faster car ahead is a hint that a guessed
   limit is too low. When the MAX label is `VISION` (not a safety cap) and the lead

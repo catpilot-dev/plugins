@@ -191,3 +191,14 @@ class TestVisionHold:
     h.update(80, 'VISION', 1.0)
     assert h.update(60, 'OSM', 2.0) == (60, 'OSM')
     assert h.update(60, 'VISION', 2.5) == (60, 'OSM')   # label change is a held change
+
+
+class TestDefaultHold:
+  def test_the_default_vision_hold_is_3_seconds(self):
+    """5bb (2026-12-17): 4.5 s felt slow; 3.0 s plus the same-name guard keeps today's false-drop count."""
+    assert mr.VISION_HOLD_S == 3.0
+    h = mr.VisionHold()
+    h.update(80, 'VISION', 0.0)
+    assert h.update(60, 'VISION', 1.0) == (80, 'VISION')
+    assert h.update(60, 'VISION', 3.9) == (80, 'VISION')
+    assert h.update(60, 'VISION', 4.0) == (60, 'VISION')
