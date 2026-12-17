@@ -1603,7 +1603,7 @@ class TestNoStepWhenTheTargetDrops:
     self._no_step(outs, prev)
     assert outs[-1] == pytest.approx(46 / 3.6, abs=1e-6)
 
-  def test_tap_with_the_car_far_below_the_output(self, ph, monkeypatch):
+  def test_tap_with_the_car_far_below_the_output(self, ph, monkeypatch):  # kept: first tick + no step
     """Repro (gate 2 re-check): catching up to a lead at 100 with the car at 70, tap -> manual
     (set speed = 70). The output must come down to 70 at once and the car must not accelerate."""
     clk = self._clock(ph, monkeypatch)
@@ -1621,6 +1621,44 @@ class TestNoStepWhenTheTargetDrops:
     outs = self._t(ph, clk, 69, 70, sm=self._lead(100), n=400)      # latch tick: set speed 69, still speedlimitd
     self._anchored(ph, outs, 70, 69)
     assert outs[-1] == pytest.approx(69 / 3.6, abs=1e-6)
+
+  def test_tap_at_v_ego_70_under_an_override_of_100(self, ph, monkeypatch):
+    """User simplification: a switch to manual sets the set speed to vEgo and the manual path
+    uses it directly - no ease-down guard, next-tick output <= 70."""
+    clk = self._clock(ph, monkeypatch)
+    self._override(ph, clk, v_ego_kph=70)
+    ph._sl_data = mk_state(40, label='VISION', confirmed=False)
+    outs = self._t(ph, clk, 70, 70, sm=self._lead(100), n=50)
+    assert all(o == pytest.approx(70 / 3.6, abs=1e-6) for o in outs)
+
+  def test_stalk_plus_at_v_ego_70_under_an_override_of_100(self, ph, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    self._override(ph, clk, v_ego_kph=70)
+    ph._heartbeat_on = False
+    ph._alive_data = ph._alive_t = None
+    outs = self._t(ph, clk, 71, 70, sm=self._lead(100), n=50)      # vEgo 70 + 1, mode not yet acked
+    assert all(o <= 71 / 3.6 + 1e-6 for o in outs)
+    assert outs[0] == pytest.approx(71 / 3.6, abs=1e-6)
+
+  def test_late_vego_seed_uses_v_ego_not_the_old_target(self, ph, monkeypatch):
+    """The daemon's manual state reaches plannerd before the card's vEgo seed: for that tick (set
+    speed still the speedlimitd one) the output is v_ego - not the old MAX 46, which would brake."""
+    clk = self._clock(ph, monkeypatch)
+    self._override(ph, clk, v_ego_kph=70)
+    ph._sl_data = mk_state(40, label='VISION', confirmed=False)
+    outs = self._t(ph, clk, 46, 70, sm=self._lead(100), n=3)      # seed not there yet
+    assert all(o == pytest.approx(70 / 3.6, abs=1e-6) for o in outs)
+    outs = self._t(ph, clk, 70, 70, sm=self._lead(100), n=3)      # seed arrives
+    assert all(o == pytest.approx(70 / 3.6, abs=1e-6) for o in outs)
+
+  def test_the_late_seed_grace_ends(self, ph, monkeypatch):
+    """No seed ever (card hook gone): after 0.3 s the manual path is a plain passthrough."""
+    clk = self._clock(ph, monkeypatch)
+    self._override(ph, clk, v_ego_kph=70)
+    ph._sl_data = mk_state(40, label='VISION', confirmed=False)
+    outs = self._t(ph, clk, 46, 70, sm=self._lead(100), n=12)
+    assert outs[0] == pytest.approx(70 / 3.6, abs=1e-6)
+    assert outs[-1] == pytest.approx(46 / 3.6, abs=1e-6)
 
   def test_stale_state_with_the_car_far_below_the_output(self, ph, monkeypatch):
     clk = self._clock(ph, monkeypatch)
@@ -1704,9 +1742,9 @@ class TestNoStepWhenTheTargetDrops:
     clk = self._clock(ph, monkeypatch)
     self._override(ph, clk)
     ph._sl_data = mk_state(40, label='VISION', confirmed=False)
-    self._t(ph, clk, 46, 95, sm=self._sm(gas=True), n=3)
-    out = self._t(ph, clk, 46, 95)[0]                              # released: plain manual passthrough
-    assert out == pytest.approx(46 / 3.6, abs=1e-6)
+    self._t(ph, clk, 95, 95, sm=self._sm(gas=True), n=3)
+    out = self._t(ph, clk, 95, 95)[0]                              # released: plain manual passthrough
+    assert out == pytest.approx(95 / 3.6, abs=1e-6)
 
 
 ph_A_DOWN = 0.5

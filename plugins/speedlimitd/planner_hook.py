@@ -54,6 +54,7 @@ CEIL_DT_MAX = 0.2    # s     dt clamp (plannerd ticks at DT_MDL = 0.05)
 # behaviour, capped at MAX). Manual mode is a passthrough except a CURVE cap.
 STATE_MAX_AGE_S = 1.0       # speedLimitState older than this behaves as if speedlimitd were off
 HEARTBEAT_MAX_AGE_S = 1.0   # speedlimit_seed_alive older than this: no raise
+MANUAL_SEED_GRACE_S = 0.3   # after a switch to manual, how long an unchanged set speed counts as 'seed not yet arrived'
 RAISE_MAX_KPH = 145.0       # a raise never goes above the stock set-speed range (V_CRUISE_MAX)
 
 _sl_sub = None
@@ -68,6 +69,9 @@ _ceiling_ms = None    # jerk-limited allowed-speed ceiling (m/s); None = uniniti
 _ceiling_rate = 0.0   # its current slope (m/s², signed)
 _last_t = None        # monotonic timestamp of the last ceiling advance
 _prev_target_ms = None  # previous tick's raw target, to detect a fresh drop
+_prev_mode = None     # mode of the last valid tick ('speedlimitd' / 'manual')
+_sld_vin_ms = None    # the set speed the last speedlimitd tick saw (the seeded MAX)
+_man_grace_until = 0.0   # a switch to manual: until then an unchanged set speed means the vEgo seed has not arrived
 _was_manual = False   # last valid tick was manual mode: the next speedlimitd tick anchors at v_ego
 _after_gas = False    # a gas press ended: re-anchor the ceiling at v_ego on the next tick
 
@@ -298,6 +302,7 @@ def _reset_all():
 
 def on_v_cruise(v_cruise, v_ego, sm):
   global _ceiling_ms, _ceiling_rate, _last_t, _prev_target_ms, _was_manual, _after_gas
+  global _prev_mode, _sld_vin_ms, _man_grace_until
   global _lead_q_s, _lead_on, _lead_last_q_t, _lead_held_ms, _lead_speed_ms
 
   KPH = CV.MS_TO_KPH
@@ -343,17 +348,30 @@ def on_v_cruise(v_cruise, v_ego, sm):
             limit=_sl_data.get('speedLimit', 0), source=_sl_data.get('source'))
 
   # --- manual mode: passthrough, except a CURVE cap (no offset, direct) ---------
+  # A switch to manual starts at the current speed (the card hook seeds the set speed with vEgo,
+  # or vEgo +/- step on a stalk press): the target is where the car is, so there is no step and no
+  # acceleration, and no ease-down guard. If that seed reaches the planner a tick late (the set
+  # speed still equals the speedlimitd one), the output is v_ego for that tick, not the old target.
   if mode == 'manual':
     _reset_all()
     _was_manual = True
+    if _prev_mode == 'speedlimitd':
+      _man_grace_until = now + MANUAL_SEED_GRACE_S
+    _prev_mode = 'manual'
+    base = v_cruise
+    if now < _man_grace_until and _sld_vin_ms is not None and abs(v_cruise - _sld_vin_ms) < 1e-6:
+      base = v_ego
+    else:
+      _man_grace_until = 0.0
     if _gas_pressed(sm):
       return _emit(v_cruise, 'gas', guard=False)
     if max_label == 'CURVE' and max_kph > 0:
-      out = min(v_cruise, max_kph * CV.KPH_TO_MS)
-      hard[0] = max_kph * CV.KPH_TO_MS
-      return _emit(out, 'capped' if out < v_cruise - 1e-9 else 'manual')
-    return _emit(v_cruise, 'manual')
+      out = min(base, max_kph * CV.KPH_TO_MS)
+      return _emit(out, 'capped' if out < base - 1e-9 else 'manual', guard=False)
+    return _emit(base, 'manual', guard=False)
 
+  _prev_mode = 'speedlimitd'
+  _sld_vin_ms = v_cruise
   if max_kph <= 0:
     _reset_all()
     return _emit(v_cruise, 'no_limit')

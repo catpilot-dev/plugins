@@ -933,8 +933,8 @@ class TestPlannerHook:
     self._sl(hook, 60, source=2, road='A')
     hook.on_v_cruise(120 / 3.6, 25.0, self._sm())
     self._sl(hook, 60, source=2, confirmed=False, road='A')
-    r = hook.on_v_cruise(120 / 3.6, 25.0, self._sm())
-    assert r == pytest.approx(120 / 3.6)
+    r = hook.on_v_cruise(110 / 3.6, 25.0, self._sm())     # manual: the (re-seeded) set speed passes straight through
+    assert r == pytest.approx(110 / 3.6)
     assert hook._ceiling_ms is None
 
   # baseline floor requires a road identity ------------------
