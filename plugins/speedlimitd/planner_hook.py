@@ -3,6 +3,13 @@ import time
 
 from openpilot.common.constants import CV
 
+# The offset tiers live in max_rule (shared with the daemon's MAX). The plugin
+# dir is on sys.path on the device; the package form is the dev/test layout.
+try:
+  from max_rule import offset_percent as _effective_offset_percent
+except ImportError:
+  from plugins.speedlimitd.max_rule import offset_percent as _effective_offset_percent
+
 # Lead vehicle override: if lead is traveling above the speed limit,
 # the OSM/inferred limit is likely wrong — skip capping until lead slows down.
 # Applies to EVERY non-safety confirmed source, guessed (source 2) limits
@@ -149,14 +156,6 @@ def _get_sl_data():
       _sl_data_t = time.monotonic()
   except Exception:
     pass
-
-
-def _effective_offset_percent(speed_limit_kph):
-  """Tiered offset: +15% for limits < 80 km/h, +10% for limits >= 80 km/h."""
-  if speed_limit_kph < 80:
-    return 15
-  else:
-    return 10
 
 
 def _advance_ceiling(ceiling_ms, rate_ms2, target_ms, dt):

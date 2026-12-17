@@ -22,6 +22,7 @@ NOT WIRED — do not read these as live inputs:
     goes over the plugin bus). Its 'mapdSuggested' field and enum value are
     dead capnp ordinals, kept only so old rlogs still parse.
 """
+import json
 import math
 import os
 import re
@@ -29,6 +30,20 @@ import time
 import tomllib
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import Ratekeeper
+
+# max_rule is a sibling module: bare name on the device (plugin dir on sys.path),
+# package form in the dev/test layout.
+try:
+  from max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, VISION_HOLD_S, VisionHold,
+                        compute_max)
+except ImportError:
+  from plugins.speedlimitd.max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, VISION_HOLD_S,
+                                            VisionHold, compute_max)
+
+# Mode persisted per onroad session ({"session": deviceState.startedMonoTime, "mode": ...}):
+# a daemon restart mid-drive keeps manual; a new session starts in speedlimitd.
+SESSION_MODE_PATH = '/data/plugins-runtime/speedlimitd/data/SessionMode'
+SESSION_GRACE_S = 3.0   # wait this long for deviceState before defaulting to speedlimitd
 
 # Load speed tables from per-country TOML files
 SPEED_TABLES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'speed_tables')
@@ -737,7 +752,11 @@ class SpeedLimitMiddleware:
     # steering ratio involved. a_y_meas = v · yaw_rate.
     # Stock services only. OSM road data comes from the local tile reader
     # below, never from a cereal service.
-    self.sm = messaging.SubMaster(['modelV2', 'gpsLocationExternal', 'deviceMotion'])
+    # carState (vCruise: the driver's set speed, for manual mode) and deviceState
+    # (startedMonoTime: the onroad session id for the persistent mode) are stock
+    # services too.
+    self.sm = messaging.SubMaster(['modelV2', 'gpsLocationExternal', 'deviceMotion',
+                                   'carState', 'deviceState'])
     from openpilot.selfdrive.plugins.plugin_bus import PluginPub
     self._sl_pub = PluginPub('speedLimitState')
 
@@ -875,16 +894,29 @@ class SpeedLimitMiddleware:
     self._gps_lon: float = 0.0
     self._gps_valid: bool = False
 
-    # Confirmation state — starts confirmed so speed limit is active immediately
+    # Mode state: confirmed == speedlimitd mode, not confirmed == manual. Starts
+    # in speedlimitd each onroad session; a daemon restart mid-session restores
+    # the mode from SessionMode (below).
     self.confirmed: bool = True
     self.confirmed_value: float = 0.0
-    self._confirm_debounce_until: float = 0.0
+    self._confirm_debounce_until: float = 0.0   # one 1 s debounce shared by every mode change
+    self._max_seq: int = 0                      # +1 per mode change (acks for the card hook)
+    self._set_kph: float = 0.0                  # carState.vCruise: the driver's set speed
+    self._session_path: str = SESSION_MODE_PATH
+    self._session_id = None                     # deviceState.startedMonoTime once known
+    self._session_resolved: bool = False
+    self._first_update_t = None
+    self._vision_hold = VisionHold(VISION_HOLD_S)
 
     # Plugin bus: receive toggle commands from carstate/UI
     # Messages buffered before _cmd_init_t are stale (from a previous session)
     try:
       from openpilot.selfdrive.plugins.plugin_bus import PluginSub
-      self._cmd_sub = PluginSub(['speedlimit_cmd_car', 'speedlimit_cmd_ui'])
+      # speedlimit_cmd_car / _ui: toggle_confirm (BMW RESUME, legacy UI tap).
+      # speedlimit_mode_cmd_car / _ui: set_mode (card hook, MAX-box tap). One
+      # publisher process per topic, so each sender has its own.
+      self._cmd_sub = PluginSub(['speedlimit_cmd_car', 'speedlimit_cmd_ui',
+                                 'speedlimit_mode_cmd_car', 'speedlimit_mode_cmd_ui'])
       self._cmd_init_t = time.monotonic()
     except ImportError:
       self._cmd_sub = None
@@ -1189,11 +1221,96 @@ class SpeedLimitMiddleware:
     else:
       self._gs_margin_since = None
 
+  # --- mode / session -------------------------------------------------------
+
+  @property
+  def mode(self) -> str:
+    return MODE_SPEEDLIMITD if self.confirmed else MODE_MANUAL
+
+  def _write_session_mode(self):
+    """Persist the mode with the onroad session id, so a daemon restart in the
+    same session keeps it. Best effort: the mode itself never depends on it."""
+    if self._session_id is None:
+      return
+    try:
+      os.makedirs(os.path.dirname(self._session_path), exist_ok=True)
+      tmp = self._session_path + '.tmp'
+      with open(tmp, 'w') as f:
+        json.dump({'session': self._session_id, 'mode': self.mode}, f)
+      os.replace(tmp, self._session_path)
+    except OSError:
+      pass
+
+  def _resolve_session(self, now: float):
+    """Restore the mode of THIS onroad session (deviceState.startedMonoTime), or
+    start in speedlimitd. Until resolved the daemon publishes maxKph 0, so no
+    consumer acts on a mode that might still be restored."""
+    if self._session_resolved:
+      return
+    if self._first_update_t is None:
+      self._first_update_t = now
+    if self.sm.updated.get('deviceState', False):
+      try:
+        self._session_id = int(self.sm['deviceState'].startedMonoTime)
+      except (TypeError, ValueError, AttributeError):
+        self._session_id = None
+    elif now - self._first_update_t < SESSION_GRACE_S:
+      return
+    self._session_resolved = True
+    if self._session_id is None:
+      return
+    try:
+      with open(self._session_path) as f:
+        saved = json.load(f)
+      if saved.get('session') == self._session_id and saved.get('mode') in (MODE_SPEEDLIMITD, MODE_MANUAL):
+        self.confirmed = saved['mode'] == MODE_SPEEDLIMITD
+    except (OSError, ValueError, AttributeError):
+      pass
+
+  def _set_mode(self, mode: str, now: float):
+    """Idempotent; shared 1 s debounce across set_mode and toggle_confirm."""
+    if mode == self.mode or now <= self._confirm_debounce_until:
+      return
+    self.confirmed = mode == MODE_SPEEDLIMITD
+    self._confirm_debounce_until = now + 1.0
+    self._max_seq += 1
+    self._write_session_mode()
+    try:
+      from openpilot.common.swaglog import cloudlog
+      cloudlog.info(f"speedlimitd: mode -> {self.mode} (seq {self._max_seq})")
+    except Exception:
+      pass
+
+  def _process_commands(self, now: float):
+    if self._cmd_sub is None:
+      return
+    for _ in range(32):          # bounded: every queued command is seen, none starves the tick
+      try:
+        msg = self._cmd_sub.recv()
+      except Exception:
+        return
+      if not isinstance(msg, tuple) or len(msg) != 2:
+        return
+      _, data = msg
+      if time.monotonic() - self._cmd_init_t <= 2.0 or not isinstance(data, dict):
+        continue                 # startup grace: ignore anything buffered from a previous session
+      action = data.get('action')
+      if action == 'toggle_confirm':
+        self._set_mode(MODE_MANUAL if self.confirmed else MODE_SPEEDLIMITD, now)
+      elif action == 'set_mode' and data.get('mode') in (MODE_SPEEDLIMITD, MODE_MANUAL):
+        self._set_mode(data['mode'], now)
+
   def update(self):
     global SPEED_TABLE_URBAN, SPEED_TABLE_NONURBAN, DEFAULT_FALLBACK_SPEED, LANE_WIDTH_CLASS_TABLE
     self.sm.update(0)
 
     now = time.monotonic()
+
+    if self.sm.updated.get('carState', False):
+      try:
+        self._set_kph = float(self.sm['carState'].vCruise)
+      except (TypeError, ValueError, AttributeError):
+        pass
 
     # --- Refresh lateral-accel params (5 s cadence, UI-change friendly) ---
     if now - self._params_last_read_t >= 5.0:
@@ -1651,22 +1768,31 @@ class SpeedLimitMiddleware:
     # class). The hook bounds its override output by this. 0 = no safety candidate.
     safety_cap = snap_to_standard_speed(int(min(safety_vals))) if safety_vals else 0
 
-    # --- Confirmation management ---
-    # Process toggle commands from carstate resume button / UI tap via plugin bus.
-    # Confirmed state is sticky — only changes on explicit user toggle.
-    # Never auto-reset on speed limit change, disengage, or process restart.
-    if self._cmd_sub is not None:
-      cmd = self._cmd_sub.drain()
-      if cmd is not None and time.monotonic() - self._cmd_init_t > 2.0:
-        _, data = cmd
-        if isinstance(data, dict) and data.get('action') == 'toggle_confirm' and now > self._confirm_debounce_until:
-          self.confirmed = not self.confirmed
-          self._confirm_debounce_until = now + 1.0  # 1s debounce
-          try:
-            from openpilot.common.swaglog import cloudlog
-            cloudlog.info(f"speedlimitd: confirmed toggled to {self.confirmed}")
-          except Exception:
-            pass
+    # --- Mode management ---
+    # Commands arrive from carstate (RESUME: toggle_confirm), the card hook and
+    # the UI (set_mode). The mode is sticky: it changes only on an explicit
+    # command, never on a limit change, disengage or (same-session) restart.
+    self._resolve_session(now)
+    if self._session_resolved:
+      self._process_commands(now)
+
+    # --- The MAX the driving screen shows and the planner targets ---
+    # Road limit = min over the NON-curve candidates (yolo, base inference),
+    # rounded as the displayed limit is; the VISION hold sits on this alone.
+    base_val = float(max(inferred_speed, MIN_SPEED_LIMIT))
+    road_val, road_is_base = base_val, True
+    if yolo_speed >= MIN_SPEED_LIMIT and yolo_speed < base_val:
+      road_val, road_is_base = float(yolo_speed), False
+    if osm_base and road_is_base:
+      road_val, road_label = int(round(road_val / 5.0) * 5), 'OSM'
+    else:
+      road_val, road_label = snap_to_standard_speed(int(road_val)), 'VISION'
+    road_limit, road_label = self._vision_hold.update(road_val, road_label, now)
+    if self._session_resolved:
+      max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_capped,
+                                       float(safety_cap), self._set_kph)
+    else:
+      max_kph, max_label = 0, 'MANUAL'
 
     # Track current limit for the planner (uses displayed limit after gradual transition)
     if self.confirmed:
@@ -1679,6 +1805,16 @@ class SpeedLimitMiddleware:
       'speedLimit': self._displayed_speed_limit,
       'source': source,
       'confirmed': self.confirmed,
+      # MAX block: roadLimit/roadLabel = the road limit after the VISION hold
+      # (no offset, no curve cap); maxKph/maxLabel = what the screen shows and
+      # the planner targets (0 = nothing to show); mode = confirmed as a word;
+      # maxSeq +1 per mode change.
+      'roadLimit': int(road_limit),
+      'roadLabel': road_label,
+      'maxKph': int(max_kph),
+      'maxLabel': max_label,
+      'mode': self.mode,
+      'maxSeq': self._max_seq,
       'confidence': confidence,
       # Base-inference mode: 'gs_osm' (G/S expressway promote, sticky) or
       # 'lane_count' (vision lane-count table). Telemetry/observability only.

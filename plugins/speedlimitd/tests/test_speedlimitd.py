@@ -3726,8 +3726,10 @@ class TestNoMapdConsumers:
     'reactCap', 'reactCapEngaged', 'reactLatAccel', 'roadName', 'safetyCap',
     'safetyCapped', 'source', 'speedLimit', 'wayRef', 'yoloSpeed',
   })
-  # Added since: curveCaps (openpilot 1.0 Curve Speed toggle confirmation).
-  ADDED_KEYS = frozenset({'curveCaps'})
+  # Added since: curveCaps (openpilot 1.0 Curve Speed toggle confirmation); the MAX block
+  # fields (roadLimit/roadLabel after the VISION hold, maxKph/maxLabel, mode, maxSeq).
+  ADDED_KEYS = frozenset({'curveCaps', 'roadLimit', 'roadLabel', 'maxKph', 'maxLabel',
+                          'mode', 'maxSeq'})
   BASELINE_KEYS = REMAINING_KEYS | REMOVED_KEYS
 
   def test_never_subscribes_mapd_services_even_when_present(self, sld):
@@ -3737,7 +3739,8 @@ class TestNoMapdConsumers:
     sld.SpeedLimitMiddleware()
     subs = sld.messaging.SubMaster.call_args[0][0]
     assert not set(self.MAPD_SERVICES) & set(subs)
-    assert set(subs) == {'modelV2', 'gpsLocationExternal', 'deviceMotion'}
+    # carState (set speed) and deviceState (session id) feed the MAX block's mode
+    assert set(subs) == {'modelV2', 'gpsLocationExternal', 'deviceMotion', 'carState', 'deviceState'}
 
   def test_published_keys_drop_exactly_the_mapd_keys(self, sld):
     assert len(self.REMOVED_KEYS) == 20 and len(self.BASELINE_KEYS) == 44
@@ -3880,3 +3883,195 @@ class TestCurveSpeedToggle:
       'module': 'planner_hook', 'function': 'on_curve_speed_enabled', 'priority': 50}
     assert m['hooks']['ui.vehicle_settings']['function'] == 'on_vehicle_settings'
     assert m['version'] == '1.0.0' and m['min_openpilot'] == '1.0.0' and m['max_openpilot'] == '1.0.99'
+
+
+# ============================================================
+# MAX block: published MAX fields, mode commands, session mode
+# ============================================================
+
+class _FakeCmdSub:
+  """PluginSub stand-in: recv() pops queued (topic, data) tuples."""
+  def __init__(self):
+    self.q = []
+
+  def push(self, topic, data):
+    self.q.append((topic, data))
+
+  def recv(self):
+    return self.q.pop(0) if self.q else None
+
+  def drain(self, topic=None):
+    last = None
+    while self.q:
+      last = self.q.pop(0)
+    return last
+
+
+class _Clock:
+  def __init__(self, t=1000.0):
+    self.t = t
+
+  def __call__(self):
+    return self.t
+
+
+class TestMaxBlock:
+  def _mw(self, sld, monkeypatch, tmp_path, started=111, set_kph=100.0):
+    import plugins.speedlimitd.speedlimitd as mod
+    with patch.object(mod.messaging, 'SubMaster'):
+      mw = mod.SpeedLimitMiddleware()
+    mw._sl_pub = MagicMock()
+    mw._cmd_sub = _FakeCmdSub()
+    mw._cmd_init_t = -100.0
+    mw._lc_sub = None
+    mw._session_path = str(tmp_path / 'SessionMode')
+    self.clock = _Clock()
+    monkeypatch.setattr(mod.time, 'monotonic', self.clock)
+    sm = MagicMock()
+    sm.updated = {'modelV2': False, 'gpsLocationExternal': False, 'deviceMotion': False,
+                  'carState': True, 'deviceState': True}
+    sm.update = MagicMock()
+    cs = SimpleNamespace(vCruise=set_kph)
+    ds = SimpleNamespace(startedMonoTime=started)
+    sm.__getitem__ = MagicMock(side_effect=lambda k: {'carState': cs, 'deviceState': ds}.get(k, MagicMock()))
+    mw.sm = sm
+    mw._cs = cs
+    mw._ds = ds
+    mw.lane_count_stable = 2        # lane-count guess: 40 (VISION)
+    return mw
+
+  def _tick(self, mw, dt=0.2):
+    self.clock.t += dt
+    mw.update()
+    return mw._sl_pub.send.call_args[0][0]
+
+  def test_publishes_max_fields(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    p = self._tick(mw)
+    assert p['roadLimit'] == 40 and p['roadLabel'] == 'VISION'
+    assert p['maxKph'] == 46 and isinstance(p['maxKph'], int)   # 40 + 15 %
+    assert p['maxLabel'] == 'VISION'
+    assert p['mode'] == 'speedlimitd' and p['confirmed'] is True
+    assert p['maxSeq'] == 0
+
+  def test_osm_label(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    mw._osm_gate = lambda now, gs: (True, '')
+    mw.last_osm_speed_kph = 80.0
+    p = self._tick(mw)
+    assert p['roadLimit'] == 80 and p['roadLabel'] == 'OSM'
+    assert p['maxKph'] == 88 and p['maxLabel'] == 'OSM'
+
+  def test_curve_cap_is_max(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    mw._osm_gate = lambda now, gs: (True, '')
+    mw.last_osm_speed_kph = 80.0
+    mw.curvature_cap = 50
+    p = self._tick(mw)
+    assert p['maxKph'] == 50 and p['maxLabel'] == 'CURVE'
+    assert p['roadLimit'] == 80      # the road limit is published without the curve cap
+
+  def test_vision_hold_applies_to_road_limit(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    assert self._tick(mw)['roadLimit'] == 40
+    mw.lane_count_stable = 4
+    mw.last_road_context = 'freeway'
+    mw.last_way_ref = 'G2'
+    mw.last_highway_type = 'motorway'
+    # candidate shows up; not applied until the hold has passed
+    assert self._tick(mw, 0.2)['roadLimit'] == 40
+    assert self._tick(mw, 1.0)['roadLimit'] == 40
+    assert self._tick(mw, 2.5)['roadLimit'] == 40
+    assert self._tick(mw, 2.0)['roadLimit'] > 40     # 5.7 s after the candidate appeared
+
+  def test_manual_mode_set_speed_and_curve(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path, set_kph=100.0)
+    self._tick(mw)
+    mw._cmd_sub.push('speedlimit_mode_cmd_ui', {'action': 'set_mode', 'mode': 'manual'})
+    p = self._tick(mw, 1.0)
+    assert p['mode'] == 'manual' and p['confirmed'] is False
+    assert p['maxKph'] == 0 and p['maxLabel'] == 'MANUAL'
+    mw.curvature_cap = 80       # a standard speed (the published cap is snapped)
+    p = self._tick(mw)
+    assert p['maxKph'] == 80 and p['maxLabel'] == 'CURVE'
+
+  def test_set_mode_both_topics(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._tick(mw)
+    mw._cmd_sub.push('speedlimit_mode_cmd_car', {'action': 'set_mode', 'mode': 'manual'})
+    p = self._tick(mw)
+    assert p['mode'] == 'manual' and p['maxSeq'] == 1
+    mw._cmd_sub.push('speedlimit_mode_cmd_ui', {'action': 'set_mode', 'mode': 'speedlimitd'})
+    p = self._tick(mw, 1.5)
+    assert p['mode'] == 'speedlimitd' and p['maxSeq'] == 2
+
+  def test_set_mode_idempotent(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._tick(mw)
+    mw._cmd_sub.push('speedlimit_mode_cmd_car', {'action': 'set_mode', 'mode': 'speedlimitd'})
+    p = self._tick(mw)
+    assert p['mode'] == 'speedlimitd' and p['maxSeq'] == 0
+    mw._cmd_sub.push('speedlimit_mode_cmd_car', {'action': 'set_mode', 'mode': 'manual'})
+    self._tick(mw)
+    for _ in range(3):      # re-sends until ack: spaced past the debounce, no flip back
+      mw._cmd_sub.push('speedlimit_mode_cmd_car', {'action': 'set_mode', 'mode': 'manual'})
+      p = self._tick(mw, 1.2)
+    assert p['mode'] == 'manual' and p['maxSeq'] == 1
+
+  def test_set_mode_debounced(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._tick(mw)
+    mw._cmd_sub.push('speedlimit_mode_cmd_ui', {'action': 'set_mode', 'mode': 'manual'})
+    self._tick(mw, 0.1)
+    mw._cmd_sub.push('speedlimit_mode_cmd_ui', {'action': 'set_mode', 'mode': 'speedlimitd'})
+    p = self._tick(mw, 0.5)
+    assert p['mode'] == 'manual' and p['maxSeq'] == 1      # second command inside 1 s: dropped
+    mw._cmd_sub.push('speedlimit_mode_cmd_ui', {'action': 'set_mode', 'mode': 'speedlimitd'})
+    p = self._tick(mw, 1.0)
+    assert p['mode'] == 'speedlimitd' and p['maxSeq'] == 2
+
+  def test_toggle_confirm_still_works(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._tick(mw)
+    mw._cmd_sub.push('speedlimit_cmd_car', {'action': 'toggle_confirm'})
+    p = self._tick(mw)
+    assert p['mode'] == 'manual' and p['confirmed'] is False and p['maxSeq'] == 1
+    mw._cmd_sub.push('speedlimit_cmd_ui', {'action': 'toggle_confirm'})
+    p = self._tick(mw, 1.5)
+    assert p['mode'] == 'speedlimitd' and p['maxSeq'] == 2
+
+  def test_all_queued_commands_are_seen(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._tick(mw)
+    # a toggle and a set_mode in the same tick: neither is lost to a "last message wins" drain
+    mw._cmd_sub.push('speedlimit_cmd_car', {'action': 'toggle_confirm'})
+    mw._cmd_sub.push('speedlimit_mode_cmd_ui', {'action': 'set_mode', 'mode': 'manual'})
+    p = self._tick(mw)
+    assert p['mode'] == 'manual' and p['maxSeq'] == 1
+
+  def test_new_session_starts_speedlimitd(self, sld, monkeypatch, tmp_path):
+    (tmp_path / 'SessionMode').write_text('{"session": 100, "mode": "manual"}')
+    mw = self._mw(sld, monkeypatch, tmp_path, started=111)    # a different session
+    p = self._tick(mw)
+    assert p['mode'] == 'speedlimitd' and p['maxKph'] > 0
+
+  def test_restart_restores_manual_same_session(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path, started=111)
+    self._tick(mw)
+    mw._cmd_sub.push('speedlimit_mode_cmd_car', {'action': 'set_mode', 'mode': 'manual'})
+    assert self._tick(mw)['mode'] == 'manual'
+    import json
+    assert json.load(open(mw._session_path)) == {'session': 111, 'mode': 'manual'}
+    # daemon restarts mid-drive: same deviceState.startedMonoTime
+    mw2 = self._mw(sld, monkeypatch, tmp_path, started=111)
+    p = self._tick(mw2)
+    assert p['mode'] == 'manual' and p['confirmed'] is False and p['maxKph'] == 0
+
+  def test_unresolved_session_publishes_no_max(self, sld, monkeypatch, tmp_path):
+    # deviceState not seen yet: fail closed (no MAX, so no seeding/raising) until it is
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    mw.sm.updated['deviceState'] = False
+    p = self._tick(mw)
+    assert p['maxKph'] == 0
+    p = self._tick(mw, 4.0)        # never arrives: after the grace, default to speedlimitd
+    assert p['mode'] == 'speedlimitd' and p['maxKph'] > 0
