@@ -277,6 +277,52 @@ class TestSameNameGuard:
     assert self._run(h, 40, 'B', 5.0, 12.0) == (60, 'VISION')        # same name B since then: guarded
     assert h.update(40, 'VISION', 20.1, 'B') == (40, 'VISION')       # 15 s after 5.0 -> expiry (5.0 + 15 = 20.0)
 
+  def test_limit_applied_with_an_empty_name_then_the_name_appears(self):
+    """5bd seg 4 @49.8: the 80 was applied while the OSM way was not matched (name empty); the road
+    got its name afterwards. While raw == applied the guard's name follows, so a same-name flip is held."""
+    h = mr.VisionHold(3.0, name_guard_s=15.0)
+    h.update(80, 'VISION', 0.0, '')
+    for t in (0.2, 0.4, 5.0, 8.0):
+      h.update(80, 'VISION', t, '杨高北路')                              # raw == applied, name now known
+    assert self._run(h, 40, '杨高北路', 9.0, 19.0) == (80, 'VISION')     # a 10 s lane flip on the same road
+    assert h.update(80, 'VISION', 19.2, '杨高北路') == (80, 'VISION')
+
+  def test_the_name_follows_the_car_onto_a_new_road_once_steady(self):
+    h = mr.VisionHold(3.0, name_guard_s=15.0)
+    h.update(80, 'VISION', 0.0, 'A')
+    for t in (5.0, 6.0, 7.0, 8.2):
+      h.update(80, 'VISION', t, 'B')                                    # B for > hold_s with raw == applied
+    assert self._run(h, 40, 'B', 9.0, 15.0) == (80, 'VISION')           # guarded as B
+    h2 = mr.VisionHold(3.0, name_guard_s=15.0)
+    h2.update(80, 'VISION', 0.0, 'A')
+    for t in (5.0, 6.0, 7.0, 8.2):
+      h2.update(80, 'VISION', t, 'B')
+    assert self._run(h2, 40, 'A', 9.0, 11.8) == (80, 'VISION')
+    assert h2.update(40, 'VISION', 12.0, 'A') == (40, 'VISION')         # not the current road's name: the normal hold
+
+  def test_a_name_flicker_does_not_rewrite_the_remembered_name(self):
+    """5bd: 金海路 -> 金京路 -> 金海路 blips while the limit holds must not unguard the road."""
+    h = mr.VisionHold(3.0, name_guard_s=15.0)
+    h.update(80, 'VISION', 0.0, 'A')
+    for t in (1.0, 2.0, 3.0, 4.0, 5.0):
+      h.update(80, 'VISION', t, 'A')
+    h.update(80, 'VISION', 5.2, 'X')                                    # a one-tick adjacent-way blip
+    h.update(80, 'VISION', 5.4, 'A')
+    assert self._run(h, 40, 'A', 6.0, 12.0) == (80, 'VISION')
+
+  def test_an_empty_name_blip_at_the_moment_of_the_drop_has_no_guard(self):
+    h = mr.VisionHold(3.0, name_guard_s=15.0)
+    h.update(80, 'VISION', 0.0, 'A')
+    h.update(80, 'VISION', 0.4, 'A')
+    assert self._run(h, 40, 'A', 1.0, 3.8) == (80, 'VISION')
+    assert h.update(40, 'VISION', 4.0, '') == (40, 'VISION')            # empty now: exits are unnamed, release at once
+
+  def test_an_empty_name_does_not_erase_the_remembered_name(self):
+    h = mr.VisionHold(3.0, name_guard_s=15.0)
+    h.update(80, 'VISION', 0.0, 'A')
+    h.update(80, 'VISION', 0.4, '')                                     # a blip while raw == applied
+    assert self._run(h, 40, 'A', 1.0, 8.0) == (80, 'VISION')            # still guarded as A
+
   def test_the_guard_can_be_switched_off(self):
     h = mr.VisionHold(3.0)
     h.update(80, 'VISION', 0.0, 'A')

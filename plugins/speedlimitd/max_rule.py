@@ -77,7 +77,12 @@ class VisionHold:
   holds (else 0.0), for telemetry.
 
   (An earlier rule restarted the wait on every NEW candidate; on routes 5a0..5ba that left
-  the applied limit above the raw guess for up to 16 s.)"""
+  the applied limit above the raw guess for up to 16 s.)
+
+  The guard's name is the road name last seen STEADY (>= hold_s, non-empty) while raw == applied
+  (5bd: a limit applied while the OSM way was not matched, with the road named afterwards, must still
+  be guarded; a one-tick adjacent-way blip must not rewrite it); an empty name never erases it, and
+  an empty CURRENT name releases the guard (exits are unnamed)."""
 
   def __init__(self, hold_s: float = VISION_HOLD_S, name_guard_s: float = 0.0):
     self.hold_s = hold_s
@@ -85,6 +90,8 @@ class VisionHold:
     self.guard_remaining = 0.0
     self._applied: tuple[float, str] | None = None
     self._applied_name = ''
+    self._name_cand = ''
+    self._name_since = 0.0
     self._hist: deque = deque()          # (t, limit, label) since the last OSM / reset
 
   def _run(self, pred, agg):
@@ -99,6 +106,10 @@ class VisionHold:
 
   def update(self, limit_kph: float, label: str, now: float, road_name: str = '') -> tuple[float, str]:
     self.guard_remaining = 0.0
+    if road_name != self._name_cand:
+      self._name_cand, self._name_since = road_name, now
+    if self._applied is not None and road_name and now - self._name_since >= self.hold_s - 1e-9 and (limit_kph, label) == self._applied:
+      self._applied_name = road_name     # the name follows the car once it has been steady for hold_s (a one-tick adjacent-way blip must not rewrite it)
     if self._applied is None or label == 'OSM':
       self._applied = (limit_kph, label)
       self._applied_name = road_name

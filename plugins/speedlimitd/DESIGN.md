@@ -478,7 +478,7 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   count on 5a0-5bb (hold 2.5 / 3.0 / 3.5 / 4.5 s without a guard: 43 / 38 / 30 / 24 false drops).
 - **Same-name guard** (5bb, 2026-12-17). A VISION *drop* is ignored while the matched road
   name (`last_road_name` from the OSM tile reader's matched way, published as `roadName`;
-  no new subscription) is unchanged since the current limit was applied, for at most
+  no new subscription) is unchanged since the current limit was last seen on it (the last non-empty name that stayed steady for the hold while raw equals the applied limit), for at most
   `NAME_GUARD_S = 15 s` of continuous raw drop; after that it applies through the normal
   path. An empty name at either end, a name change, a rise and an OSM limit are not
   guarded. `speedLimitState.nameGuard` is the seconds of guard left while it holds (0 =
