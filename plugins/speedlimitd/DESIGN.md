@@ -483,7 +483,9 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   path. An empty name at either end, a name change, a rise and an OSM limit are not
   guarded. **Lane-change release** (user rule 2026-12-18): exits and ramps change the road
   name late but the driver signals first, so a blinker (either side, `carState`, already
-  subscribed) seen from 3 s before the raw drop first appeared until now releases the
+  subscribed) seen at any time from 3 s before the raw drop first appeared until now (i.e.
+  also any time during the 15 s guard, broader than "within 3 s" but only ever toward
+  slowing) releases the
   guard and the drop applies through the normal 3 s hold. `speedLimitState.nameGuardRelease`
   says why a drop last got through (5 s): `lane_change` | `name_change` | `empty_name` |
   `expiry`. Data (5a0-5bd, 3 s window): about half of the lane-change releases were real
