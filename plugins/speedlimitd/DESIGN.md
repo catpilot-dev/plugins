@@ -482,8 +482,10 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   `NAME_GUARD_S = 15 s` of continuous raw drop; after that it applies through the normal
   path. An empty name at either end, a name change, a rise and an OSM limit are not
   guarded. **Lane-change release** (user rule 2026-12-18): exits and ramps change the road
-  name late but the driver signals first, so a blinker (either side, `carState`, already
-  subscribed) seen at any time from 3 s before the raw drop first appeared until now (i.e.
+  name late but the driver signals first, so the EXIT-side blinker (`carState`, already
+  subscribed: the right one in LHD traffic, the left one in RHD, by the stock `IsRhdDetected`
+  param - read at start and every 30 s, missing = LHD; the other side is an ordinary lane
+  change and does not release) seen at any time from 3 s before the raw drop first appeared until now (i.e.
   also any time during the 15 s guard, broader than "within 3 s" but only ever toward
   slowing) releases the
   guard and the drop applies through the normal 3 s hold. `speedLimitState.nameGuardRelease`

@@ -43,6 +43,7 @@ except ImportError:
 # Mode persisted per onroad session ({"session": deviceState.startedMonoTime, "mode": ...}):
 # a daemon restart mid-drive keeps manual; a new session starts in speedlimitd.
 SESSION_MODE_PATH = '/data/plugins-runtime/speedlimitd/data/SessionMode'
+RHD_REFRESH_S = 30.0    # IsRhdDetected is re-read this often (never per tick)
 SESSION_GRACE_S = 3.0   # wait this long for deviceState before defaulting to speedlimitd
 
 # Load speed tables from per-country TOML files
@@ -912,6 +913,8 @@ class SpeedLimitMiddleware:
     self._session_resolved: bool = False
     self._first_update_t = None
     self._vision_hold = VisionHold(VISION_HOLD_S, NAME_GUARD_S)
+    self._rhd = False                           # IsRhdDetected (driver seat on the right): the exit side is the LEFT then
+    self._rhd_t = -1e9
     self._guard_release = ''                    # why the same-name guard last let a drop through (telemetry)
     self._guard_release_t = -1e9
 
@@ -966,6 +969,24 @@ class SpeedLimitMiddleware:
     # Only an explicit '0' turns the curve caps off: unset / unreadable keeps today's behaviour.
     self.curve_speed_enabled = read_plugin_param(
       'speedlimitd', CURVE_SPEED_PARAM, '') != '0'
+
+  def _read_rhd_param(self):
+    """The stock IsRhdDetected param (set by driver monitoring): True / False, or None when it cannot be read."""
+    try:
+      from openpilot.common.params import Params
+      v = Params().get_bool('IsRhdDetected')
+      return v if isinstance(v, bool) else None
+    except Exception:
+      return None
+
+  def _exit_blinker_is_left(self, now: float) -> bool:
+    """Exits / ramps are on the driver's side of the road's outside: right in LHD traffic, left in RHD. The seat
+    follows IsRhdDetected, read at start and then every RHD_REFRESH_S (driver monitoring can set it later in the
+    drive); a missing param means LHD."""
+    if now - self._rhd_t >= RHD_REFRESH_S:
+      self._rhd_t = now
+      self._rhd = self._read_rhd_param() is True
+    return self._rhd
 
   def _resolve_osm_default(self, country: str) -> bool:
     """One-time region default for OsmDataIntegration (first GPS fix).
@@ -1796,14 +1817,16 @@ class SpeedLimitMiddleware:
     else:
       road_val, road_label = snap_to_standard_speed(int(road_val)), 'VISION'
     # The same-name guard keys on the matched OSM way's name (last_road_name, published as roadName).
-    # Lane change = a blinker (either side) on carState, which this daemon already subscribes to (user rule
-    # 2026-12-18: fewer lanes + a lane change = exit / ramp, whatever the road name says). Not
+    # Lane change = the EXIT-side blinker on carState, which this daemon already subscribes to (user rule
+    # 2026-12-18: fewer lanes + a signal toward the exit side = exit / ramp, whatever the road name says; right
+    # in LHD traffic, left in RHD, per IsRhdDetected). Not
     # modelV2.meta.laneChangeState: it lags the signal and also fires on ordinary lane changes (5a0-5bd replay:
     # 35 % of its releases were real drops against 48 % for the blinker). Only a real True counts.
     lane_change = False
     try:
       cs_ = self.sm['carState']
-      lane_change = getattr(cs_, 'leftBlinker', False) is True or getattr(cs_, 'rightBlinker', False) is True
+      exit_side = 'leftBlinker' if self._exit_blinker_is_left(now) else 'rightBlinker'     # only the exit side counts
+      lane_change = getattr(cs_, exit_side, False) is True
     except Exception:
       pass
     road_limit, road_label = self._vision_hold.update(road_val, road_label, now, self.last_road_name, lane_change)

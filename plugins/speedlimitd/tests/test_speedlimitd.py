@@ -4055,6 +4055,7 @@ class TestMaxBlock:
     mw.lane_count_stable = 4
     mw.last_road_name = '杨高北路'
     self._tick(mw)
+    mw._read_rhd_param = lambda: False                        # LHD: the exit side is the right
     mw._cs.rightBlinker = True
     mw.lane_count_stable = 2
     for _ in range(10):                                       # 2 s: still inside the 3 s hold
@@ -4063,6 +4064,49 @@ class TestMaxBlock:
     for _ in range(8):                                        # 3.6 s: hold met
       p = self._tick(mw, 0.2)
     assert p['roadLimit'] == 40 and p['nameGuard'] == 0.0 and p['nameGuardRelease'] == 'lane_change'
+
+  def _flip(self, mw, blinker, rhd):
+    """Same-name 4 -> 2 flip with one blinker on; returns the published roadLimit after 4.2 s."""
+    mw._read_rhd_param = lambda: rhd
+    mw.lane_count_stable = 4
+    mw.last_road_name = '杨高北路'
+    self._tick(mw)
+    setattr(mw._cs, blinker, True)
+    mw.lane_count_stable = 2
+    for _ in range(21):
+      p = self._tick(mw, 0.2)
+    return p
+
+  def test_lhd_right_blinker_releases(self, sld, monkeypatch, tmp_path):
+    p = self._flip(self._mw(sld, monkeypatch, tmp_path), 'rightBlinker', False)
+    assert p['roadLimit'] == 40 and p['nameGuardRelease'] == 'lane_change'
+
+  def test_lhd_left_blinker_does_not_release(self, sld, monkeypatch, tmp_path):
+    """User 2026-12-18: an exit / ramp is on the right in LHD traffic, so a left blinker is an ordinary lane change."""
+    p = self._flip(self._mw(sld, monkeypatch, tmp_path), 'leftBlinker', False)
+    assert p['roadLimit'] == 80 and p['nameGuard'] > 0
+
+  def test_rhd_left_blinker_releases_and_right_does_not(self, sld, monkeypatch, tmp_path):
+    assert self._flip(self._mw(sld, monkeypatch, tmp_path), 'leftBlinker', True)['roadLimit'] == 40
+    assert self._flip(self._mw(sld, monkeypatch, tmp_path), 'rightBlinker', True)['roadLimit'] == 80
+
+  def test_a_missing_param_means_lhd_right(self, sld, monkeypatch, tmp_path):
+    assert self._flip(self._mw(sld, monkeypatch, tmp_path), 'rightBlinker', None)['roadLimit'] == 40
+    assert self._flip(self._mw(sld, monkeypatch, tmp_path), 'leftBlinker', None)['roadLimit'] == 80
+
+  def test_the_param_reader_returns_none_without_openpilot_params(self, sld, monkeypatch, tmp_path):
+    """The unit-test environment mocks openpilot.common: no real answer -> None (LHD)."""
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    assert mw._read_rhd_param() is None
+
+  def test_the_rhd_param_is_read_at_start_and_then_rarely(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    calls = []
+    mw._read_rhd_param = lambda: calls.append(1)
+    mw.lane_count_stable = 4
+    for _ in range(500):                                      # 100 s of 5 Hz ticks
+      self._tick(mw, 0.2)
+    assert 3 <= len(calls) <= 5                               # once at the start, then every 30 s
 
   def test_no_blinker_the_guard_still_holds(self, sld, monkeypatch, tmp_path):
     mw = self._mw(sld, monkeypatch, tmp_path)
