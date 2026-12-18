@@ -323,6 +323,81 @@ class TestSameNameGuard:
     h.update(80, 'VISION', 0.4, '')                                     # a blip while raw == applied
     assert self._run(h, 40, 'A', 1.0, 8.0) == (80, 'VISION')            # still guarded as A
 
+  # --- lane-change release (user rule 2026-12-18): exits / ramps ---------------------------------
+
+  def _drop(self, h, name='A', t0=1.0, t1=12.0, lc_at=None, step=0.2):
+    """Raw 40 from t0 to t1; lane_change=True at the sample times listed in lc_at (a set of rounded times)."""
+    out, t = None, t0
+    while t <= t1 + 1e-9:
+      out = h.update(40, 'VISION', t, name, lane_change=(round(t, 1) in (lc_at or ())))
+      t += step
+    return out
+
+  def test_a_lane_change_before_the_raw_drop_releases_the_guard(self):
+    """Blinker 2 s before the raw drop first appears: exit / ramp, regardless of the road name."""
+    h = self._h()
+    h.update(80, 'VISION', 0.4, 'A', lane_change=True)               # 0.6 s before the drop starts at 1.0
+    assert self._drop(h, t0=1.0, t1=3.8) == (80, 'VISION')            # hold not yet met
+    assert h.update(40, 'VISION', 4.0, 'A') == (40, 'VISION')         # normal 3 s hold, no 15 s guard
+    assert h.last_release == 'lane_change'
+
+  def test_a_lane_change_during_the_guard_releases_at_once(self):
+    h = self._h()
+    assert self._drop(h, t0=1.0, t1=8.0) == (80, 'VISION')            # guarded (hold met at 4.0)
+    assert h.guard_remaining > 0
+    assert h.update(40, 'VISION', 8.2, 'A', lane_change=True) == (40, 'VISION')
+    assert h.last_release == 'lane_change'
+
+  def test_a_lane_change_older_than_3_s_before_the_drop_does_not_count(self):
+    h = self._h()
+    h.update(80, 'VISION', 0.2, 'A', lane_change=True)
+    for t in (1.0, 2.0, 3.0, 3.9):                                     # drop starts at 4.2: 4 s after the last lane change
+      h.update(80, 'VISION', t, 'A')
+    assert self._drop(h, t0=4.2, t1=12.0) == (80, 'VISION')
+    assert h.last_release == ''
+
+  def test_the_window_edge_is_3_s_before_the_drop_start(self):
+    h = self._h()
+    h.update(80, 'VISION', 0.4, 'A', lane_change=True)
+    h.update(80, 'VISION', 3.0, 'A')
+    assert self._drop(h, t0=3.4, t1=6.2) == (80, 'VISION')            # 3.0 s exactly: inside
+    assert h.update(40, 'VISION', 6.4, 'A') == (40, 'VISION')
+    assert h.last_release == 'lane_change'
+
+  def test_no_lane_change_the_guard_still_blocks(self):
+    h = self._h()
+    assert self._drop(h) == (80, 'VISION')
+
+  def test_release_reasons(self):
+    h = self._h()                                                        # name change
+    self._drop(h, t0=1.0, t1=3.8)
+    assert h.update(40, 'VISION', 4.0, 'B') == (40, 'VISION') and h.last_release == 'name_change'
+    h = self._h()                                                        # empty current name
+    self._drop(h, t0=1.0, t1=3.8)
+    assert h.update(40, 'VISION', 4.0, '') == (40, 'VISION') and h.last_release == 'empty_name'
+    h = self._h()                                                        # expiry
+    self._drop(h, t0=1.0, t1=15.8)
+    assert h.update(40, 'VISION', 16.0, 'A') == (40, 'VISION') and h.last_release == 'expiry'
+
+  def test_no_release_reason_without_a_guard_to_release(self):
+    h = mr.VisionHold(3.0)                                               # guard off
+    h.update(80, 'VISION', 0.0, 'A')
+    self._drop(h, t0=1.0, t1=3.8)
+    assert h.update(40, 'VISION', 4.0, 'A') == (40, 'VISION') and h.last_release == ''
+    h = mr.VisionHold(3.0, name_guard_s=15.0)                            # applied name unknown: nothing to release
+    h.update(80, 'VISION', 0.0, '')
+    self._drop(h, t0=1.0, t1=3.8)
+    assert h.update(40, 'VISION', 4.0, 'A') == (40, 'VISION') and h.last_release == ''
+
+  def test_rises_are_not_affected_by_lane_changes(self):
+    h = mr.VisionHold(3.0, name_guard_s=15.0)
+    h.update(60, 'VISION', 0.0, 'A', lane_change=True)
+    assert self._run(h, 80, 'A', 1.0, 3.8) == (60, 'VISION')
+    assert h.update(80, 'VISION', 4.0, 'A') == (80, 'VISION') and h.last_release == ''
+
+  def test_default_lane_window_is_3_s(self):
+    assert mr.LANE_CHANGE_WINDOW_S == 3.0
+
   def test_the_guard_can_be_switched_off(self):
     h = mr.VisionHold(3.0)
     h.update(80, 'VISION', 0.0, 'A')

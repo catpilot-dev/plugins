@@ -54,6 +54,7 @@ def compute_max(mode: str, road_limit_kph: float, road_label: str, safety_capped
 
 
 NAME_GUARD_S = 15.0   # a same-name VISION drop is ignored for at most this long (continuous raw drop)
+LANE_CHANGE_WINDOW_S = 3.0   # a lane change from this long before the raw drop first appeared (until now) releases the guard
 
 
 class VisionHold:
@@ -79,13 +80,23 @@ class VisionHold:
   (An earlier rule restarted the wait on every NEW candidate; on routes 5a0..5ba that left
   the applied limit above the raw guess for up to 16 s.)
 
+  Lane-change release (user rule 2026-12-18): exits and ramps change the road name late, but the
+  driver signals first. While the guard holds, a lane change (blinker, either side, or laneChangeState
+  not off: the caller's `lane_change` flag) seen from LANE_CHANGE_WINDOW_S before the raw drop first
+  appeared until now releases it: the drop applies through the normal hold, whatever the name.
+  last_release names why a drop was applied through the guard's release rules, for telemetry:
+  'lane_change' | 'name_change' | 'empty_name' | 'expiry' ('' = the guard was not involved).
+
   The guard's name is the road name last seen STEADY (>= hold_s, non-empty) while raw == applied
   (5bd: a limit applied while the OSM way was not matched, with the road named afterwards, must still
   be guarded; a one-tick adjacent-way blip must not rewrite it); an empty name never erases it, and
   an empty CURRENT name releases the guard (exits are unnamed)."""
 
-  def __init__(self, hold_s: float = VISION_HOLD_S, name_guard_s: float = 0.0):
+  def __init__(self, hold_s: float = VISION_HOLD_S, name_guard_s: float = 0.0, lane_window_s: float = LANE_CHANGE_WINDOW_S):
     self.hold_s = hold_s
+    self.lane_window_s = lane_window_s
+    self.last_release = ''
+    self._lc_t = None                    # last time a lane change was seen
     self.name_guard_s = name_guard_s
     self.guard_remaining = 0.0
     self._applied: tuple[float, str] | None = None
@@ -104,8 +115,11 @@ class VisionHold:
       val = lim if val is None else agg(val, lim)
     return start, val
 
-  def update(self, limit_kph: float, label: str, now: float, road_name: str = '') -> tuple[float, str]:
+  def update(self, limit_kph: float, label: str, now: float, road_name: str = '', lane_change: bool = False) -> tuple[float, str]:
     self.guard_remaining = 0.0
+    self.last_release = ''
+    if lane_change:
+      self._lc_t = now
     if road_name != self._name_cand:
       self._name_cand, self._name_since = road_name, now
     if self._applied is not None and road_name and now - self._name_since >= self.hold_s - 1e-9 and (limit_kph, label) == self._applied:
@@ -130,10 +144,18 @@ class VisionHold:
     else:
       return self._applied
     if start is not None and now - start >= self.hold_s - 1e-9:
-      if drop and self.name_guard_s > 0 and road_name and road_name == self._applied_name \
-          and now - start < self.name_guard_s - 1e-9:
-        self.guard_remaining = self.name_guard_s - (now - start)
-        return self._applied
+      if drop and self.name_guard_s > 0 and self._applied_name:
+        if not road_name:
+          self.last_release = 'empty_name'
+        elif road_name != self._applied_name:
+          self.last_release = 'name_change'
+        elif self._lc_t is not None and self._lc_t >= start - self.lane_window_s - 1e-9:
+          self.last_release = 'lane_change'
+        elif now - start >= self.name_guard_s - 1e-9:
+          self.last_release = 'expiry'
+        else:
+          self.guard_remaining = self.name_guard_s - (now - start)
+          return self._applied
       self._applied = (val, 'VISION')
       self._applied_name = road_name
     return self._applied

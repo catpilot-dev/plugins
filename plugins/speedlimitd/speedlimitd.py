@@ -912,6 +912,8 @@ class SpeedLimitMiddleware:
     self._session_resolved: bool = False
     self._first_update_t = None
     self._vision_hold = VisionHold(VISION_HOLD_S, NAME_GUARD_S)
+    self._guard_release = ''                    # why the same-name guard last let a drop through (telemetry)
+    self._guard_release_t = -1e9
 
     # Plugin bus: receive toggle commands from carstate/UI
     # Messages buffered before _cmd_init_t are stale (from a previous session)
@@ -1794,7 +1796,19 @@ class SpeedLimitMiddleware:
     else:
       road_val, road_label = snap_to_standard_speed(int(road_val)), 'VISION'
     # The same-name guard keys on the matched OSM way's name (last_road_name, published as roadName).
-    road_limit, road_label = self._vision_hold.update(road_val, road_label, now, self.last_road_name)
+    # Lane change = a blinker (either side) on carState, which this daemon already subscribes to (user rule
+    # 2026-12-18: fewer lanes + a lane change = exit / ramp, whatever the road name says). Not
+    # modelV2.meta.laneChangeState: it lags the signal and also fires on ordinary lane changes (5a0-5bd replay:
+    # 35 % of its releases were real drops against 48 % for the blinker). Only a real True counts.
+    lane_change = False
+    try:
+      cs_ = self.sm['carState']
+      lane_change = getattr(cs_, 'leftBlinker', False) is True or getattr(cs_, 'rightBlinker', False) is True
+    except Exception:
+      pass
+    road_limit, road_label = self._vision_hold.update(road_val, road_label, now, self.last_road_name, lane_change)
+    if self._vision_hold.last_release:
+      self._guard_release, self._guard_release_t = self._vision_hold.last_release, now
     if self._session_resolved:
       max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_capped,
                                        float(safety_cap), self._set_kph)
@@ -1818,6 +1832,7 @@ class SpeedLimitMiddleware:
       # maxSeq +1 per mode change.
       'roadLimit': int(road_limit),
       'roadLabel': road_label,
+      'nameGuardRelease': self._guard_release if now - self._guard_release_t <= 5.0 else '',   # why the guard last released (5 s): lane_change | name_change | empty_name | expiry
       'nameGuard': round(self._vision_hold.guard_remaining, 1),   # s of same-name guard left on a VISION drop (0 = not holding)
       'maxKph': int(max_kph),
       'maxLabel': max_label,

@@ -10,7 +10,7 @@ mode); this module:
 
 Without active longitudinal control (cruise not set, disengaged, or BMW LKA mode:
 openpilot steers, the driver owns speed) MAX carries no information: the box shows the
-stock "-", no label, no tap (the mode is still switchable by RESUME). State older than STATE_MAX_AGE_S
+stock "-", no label, no tap (the mode cannot be switched there: RESUME is a plain resume on BMW in LKA / disengaged; the chosen mode persists). State older than STATE_MAX_AGE_S
 (or missing) likewise shows the stock block, no label, and ignores taps. All UI imports are lazy (inside the hooks).
 """
 import time
@@ -210,7 +210,8 @@ def on_render_overlay(default, content_rect):
   # Cruise not set (the stock HUD did not call the override this frame) or longitudinal
   # not active (LKA / disengaged; the hook already turned the box to '-'): MAX means
   # nothing, so draw nothing — the stock '-' box shows untouched, no label, no tap
-  # zone, no mode tap. The mode is still switchable by RESUME and persists.
+  # zone, no mode tap. The mode cannot be switched here (RESUME is a plain resume on BMW in LKA /
+  # disengaged); the mode chosen earlier persists.
   if state is None or not cruise_set or not _long_active():
     return None
 

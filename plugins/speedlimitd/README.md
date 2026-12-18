@@ -43,8 +43,8 @@ Whatever these sources suggest, the car always obeys the **lowest** of them.
   camera has guessed (VISION) only changes MAX after it has stayed steady for
   3 seconds, so a passing misread does not make the car jump. On a road the map knows by name, a
   guessed *drop* is also ignored while the road name has not changed (a lane-count misread at a junction
-  or on faded markings), for at most 15 seconds; a new road name, an unnamed road, rises and map limits
-  are not delayed. When MAX drops,
+  or on faded markings), for at most 15 seconds; a new road name, an unnamed road, a blinker (a lane change within
+  3 seconds of the drop, which usually means an exit or ramp), rises and map limits are not delayed. When MAX drops,
   the car eases down gently (about 0.5 m/s²) rather than braking hard. Curve
   limits are shown as MAX with the **CURVE** label in both modes.
 - **A faster car ahead.** With an OSM (map) limit or in manual mode, MAX is a hard
@@ -74,7 +74,7 @@ Two things you control while driving:
   speedlimitd restarts during the drive; a new drive starts in speedlimitd mode. Whenever the car is not controlling
   your speed — cruise off, disengaged, or BMW LKA mode where you control the speed
   yourself — the MAX box shows the usual "–", with no label, and tapping it does
-  nothing; RESUME still switches the mode and the choice is remembered.
+  nothing, and RESUME is a plain resume there, so the mode cannot be switched; the mode you chose is remembered.
 - **Who slows the car for curves.** openpilot 1.0 has its own curve slow-down
   (*CurveSpeed*). *Curve Speed (speedlimitd)* in the Driving panel picks which
   one is in charge. On (the default): this plugin's curve caps slow the car and

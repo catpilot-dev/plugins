@@ -3777,7 +3777,7 @@ class TestNoMapdConsumers:
   # Added since: curveCaps (openpilot 1.0 Curve Speed toggle confirmation); the MAX block
   # fields (roadLimit/roadLabel after the VISION hold, maxKph/maxLabel, mode, maxSeq).
   ADDED_KEYS = frozenset({'curveCaps', 'roadLimit', 'roadLabel', 'maxKph', 'maxLabel',
-                          'mode', 'maxSeq', 'nameGuard'})
+                          'mode', 'maxSeq', 'nameGuard', 'nameGuardRelease'})
   BASELINE_KEYS = REMAINING_KEYS | REMOVED_KEYS
 
   def test_never_subscribes_mapd_services_even_when_present(self, sld):
@@ -4047,6 +4047,44 @@ class TestMaxBlock:
     mw.last_road_name = '金海路'                                # the road changed: released at once
     p = self._tick(mw, 0.2)
     assert p['roadLimit'] == 40 and p['nameGuard'] == 0.0
+
+  def test_a_blinker_releases_the_same_name_guard_and_is_published(self, sld, monkeypatch, tmp_path):
+    """User rule 2026-12-18: fewer lanes + a lane change (blinker, carState; no new subscription) = exit / ramp,
+    whatever the road name says. The drop applies through the normal hold; nameGuardRelease says why."""
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    mw.lane_count_stable = 4
+    mw.last_road_name = '杨高北路'
+    self._tick(mw)
+    mw._cs.rightBlinker = True
+    mw.lane_count_stable = 2
+    for _ in range(10):                                       # 2 s: still inside the 3 s hold
+      p = self._tick(mw, 0.2)
+    assert p['roadLimit'] == 80 and p['nameGuardRelease'] == ''
+    for _ in range(8):                                        # 3.6 s: hold met
+      p = self._tick(mw, 0.2)
+    assert p['roadLimit'] == 40 and p['nameGuard'] == 0.0 and p['nameGuardRelease'] == 'lane_change'
+
+  def test_no_blinker_the_guard_still_holds(self, sld, monkeypatch, tmp_path):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    mw.lane_count_stable = 4
+    mw.last_road_name = '杨高北路'
+    self._tick(mw)
+    mw.lane_count_stable = 2
+    for _ in range(30):                                       # 6 s
+      p = self._tick(mw, 0.2)
+    assert p['roadLimit'] == 80 and p['nameGuard'] > 0 and p['nameGuardRelease'] == ''
+
+  def test_a_mock_carstate_is_not_a_lane_change(self, sld, monkeypatch, tmp_path):
+    """Only a real boolean True counts: an unspecified (MagicMock) blinker attribute must not release the guard."""
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    mw.lane_count_stable = 4
+    mw.last_road_name = '杨高北路'
+    self._tick(mw)
+    mw.sm.__getitem__ = MagicMock(side_effect=lambda k: MagicMock())
+    mw.lane_count_stable = 2
+    for _ in range(30):
+      p = self._tick(mw, 0.2)
+    assert p['roadLimit'] == 80
 
   def test_unnamed_road_uses_the_normal_hold(self, sld, monkeypatch, tmp_path):
     mw = self._mw(sld, monkeypatch, tmp_path)

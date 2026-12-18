@@ -383,3 +383,18 @@ def test_a_press_the_stock_ignores_does_not_switch(env):
   assert env.helper.v_cruise_kph == 90                        # the seed of that tick
   env.tick()
   assert env.ch._latch is False and env.cmd.sent == [] and env.helper.v_cruise_kph == 88
+
+
+def test_lka_tick_seeds_and_does_not_latch_manual(env):
+  """BMW LKA mode: openpilot steers (enabled), DCC off (cruiseState not enabled), no cruise buttons: the set
+  speed is still seeded (the stock box must not show a stale value) and nothing latches to manual."""
+  def lka_tick(dt=0.01):
+    env.t += dt
+    CS = SimpleNamespace(vEgo=env.v_ego, cruiseState=SimpleNamespace(available=True, enabled=False), buttonEvents=[])
+    env.ch.on_v_cruise_update(None, env.helper, CS, True, True)
+    env.ch.on_v_cruise_updated(None, env.helper, CS, True, True)
+  lka_tick()
+  assert env.helper.v_cruise_kph == 88 and env.helper.v_cruise_cluster_kph == 88      # seeded with MAX
+  lka_tick(0.3)
+  assert env.ch._latch is False and env.cmd.sent == []
+  assert len(env.alive.sent) >= 1

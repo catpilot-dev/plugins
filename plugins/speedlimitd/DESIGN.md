@@ -481,7 +481,14 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   no new subscription) is unchanged since the current limit was last seen on it (the last non-empty name that stayed steady for the hold while raw equals the applied limit), for at most
   `NAME_GUARD_S = 15 s` of continuous raw drop; after that it applies through the normal
   path. An empty name at either end, a name change, a rise and an OSM limit are not
-  guarded. `speedLimitState.nameGuard` is the seconds of guard left while it holds (0 =
+  guarded. **Lane-change release** (user rule 2026-12-18): exits and ramps change the road
+  name late but the driver signals first, so a blinker (either side, `carState`, already
+  subscribed) seen from 3 s before the raw drop first appeared until now releases the
+  guard and the drop applies through the normal 3 s hold. `speedLimitState.nameGuardRelease`
+  says why a drop last got through (5 s): `lane_change` | `name_change` | `empty_name` |
+  `expiry`. Data (5a0-5bd, 3 s window): about half of the lane-change releases were real
+  drops (persisted >= 30 s); a 5 s window adds only false ones; `laneChangeState` is worse
+  than the blinker (35 % real). `speedLimitState.nameGuard` is the seconds of guard left while it holds (0 =
   not holding). On route 5bb it blocked 6 of the 7 false 88 -> 46 drops (lane count 4 -> 2
   for 6-20 s on 杨高北路 / 金海路); on 5a0-5ba, at hold 3.0 s, it cut false drops >= 20 km/h (undone within 30 s) from 38 of
   78 to 24 of 61 - the count of hold 4.5 s without a guard (24 of 61). Only ~41 % of the
@@ -679,8 +686,8 @@ The round sign is gone; the stock MAX box is the one speed block. `ui_overlay.py
   DCC / openpilot is controlling speed, so the box carries no speedlimitd
   information: the stock "-" (grey / dark grey, as before engagement), no label (no
   CURVE or any other source), no tap zone, and a tap publishes nothing (it falls
-  through to the stock sidebar toggle). The mode is still switchable by RESUME and
-  persists. Signal: `_long_active()` = `ui_state.engaged and
+  through to the stock sidebar toggle). The mode cannot be switched there (RESUME is a plain
+  resume on BMW in LKA / disengaged) and persists. Signal: `_long_active()` = `ui_state.engaged and
   carState.cruiseState.enabled`, true exactly while DCC / openpilot drives speed.
   It is false in **BMW LKA mode** (openpilot steers, DCC off, the driver owns
   speed), and when disengaged. It is not `carControl.longActive`, which also drops
