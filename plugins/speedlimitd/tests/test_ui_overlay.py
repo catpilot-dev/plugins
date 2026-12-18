@@ -152,8 +152,15 @@ def _texts(rl_mock):
   return [c[0][1] for c in rl_mock.draw_text_ex.call_args_list]
 
 
-def _frame(overlay, mock_openpilot, content_rect, taps=(), cruise_set=True):
+def _long(mock_openpilot, engaged=True, dcc=True):
+  """Longitudinal state as the UI sees it: selfdrive engaged + DCC/cruise enabled."""
+  mock_openpilot['ui_state'].engaged = engaged
+  mock_openpilot['sm']['carState'].cruiseState.enabled = dcc
+
+
+def _frame(overlay, mock_openpilot, content_rect, taps=(), cruise_set=True, engaged=True, dcc=True):
   """One UI frame: HUD hook (only when cruise is set) then the overlay hook."""
+  _long(mock_openpilot, engaged, dcc)
   mock_openpilot['gui_app'].mouse_events = list(taps)
   if cruise_set:
     overlay.on_hud_set_speed_override(None, 'g', 'w', 90.0, True)
@@ -283,43 +290,57 @@ class TestTap:
 
 
 class TestDisengaged:
-  def test_disengaged_draws_dimmed_max(self, overlay, mock_openpilot, content_rect):
-    _set_state(overlay, maxKph=88, maxLabel='VISION')
-    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
-    texts = _texts(sys.modules['raylib_nb'])
-    assert '88' in texts and 'VISION' in texts
+  """Cruise not set (no HUD hook call this frame): the stock '-' box shows untouched."""
 
-  def test_disengaged_max_is_dimmed(self, overlay, mock_openpilot, content_rect):
-    _set_state(overlay, maxKph=88)
+  @pytest.mark.parametrize('kw', [
+    {},
+    {'maxLabel': 'CURVE', 'maxKph': 40},
+    {'mode': 'manual', 'maxKph': 0, 'maxLabel': 'MANUAL'},
+  ])
+  def test_disengaged_draws_nothing(self, overlay, mock_openpilot, content_rect, kw):
+    _set_state(overlay, **kw)
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
     rl_mock = sys.modules['raylib_nb']
-    rl_mock.Color = MagicMock(side_effect=lambda r, g, b, a: (r, g, b, a))
-    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
-    by_text = {c[0][1]: c[0][5] for c in rl_mock.draw_text_ex.call_args_list}
-    assert by_text['88'][3] < 255
+    assert rl_mock.draw_text_ex.call_count == 0          # no label, no dimmed number
+    assert rl_mock.draw_rectangle_rounded.call_count == 0  # no patch over the stock '-'
+    assert rl_mock.draw_circle.call_count == 0
 
-  def test_engaged_does_not_redraw_number(self, overlay, mock_openpilot, content_rect):
-    """With cruise set the stock box shows MAX through the hook; only the label is ours."""
-    _set_state(overlay, maxKph=88)
-    _frame(overlay, mock_openpilot, content_rect, cruise_set=True)
-    assert _texts(sys.modules['raylib_nb']) == ['OSM']
-
-  def test_disengaged_mph(self, overlay, mock_openpilot, content_rect):
-    _set_state(overlay, maxKph=88)
-    mock_openpilot['ui_state'].is_metric = False
-    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
-    assert '55' in _texts(sys.modules['raylib_nb'])
-
-  def test_disengaged_manual_no_number(self, overlay, mock_openpilot, content_rect):
-    _set_state(overlay, mode='manual', maxKph=0, maxLabel='MANUAL')
-    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
-    assert _texts(sys.modules['raylib_nb']) == ['MANUAL']
-
-  def test_disengaged_still_accepts_taps(self, overlay, mock_openpilot, content_rect):
+  def test_disengaged_tap_publishes_nothing(self, overlay, mock_openpilot, content_rect):
     _set_state(overlay)
     overlay._ensure_init()
     x, y, w, h = overlay._max_box(content_rect)
     _frame(overlay, mock_openpilot, content_rect, taps=[_mouse_release(x + w / 2, y + h / 2)], cruise_set=False)
-    mock_openpilot['plugin_bus_pub'].send.assert_called_once_with({'action': 'set_mode', 'mode': 'manual'})
+    mock_openpilot['plugin_bus_pub'].send.assert_not_called()
+
+  def test_disengaged_registers_no_tap_zone(self, overlay, mock_openpilot, content_rect, monkeypatch):
+    zones = MagicMock()
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.ui.onroad', MagicMock())
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.ui.onroad.overlay_zones', zones)
+    _set_state(overlay)
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
+    zones.register_rect_zone.assert_not_called()
+
+  def test_no_dimmed_path_left(self, overlay):
+    assert not hasattr(overlay, '_draw_dimmed_max')
+
+  def test_engaged_draws_label_only(self, overlay, mock_openpilot, content_rect):
+    """With cruise set the stock box shows MAX through the hook; only the label is ours."""
+    _set_state(overlay, maxKph=88)
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=True)
+    assert _texts(sys.modules['raylib_nb']) == ['OSM']
+    assert sys.modules['raylib_nb'].draw_rectangle_rounded.call_count == 0
+
+  def test_engaged_curve_label(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay, maxLabel='CURVE', maxKph=40)
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=True)
+    assert _texts(sys.modules['raylib_nb']) == ['CURVE']
+
+  def test_engaged_label_full_alpha(self, overlay, mock_openpilot, content_rect):
+    _set_state(overlay)
+    rl_mock = sys.modules['raylib_nb']
+    rl_mock.Color = MagicMock(side_effect=lambda r, g, b, a: (r, g, b, a))
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=True)
+    assert rl_mock.draw_text_ex.call_args_list[0][0][5] == (255, 255, 255, 255)
 
   def test_cruise_flag_is_per_frame(self, overlay, mock_openpilot, content_rect):
     """A frame with cruise set must not leak 'cruise set' into the next frame."""
@@ -327,7 +348,68 @@ class TestDisengaged:
     _frame(overlay, mock_openpilot, content_rect, cruise_set=True)
     sys.modules['raylib_nb'].draw_text_ex.reset_mock()
     _frame(overlay, mock_openpilot, content_rect, cruise_set=False)
-    assert '88' in _texts(sys.modules['raylib_nb'])
+    assert sys.modules['raylib_nb'].draw_text_ex.call_count == 0
+
+
+class TestNotLongitudinal:
+  """Engaged without DCC (BMW LKA mode: openpilot steers, the driver owns speed) and a
+  disengaged car with a leftover set speed: the stock box must show '-', no label, no tap.
+  Signal: ui_state.engaged and carState.cruiseState.enabled (true exactly when DCC /
+  openpilot controls speed; unlike carControl.longActive it survives a gas press)."""
+
+  CASES = [dict(engaged=True, dcc=False),   # LKA mode
+           dict(engaged=False, dcc=False),  # disengaged, set speed left over
+           dict(engaged=False, dcc=True)]
+
+  @pytest.mark.parametrize('kw', CASES)
+  def test_hook_shows_dash_not_max(self, overlay, mock_openpilot, kw):
+    _set_state(overlay, maxKph=88)
+    _long(mock_openpilot, **kw)
+    out = overlay.on_hud_set_speed_override(None, 'g', 'w', 90.0, True)
+    assert out['set_speed_text'] == '\u2013'
+
+  def test_hook_dash_uses_stock_disabled_colors(self, overlay, mock_openpilot, monkeypatch):
+    hud = MagicMock()
+    hud.COLORS.GREY, hud.COLORS.DARK_GREY, hud.CRUISE_DISABLED_CHAR = 'GREY', 'DARK', '\u2013'
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.ui.onroad', MagicMock())
+    monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.ui.onroad.hud_renderer', hud)
+    _set_state(overlay)
+    _long(mock_openpilot, engaged=True, dcc=False)
+    out = overlay.on_hud_set_speed_override(None, 'g', 'w', 90.0, True)
+    assert out == {'set_speed_text': '\u2013', 'max_color': 'GREY', 'set_speed_color': 'DARK'}
+
+  def test_hook_stale_state_stays_stock_even_in_lka(self, overlay, mock_openpilot):
+    _set_state(overlay, age=2.0)
+    _long(mock_openpilot, engaged=True, dcc=False)
+    assert overlay.on_hud_set_speed_override('DEFAULT', 'g', 'w', 90.0, True) == 'DEFAULT'
+
+  def test_hook_active_longitudinal_unchanged(self, overlay, mock_openpilot):
+    _set_state(overlay, maxKph=88)
+    _long(mock_openpilot, engaged=True, dcc=True)
+    assert overlay.on_hud_set_speed_override(None, 'g', 'w', 90.0, True) == {'set_speed_text': '88'}
+
+  @pytest.mark.parametrize('kw', CASES)
+  def test_overlay_draws_nothing(self, overlay, mock_openpilot, content_rect, kw):
+    _set_state(overlay, maxLabel='CURVE', maxKph=40)
+    _frame(overlay, mock_openpilot, content_rect, cruise_set=True, **kw)
+    rl_mock = sys.modules['raylib_nb']
+    assert rl_mock.draw_text_ex.call_count == 0
+    assert rl_mock.draw_rectangle_rounded.call_count == 0
+
+  @pytest.mark.parametrize('kw', CASES)
+  def test_tap_publishes_nothing(self, overlay, mock_openpilot, content_rect, kw):
+    _set_state(overlay)
+    overlay._ensure_init()
+    x, y, w, h = overlay._max_box(content_rect)
+    _frame(overlay, mock_openpilot, content_rect, taps=[_mouse_release(x + w / 2, y + h / 2)],
+           cruise_set=True, **kw)
+    mock_openpilot['plugin_bus_pub'].send.assert_not_called()
+
+  def test_gas_press_keeps_max(self, overlay, mock_openpilot, content_rect):
+    """DCC stays enabled under a gas press, so MAX and its label stay."""
+    _set_state(overlay)
+    _frame(overlay, mock_openpilot, content_rect, engaged=True, dcc=True)
+    assert _texts(sys.modules['raylib_nb']) == ['OSM']
 
 
 class TestNoSign:

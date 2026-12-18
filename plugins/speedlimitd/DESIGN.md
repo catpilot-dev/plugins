@@ -654,7 +654,7 @@ in the rlog.
 | Hook | Module.function | Role |
 |---|---|---|
 | `planner.v_cruise` | `planner_hook.on_v_cruise` | Target MAX in speedlimitd mode (may raise above the set speed while the card-hook heartbeat is fresh; lower-only otherwise); curve cap only in manual mode |
-| `ui.render_overlay` | `ui_overlay.on_render_overlay` | Draw the MAX source label (and a dimmed MAX when cruise is not set); handle the MAX-box tap |
+| `ui.render_overlay` | `ui_overlay.on_render_overlay` | Draw the MAX source label and handle the MAX-box tap, only while longitudinal control is active (not LKA mode, not disengaged) |
 | `ui.hud_set_speed_override` | `ui_overlay.on_hud_set_speed_override` | Put `maxKph` (display units) in the stock MAX box while cruise is set; stock otherwise |
 | `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive |
 
@@ -672,11 +672,24 @@ The round sign is gone; the stock MAX box is the one speed block. `ui_overlay.py
   returns `set_speed_text` = `maxKph` in display units (km/h, or mph converted and
   rounded) when `speedLimitState` is fresh and `maxKph > 0`; otherwise the stock
   set speed shows. `maxKph == 0` means "use the manual value".
-- **Label.** `ui.render_overlay` draws `maxLabel` (`OSM` / `VISION` / `CURVE` /
+- **Label.** `ui.render_overlay` (cruise set only) draws `maxLabel` (`OSM` / `VISION` / `CURVE` /
   `MANUAL`) centred just under the box; in manual mode it reads `MANUAL` (or
   `CURVE` when a curve cap is the shown value).
-- **Cruise not set.** The stock box shows "-"; the overlay covers it with a dimmed
-  MAX and its label (when `maxKph > 0`), and still takes taps.
+- **Longitudinal not active** (user decisions 2026-12-18). MAX means nothing unless
+  DCC / openpilot is controlling speed, so the box carries no speedlimitd
+  information: the stock "-" (grey / dark grey, as before engagement), no label (no
+  CURVE or any other source), no tap zone, and a tap publishes nothing (it falls
+  through to the stock sidebar toggle). The mode is still switchable by RESUME and
+  persists. Signal: `_long_active()` = `ui_state.engaged and
+  carState.cruiseState.enabled`, true exactly while DCC / openpilot drives speed.
+  It is false in **BMW LKA mode** (openpilot steers, DCC off, the driver owns
+  speed), and when disengaged. It is not `carControl.longActive`, which also drops
+  under a gas press (gasPressedOverride) where MAX must stay. Two cases:
+  *cruise never set* (stock set speed unset): the HUD does not call the override
+  hook and the stock box already shows "-"; *set speed left over* after a
+  disengage or in LKA (stock keeps showing the last number): the override hook
+  returns "-" with the stock disabled colors (`COLORS.GREY` / `DARK_GREY`), while
+  state is fresh. Stale state stays fully stock.
 - **Tap.** A tap released inside the box publishes
   `{'action': 'set_mode', 'mode': <opposite of the published mode>}` on
   `speedlimit_mode_cmd_ui` (this UI process is that topic's only publisher). The

@@ -160,7 +160,7 @@ def on_v_cruise_update(default, helper, CS, enabled, prev_enabled):
     cruise = getattr(CS, 'cruiseState', None)
     if not enabled or (cruise is not None and not getattr(cruise, 'available', True)):
       # Not while disengaged / cruise unavailable (DSC off): a seeded set speed makes the stock
-      # box show MAX as "set" (undimmed); the UI draws the dimmed MAX itself. Seeding resumes
+      # box show MAX as "set" instead of the stock "-" (the UI draws nothing while disengaged). Seeding resumes
       # with the engaged ticks. A pending tap seed is dropped (nothing engaged to start).
       _manual_seed_pending = False
       return

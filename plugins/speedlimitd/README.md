@@ -71,8 +71,10 @@ Two things you control while driving:
   stalk switches to manual. Every switch to manual (tap, RESUME or stalk) starts at your
   current speed, rounded to the display unit; a stalk press then steps from it (at
   90 km/h one press gives 91). The mode you pick stays until you change it again — even if
-  speedlimitd restarts during the drive; a new drive starts in speedlimitd mode. It is shown whether or not cruise is set: with cruise off, MAX appears dimmed
-  in the box and the box still takes taps.
+  speedlimitd restarts during the drive; a new drive starts in speedlimitd mode. Whenever the car is not controlling
+  your speed — cruise off, disengaged, or BMW LKA mode where you control the speed
+  yourself — the MAX box shows the usual "–", with no label, and tapping it does
+  nothing; RESUME still switches the mode and the choice is remembered.
 - **Who slows the car for curves.** openpilot 1.0 has its own curve slow-down
   (*CurveSpeed*). *Curve Speed (speedlimitd)* in the Driving panel picks which
   one is in charge. On (the default): this plugin's curve caps slow the car and

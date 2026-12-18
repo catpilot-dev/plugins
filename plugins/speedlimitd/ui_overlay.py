@@ -5,12 +5,13 @@ the daemon publishes the MAX it wants shown in `speedLimitState` (maxKph, maxLab
 mode); this module:
   - ui.hud_set_speed_override: puts maxKph in the stock box (cruise set only).
   - ui.render_overlay: draws the source label (OSM / VISION / CURVE / MANUAL)
-    centred just under the box, draws a dimmed MAX over the stock "-" when cruise
-    is not set, and turns a tap on the box into a mode switch
+    centred just under the box, and turns a tap on the box into a mode switch
     (speedlimitd <-> manual) on plugin-bus topic `speedlimit_mode_cmd_ui`.
 
-State older than STATE_MAX_AGE_S (or missing) shows the stock block, no label,
-and ignores taps. All UI imports are lazy (inside the hooks).
+Without active longitudinal control (cruise not set, disengaged, or BMW LKA mode:
+openpilot steers, the driver owns speed) MAX carries no information: the box shows the
+stock "-", no label, no tap (the mode is still switchable by RESUME). State older than STATE_MAX_AGE_S
+(or missing) likewise shows the stock block, no label, and ignores taps. All UI imports are lazy (inside the hooks).
 """
 import time
 
@@ -20,15 +21,11 @@ _MAX_Y_OFFSET = 45
 _MAX_WIDTH_METRIC = 200
 _MAX_WIDTH_IMPERIAL = 172
 _MAX_HEIGHT = 204
-_NUMBER_Y = 77            # stock number row (y offset inside the box)
-_NUMBER_FONT_SIZE = 90
 
 LABEL_FONT_SIZE = 36
 LABEL_GAP = 10            # box bottom to label top
 STATE_MAX_AGE_S = 1.0     # one max-age for speedLimitState, same as every consumer
 KPH_TO_MPH = 0.621371
-_DIM_ALPHA_NUMBER = 120
-_DIM_ALPHA_LABEL = 150
 
 # Module-level state (initialised lazily on the first frame)
 rl = None
@@ -139,15 +136,6 @@ def _draw_centered(font, text, cx, y, size, color):
   rl.draw_text_ex(font, text, rl.Vector2(cx - width / 2, y), size, 0, color)
 
 
-def _draw_dimmed_max(state, box):
-  """Cruise not set: stock shows '-'; cover it and show MAX dimmed."""
-  x, y, w, h = box
-  rl.draw_rectangle_rounded(rl.Rectangle(x + 12, y + _NUMBER_Y - 4, w - 24, 100), 0.3, 10, rl.Color(10, 10, 10, 235))
-  text = _display_text(_max_kph(state), ui_state.is_metric)
-  _draw_centered(_font_bold, text, x + w / 2, y + _NUMBER_Y, _NUMBER_FONT_SIZE,
-                 rl.Color(255, 255, 255, _DIM_ALPHA_NUMBER))
-
-
 def _handle_tap(state, box):
   """A tap inside the MAX box asks the daemon for the opposite mode (idempotent set_mode)."""
   x, y, w, h = box
@@ -164,6 +152,29 @@ def _handle_tap(state, box):
       break
 
 
+def _long_active() -> bool:
+  """True exactly when DCC / openpilot controls speed: selfdrive engaged AND the car's
+  cruise is enabled (carState.cruiseState.enabled). Not carControl.longActive: that also
+  drops under a gas press, where MAX must stay. BMW LKA mode (openpilot steers, the driver
+  owns speed) is engaged with DCC off, so it is False here; so is a disengaged car."""
+  try:
+    from openpilot.selfdrive.ui.ui_state import ui_state as _ui
+    return bool(_ui.engaged and _ui.sm['carState'].cruiseState.enabled)
+  except Exception:
+    return True   # unknown: keep today's behaviour rather than hide MAX
+
+
+def _dash_override(is_metric):
+  """What the stock box shows before engagement: '-', grey/dark-grey (hud_renderer)."""
+  out = {'set_speed_text': '\u2013'}
+  try:
+    from openpilot.selfdrive.ui.onroad.hud_renderer import COLORS
+    out.update(max_color=COLORS.GREY, set_speed_color=COLORS.DARK_GREY)
+  except Exception:
+    pass
+  return out
+
+
 def on_state_subscriptions(services):
   """Hook callback for ui.state_subscriptions (no-op, speedLimitState is on the plugin bus)."""
   return services
@@ -172,12 +183,17 @@ def on_state_subscriptions(services):
 def on_hud_set_speed_override(default, max_color, set_speed_color, set_speed, is_metric):
   """Hook callback for ui.hud_set_speed_override (called only while cruise is set).
 
-  Fresh state with maxKph > 0: the stock box shows MAX. Otherwise stock."""
+  Fresh state, longitudinal active, maxKph > 0: the stock box shows MAX. Longitudinal not
+  active (LKA mode, or disengaged with a leftover set speed): the stock '-'. Otherwise stock."""
   global _cruise_set_frame
   _cruise_set_frame = True
   _poll()
   state = _fresh()
-  if state is None or _max_kph(state) <= 0:
+  if state is None:
+    return default
+  if not _long_active():
+    return _dash_override(is_metric)   # LKA / disengaged: no MAX information at all
+  if _max_kph(state) <= 0:
     return default
   return {'set_speed_text': _display_text(_max_kph(state), is_metric)}
 
@@ -191,7 +207,11 @@ def on_render_overlay(default, content_rect):
     return None
   _poll()
   state = _fresh()
-  if state is None:
+  # Cruise not set (the stock HUD did not call the override this frame) or longitudinal
+  # not active (LKA / disengaged; the hook already turned the box to '-'): MAX means
+  # nothing, so draw nothing — the stock '-' box shows untouched, no label, no tap
+  # zone, no mode tap. The mode is still switchable by RESUME and persists.
+  if state is None or not cruise_set or not _long_active():
     return None
 
   box = _max_box(content_rect)
@@ -201,12 +221,9 @@ def on_render_overlay(default, content_rect):
   except ImportError:
     pass
 
-  if not cruise_set and _max_kph(state) > 0:
-    _draw_dimmed_max(state, box)
-  alpha = 255 if cruise_set else _DIM_ALPHA_LABEL
   x, y, w, h = box
   _draw_centered(_font_medium, _label(state), x + w / 2, y + h + LABEL_GAP, LABEL_FONT_SIZE,
-                 rl.Color(255, 255, 255, alpha))
+                 rl.Color(255, 255, 255, 255))
   _handle_tap(state, box)
   return None
 

@@ -261,8 +261,8 @@ def test_a_press_with_cruise_available_still_latches(env):
 
 
 def test_no_seed_while_disengaged(env):
-  """Seeding while disengaged would make the stock box show MAX undimmed (set speed 'set');
-  the UI draws the dimmed MAX itself. No seed, no heartbeat."""
+  """Seeding while disengaged would make the stock box show MAX as "set" instead of '-'
+  (the UI draws nothing while disengaged). No seed, no heartbeat."""
   env.tick(enabled=False, prev=False)
   env.tick(enabled=False, prev=True)
   assert env.helper.v_cruise_kph == 60 and env.alive.sent == []
