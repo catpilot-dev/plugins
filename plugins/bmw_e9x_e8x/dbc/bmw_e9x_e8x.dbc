@@ -308,7 +308,10 @@ BO_ 414 StatusDSC_KCAN: 8 DSC
  SG_ DTC_on : 12|1@1+ (1,0) [0|1] "" XXX
  SG_ Counter_0x19e : 20|4@1+ (1,0) [0|15] "" XXX
  SG_ BrakeStates : 40|8@1+ (1,0) [0|255] "" XXX
- SG_ BrakePressure : 48|8@1- (1,0) [0|0] "" XXX
+ SG_ BrakeDriverPedal : 40|1@1+ (1,0) [0|1] "" XXX
+ SG_ BrakeDscActive : 42|1@1+ (1,0) [0|1] "" XXX
+ SG_ BrakeApplied : 46|1@1+ (1,0) [0|1] "" XXX
+ SG_ BrakePressure : 48|8@1+ (1,0) [0|255] "bar" XXX
  SG_ Checksum_0x19e : 56|8@1+ (1,0) [0|255] "" XXX
 
 BO_ 416 Speed: 8 DSC
@@ -553,7 +556,7 @@ BO_ 690 WheelPressure_KCAN: 8 DSC
 BO_ 691 AccelerationData: 5 DSC
  SG_ Checksum_0x2b3 : 7|8@0+ (1,0) [0|15] "" XXX
  SG_ Counter_0x2b3 : 8|4@1+ (1,0) [0|15] "" XXX
- SG_ Deceleration : 12|8@1- (1,0) [0|255] "" XXX
+ SG_ Deceleration : 12|8@1- (0.025,0) [-3.2|3.175] "m/s^2" XXX
 
 BO_ 692 DWA_Alarm: 8 DWA
 
@@ -950,7 +953,13 @@ CM_ SG_ 502 LeftTurn "Indicates left blinker or when steering returning left cle
 CM_ SG_ 502 RightTurn "Indicates right blinker or when steering returning right clears left blinker";
 CM_ SG_ 502 TurnSignalActive "Turn signal on or transitioning";
 CM_ SG_ 502 TurnSignalIdle "Turn signal off";
-CM_ SG_ 691 Deceleration "Filtered deceleration. Opposite to AccY signal";
+CM_ SG_ 691 Deceleration "Filtered deceleration, + = slowing. Scale ~0.025 m/s^2 per count fitted vs aEgo (routes 5c0/5c1, r 0.89-0.94). Opposite to AccY signal";
+CM_ SG_ 414 BrakePressure "Brake pre-pressure (master cylinder, driver pedal only), unsigned 1 bar per count; verified against INPA DSC at 4-144 bar (route 5be). Stays 0 while the DSC brakes for DCC.";
+CM_ SG_ 414 BrakeStates "Bit field: bit0 driver pedal, bit2 DSC active braking (DCC), bit6 brake applied. 65 = driver braking, 68 = DCC braking.";
+CM_ SG_ 414 BrakeDriverPedal "Driver is pressing the brake pedal (BrakeStates bit0).";
+CM_ SG_ 414 BrakeDscActive "DSC is building/holding brake pressure, e.g. DCC braking (BrakeStates bit2); lags the DSC pump start by ~0.3 s.";
+CM_ SG_ 414 BrakeApplied "Brakes applied by driver or DSC (BrakeStates bit6).";
+CM_ BO_ 1577 "Not a broadcast message: DSC diagnostic reply to tester 0x6F1 (KWP2000, extended addressing, first byte F1). Only present while a diagnostic tool polls the DSC.";
 CM_ SG_ 790 DTC_pressed "Traction control off. Message transmitted when pressed. Few presses may be required followed by off.";
 CM_ SG_ 790 setMe_0x3FFF "All ones";
 VAL_ 408 ShifterPosition 1 "D" 2 "S" 3 "N" 4 "R" 5 "P";
