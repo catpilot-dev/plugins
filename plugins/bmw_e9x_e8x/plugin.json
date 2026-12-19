@@ -35,6 +35,11 @@
       "function": "on_cruise_initialized",
       "priority": 50
     },
+    "car.post_fingerprint": {
+      "module": "dtc_scan",
+      "function": "on_post_fingerprint",
+      "priority": 50
+    },
     "ui.vehicle_settings": {
       "module": "register",
       "function": "on_vehicle_settings",
