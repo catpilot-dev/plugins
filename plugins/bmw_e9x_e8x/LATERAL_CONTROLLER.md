@@ -56,6 +56,7 @@ ramp are 0, so every engagement ramps from 0.
 | `LANE_CHANGE_STATES` | laneChangeStarting, laneChangeFinishing | `drivingModelData.meta` states with the flat 0.10 step cap (2026-11-02) |
 | `LKA_MAX_V`, `LKA_BLEND_V`, `UNWIND_STEP_GAIN` | 8.5, 12.0 m/s, 3.0 | LKA regime blend band (dwell length, unwind boost) |
 | `GUARD_PERSIST_S`, `TAKEUP_NM`, `TAKEUP_TIMEOUT_S` | 0.15 s, 0.35 Nm, 0.4 s | noise guard, take-up (bmw/takeup.py) |
+| `DAMP_GATE_KAPPA`, `DAMP_GATE_TAU_S` | [0.00075, 0.00125] 1/m, 1.0 s | Lateral Damping curvature gate (2026-12-19): gate 0 up to k0, 1 from k1, on the low-passed `abs(desired)` |
 | `DAMP_TD_MAX`, `DAMP_LEVELS`, `DAMP_TAU_S` | 0.20 s, (0, 0.25, 0.5, 1.0), 0.15 s | Lateral Damping (2026-12-16): derivative time of the High level (largest sim-safe value), the Off / Low / Medium / High fractions of it, wheel-rate low-pass |
 
 **Lateral Damping** (2026-12-16, default Off): Driving-panel selector Off / Low / Medium / High, file
@@ -67,6 +68,17 @@ low-passed (`DAMP_TAU_S`) rate of the measured steering-column angle as a front-
 differentiated. Zero in a steady curve, opposes the wheel's motion. Off in lane changes (`kappa_pred` already feeds the
 wheel motion there), while the driver presses (`steeringPressed`; the rate filter is zeroed, so the release has no kick) and faded in over the LKA band (0 at `LKA_MAX_V`, full at `LKA_BLEND_V`). Level 0 runs no new
 arithmetic: the law is bit-identical to the pre-damping build.
+
+*Curvature gate* (2026-12-19; plan `docs/superpowers/plans/2026-12-19-bmw-damping-curvature-gate.md`): the user finds Off
+more accurate on straights and High steadier in curves, and the rev 3 logs agree (High costs sway on gentle curvature,
+benefits from the mild band up). So `d_nm` is multiplied by `damp_gate = interp(kappa_g, DAMP_GATE_KAPPA, [0, 1])`, with
+`kappa_g` the low-pass (`DAMP_GATE_TAU_S` = 1.0 s, coefficient `DT/(tau+DT)`) of `abs(desired)`: seeded with the engagement's
+first `abs(desired_curvature)`, updated on every deviceMotion tick while engaged (presses, lane changes, below the fade band
+and level 0 included, so it is current whenever damping applies). Straights: the wheel is as free as at Off; moderate and
+tight curves: the damping as before. After a lane change `kappa_g` decays over ~1 s, so the gate stays briefly open on the
+following straight. Hidden switch `data/LateralDampingGate` (no UI, latched at the engagement edge like the level): `'0'` =
+ungated (exactly the pre-gate law, `damp_gate` 1.0 at level > 0); absent or anything else = gated. At level 0 `damp_gate`
+is 0.0 and the output is bit-identical to before.
 
 **Switches**: Lateral Damping above. Slope Compensation (`SlopeCompensation`, default off) was
 retired 2026-11-11; its history entry stays in §12.
@@ -1222,6 +1234,9 @@ Published each deviceMotion tick. The exact field set is pinned by
 | `damp_level`, `damp_td` | Lateral Damping level (0 = Off) latched at the engagement edge, and its effective derivative time (s) |
 | `d_nm` | Lateral Damping torque in the demand (Nm); 0 at level 0, in lane changes and below the LKA band |
 | `omega_fw_f` | low-passed front-wheel angle rate (rad/s, + = right); 0 at level 0 |
+| `damp_gate` | curvature-gate scale on `d_nm`, 0..1 (`interp(damp_kappa_g, DAMP_GATE_KAPPA, [0, 1])`); 0.0 at level 0, 1.0 when ungated (`damp_gated` False) |
+| `damp_kappa_g` | gate input: low-pass (`DAMP_GATE_TAU_S`) of `abs(desired)` (1/m), also tracked at level 0 |
+| `damp_gated` | hidden switch `data/LateralDampingGate` latched at the engagement edge (False = `'0'` = ungated) |
 
 Multiply `output` or `torque` by `STEER_MAX = 12 Nm` for Nm.
 

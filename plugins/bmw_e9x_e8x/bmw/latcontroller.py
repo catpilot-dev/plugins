@@ -61,6 +61,14 @@ def gain_reference_speed(v_true):
 # largest derivative time the offline sizing found safe. No level above DAMP_TD_MAX is reachable.
 DAMP_LEVELS = (0.0, 0.25, 0.5, 1.0)
 
+# Lateral Damping curvature gate (docs/superpowers/plans/2026-12-19-bmw-damping-curvature-gate.md): the damping torque is
+# scaled by damp_gate = interp(kappa_g, DAMP_GATE_KAPPA, [0, 1]), kappa_g = low-pass (time constant DAMP_GATE_TAU_S, s)
+# of |desired curvature| (1/m). Damping at any level > 0 stays off on straights (Off-level straight accuracy: the rev 3
+# logs put High's sway penalty below ~0.75e-3 and its benefit in the mild-to-tight curves) and is full from the upper
+# breakpoint on. Both numbers are the Task 0 (log occupancy / per-bin effect table) result.
+DAMP_GATE_KAPPA = [0.00075, 0.00125]     # [k0, k1] (1/m): gate 0 at kappa_g <= k0, 1 at kappa_g >= k1, linear between
+DAMP_GATE_TAU_S = 1.0                    # low-pass of |desired| (s); holds through S-bends, ~1 s memory after a lane change
+
 
 def _damping_level():
   """Lateral Damping level, 0..3 (index into DAMP_LEVELS), from data/LateralDamping (written by the Driving-panel
@@ -73,6 +81,16 @@ def _damping_level():
   except (OSError, ValueError):
     return 0
   return level if 0 <= level < len(DAMP_LEVELS) else 0
+
+
+def _damping_gated():
+  """Hidden switch data/LateralDampingGate (no UI): '0' = the curvature gate is off (ungated damping, the law of
+  before the gate); an absent, unreadable or any other value = gated. Read once per engagement, like the level."""
+  try:
+    with open(os.path.join(_PLUGIN_DIR, 'data', 'LateralDampingGate')) as f:
+      return f.read().strip() != '0'
+  except OSError:
+    return True
 
 
 def curve_ff_nm(a_ref):
@@ -219,6 +237,12 @@ def on_lat_controller_init(result, lac, CP):
   # the filter is zeroed so the release has no kick) and during lane changes (kappa_pred already feeds
   # the wheel's motion into the measured curvature there: both would double count) and faded in over the LKA blend band
   # like the relax-dwell (the sway evidence and the sizing are 40-100 km/h; stiction holds a freed wheel at walking pace).
+  # Curvature gate (module constants DAMP_GATE_KAPPA / DAMP_GATE_TAU_S): d_nm is scaled by damp_gate in 0..1 from
+  # kappa_g, the low-pass of |desired curvature| (seeded with the engagement's first |desired|, updated every deviceMotion
+  # tick while engaged, also in presses, lane changes, below the fade band and at level 0, so it is current whenever the
+  # damping is). Straights: gate 0, the wheel is as free as at Off; curves: the damping as before. Hidden switch
+  # data/LateralDampingGate '0' (latched at the engagement edge) = ungated, damp_gate 1.0 at level > 0. Level 0: damp_gate 0.0
+  # and the output is the pre-gate law's, bit for bit.
   DAMP_TD_MAX = 0.20           # largest safe derivative time (s) from the offline sizing; the High level
   DAMP_TAU_S = 0.15            # low-pass of the wheel rate (s): the angle is quantised (0.044 deg)
 
@@ -266,8 +290,12 @@ def on_lat_controller_init(result, lac, CP):
     'damp_prev': None,       # previous deviceMotion tick's front-wheel angle (rad, + = right)
     'omega_fw_f': 0.0,       # low-passed front-wheel angle rate (rad/s, + = right)
     'd_nm': 0.0,             # damping torque added to the demand (Nm)
+    'damp_gated': True,      # curvature gate on (hidden switch data/LateralDampingGate != '0'), latched at the engagement edge
+    'damp_kappa_g': 0.0,     # low-passed |desired curvature| (1/m), the gate's input
+    'damp_gate': 0.0,        # damping scale 0..1 (0.0 at level 0, 1.0 ungated)
   }
   DAMP_ALPHA = DT_DEVICE_MOTION / (DAMP_TAU_S + DT_DEVICE_MOTION)
+  DAMP_GATE_ALPHA = DT_DEVICE_MOTION / (DAMP_GATE_TAU_S + DT_DEVICE_MOTION)
 
   def update(active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
     pid_log = log.ControlsState.LateralTorqueState.new_message()
@@ -279,6 +307,8 @@ def on_lat_controller_init(result, lac, CP):
       state['damp_level'] = _damping_level()
       state['damp_td'] = DAMP_TD_MAX * DAMP_LEVELS[state['damp_level']]
       state['damp_on'] = state['damp_td'] > 0.0
+      state['damp_gated'] = _damping_gated()
+      state['damp_kappa_g'] = abs(float(desired_curvature))    # this call's reference (state['desired'] is refreshed below)
       state['damp_prev'] = None
       state['omega_fw_f'] = 0.0
     elif not active:
@@ -354,7 +384,12 @@ def on_lat_controller_init(result, lac, CP):
       # Lateral Damping: D on the measured wheel motion (see the constants above). The filter tracks in lane changes
       # too (no start-up transient at their end); only the output is off there and below the LKA blend band.
       state['d_nm'] = 0.0
+      if active:
+        state['damp_kappa_g'] += DAMP_GATE_ALPHA * (abs(state['desired']) - state['damp_kappa_g'])
+      state['damp_gate'] = 0.0
       if state['damp_on']:
+        state['damp_gate'] = (float(np.interp(state['damp_kappa_g'], DAMP_GATE_KAPPA, [0.0, 1.0]))
+                              if state['damp_gated'] else 1.0)
         delta_fw = -math.radians(_angle) / YAW_PRED_SR
         if _pressed:
           # Driver press (LC button / gas): the wheel motion is not the rack's own, so no damping against it, and the
@@ -367,7 +402,8 @@ def on_lat_controller_init(result, lac, CP):
         state['damp_prev'] = delta_fw
         if not state['lane_change'] and not _pressed:
           fade = float(np.interp(v_true, [LKA_MAX_V, LKA_BLEND_V], [0.0, 1.0]))
-          state['d_nm'] = -T_CAP_SLOPE_BASE * kappa_scale * v * v * state['damp_td'] * state['omega_fw_f'] * fade
+          state['d_nm'] = (-T_CAP_SLOPE_BASE * kappa_scale * v * v * state['damp_td'] * state['omega_fw_f'] * fade
+                           * state['damp_gate'])
           state['demand_nm'] += state['d_nm']
 
       # The noise guard judges reversal persistence on the 20 Hz sign of the
@@ -579,6 +615,9 @@ def on_lat_controller_init(result, lac, CP):
           'damp_td': float(state['damp_td']),                  # its effective derivative time (s)
           'd_nm': float(state['d_nm']),                        # Lateral Damping torque in the demand (Nm); 0 at level 0 (Off)
           'omega_fw_f': float(state['omega_fw_f']),            # low-passed front-wheel angle rate (rad/s, + = right)
+          'damp_gate': float(state['damp_gate']),              # curvature-gate scale on d_nm, 0..1 (0.0 at level 0, 1.0 ungated)
+          'damp_kappa_g': float(state['damp_kappa_g']),        # gate input: low-passed |desired curvature| (1/m)
+          'damp_gated': bool(state['damp_gated']),             # hidden switch latched at engagement (False = ungated)
         }
         state['lat_pub'].send(payload)
       except Exception:

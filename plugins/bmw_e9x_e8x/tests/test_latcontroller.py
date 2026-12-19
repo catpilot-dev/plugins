@@ -1342,7 +1342,7 @@ class TestDirectTracking:
       'desired', 'measured', 'err', 'delta_err', 'target_frac', 'ramp_step', 'ramp_frames', 'action',
       'torque', 'output', 'vEgo', 'active', 'ff_nm', 'a_ref', 'relax_ticks', 'angle',
       'servo_gap', 'steer_rate', 'pressed', 'lat_delay', 'tu_state', 'c_right', 'c_left', 'tu_fires', 'tu_ms', 'tu_timeouts', 'tu_guarded', 'kappa_pred',
-      'd_nm', 'omega_fw_f', 'damp_level', 'damp_td'}
+      'd_nm', 'omega_fw_f', 'damp_level', 'damp_td', 'damp_gate', 'damp_kappa_g', 'damp_gated'}
 
   def test_telemetry_has_steering_signals(self, monkeypatch):
     """Steering-side signals ride the plugin bus with the controller state:
@@ -1531,13 +1531,18 @@ class TestLateralDamping:
   DT = 0.05
   FRACTIONS = (0.0, 0.25, 0.5, 1.0)        # Off / Low / Medium / High, x DAMP_TD_MAX
 
-  def _ctl(self, monkeypatch, tmp_path, level='3'):
+  def _ctl(self, monkeypatch, tmp_path, level='3', gate='0'):
+    # gate='0' (hidden switch data/LateralDampingGate): the ungated law, which is what these tests describe; the
+    # curvature gate has its own class below (gate=None = switch absent = gated).
     lac, sm, mod, state = _make_controller(monkeypatch)
     data = tmp_path / 'data'
     data.mkdir(exist_ok=True)
     monkeypatch.setattr(mod, '_PLUGIN_DIR', str(tmp_path))
     if level is not None:
       (data / 'LateralDamping').write_text(level)
+    (data / 'LateralDampingGate').unlink(missing_ok=True)
+    if gate is not None:
+      (data / 'LateralDampingGate').write_text(gate)
     return lac, sm, mod, state, data
 
   def _run(self, lac, sm, angles, v=20.0, active=True, desired=0.0):
@@ -1703,3 +1708,191 @@ class TestLateralDamping:
     lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, level=None)
     self._run(lac, sm, self.RIGHT, desired=0.0005)   # |kappa_ref| < 1e-3: kappa_scale = 1.5
     assert state['demand_nm'] == state['ff_nm'] + 1.5 * 20.0 * 20.0 * state['delta_err']
+
+
+
+# ============================================================
+# Lateral Damping curvature gate (kappa_g = low-pass of |desired|; d_nm *= interp(kappa_g, DAMP_GATE_KAPPA, [0, 1]);
+# hidden switch data/LateralDampingGate '0' = ungated). docs/superpowers/plans/2026-12-19-bmw-damping-curvature-gate.md
+# ============================================================
+
+class TestLateralDampingGate:
+  DT = 0.05
+  RIGHT = TestLateralDamping.RIGHT
+
+  def _ctl(self, monkeypatch, tmp_path, level='3', gate=None):
+    return TestLateralDamping()._ctl(monkeypatch, tmp_path, level=level, gate=gate)
+
+  def _run(self, lac, sm, angles, v=20.0, active=True, desired=0.0, **kw):
+    _set_measured(sm, v, 0.0)
+    for a in angles:
+      _call_update(lac, desired, v_ego=v, steering_angle_deg=a, active=active, **kw)
+
+  @staticmethod
+  def _k(mod):
+    k0, k1 = mod.DAMP_GATE_KAPPA
+    return float(k0), float(k1)
+
+  def _trace(self, lac, sm, state, desired_of, angles, v=20.0):
+    out = []
+    _set_measured(sm, v, 0.0)
+    for k, a in enumerate(angles):
+      _call_update(lac, desired_of(k), v_ego=v, steering_angle_deg=a)
+      out.append((state['demand_nm'], state['d_nm'], state['torque'], state['target_frac'], state['omega_fw_f']))
+    return out
+
+  def test_constants_are_sane(self, monkeypatch):
+    lac, sm, mod, state = _make_controller(monkeypatch)
+    k0, k1 = self._k(mod)
+    assert 0.0 < k0 < k1 < 0.01
+    assert k1 - k0 >= 0.0005 - 1e-12          # no ramp steeper than the plan's 0.5e-3
+    assert mod.DAMP_GATE_TAU_S == 1.0
+
+  def test_held_below_k0_the_damping_is_zero_with_a_moving_wheel(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    k0, k1 = self._k(mod)
+    d = 0.5 * k0
+    self._run(lac, sm, self.RIGHT, desired=d)
+    assert state['omega_fw_f'] > 0.0                     # the wheel is moving and the filter sees it
+    assert state['damp_gate'] == 0.0 and state['d_nm'] == 0.0
+    lac, sm, mod, st_u, _ = self._ctl(monkeypatch, tmp_path, gate='0')
+    self._run(lac, sm, self.RIGHT, desired=d)
+    assert st_u['d_nm'] < 0.0                            # ungated, the same wheel motion is damped
+    assert state['demand_nm'] == pytest.approx(st_u['demand_nm'] - st_u['d_nm'])
+
+  def test_held_above_k1_equals_ungated(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    k0, k1 = self._k(mod)
+    d = 1.5 * k1
+    ga = self._trace(lac, sm, state, lambda k: d, [-0.5 * k for k in range(60)])
+    lac, sm, mod, st_u, _ = self._ctl(monkeypatch, tmp_path, gate='0')
+    un = self._trace(lac, sm, st_u, lambda k: d, [-0.5 * k for k in range(60)])
+    assert state['damp_gate'] == 1.0 and state['d_nm'] < 0.0
+    assert ga == un                                       # exact
+
+  def test_midpoint_is_half(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    k0, k1 = self._k(mod)
+    d = 0.5 * (k0 + k1)
+    self._run(lac, sm, self.RIGHT, desired=d)
+    assert state['damp_gate'] == pytest.approx(0.5)
+    lac, sm, mod, st_u, _ = self._ctl(monkeypatch, tmp_path, gate='0')
+    self._run(lac, sm, self.RIGHT, desired=d)
+    assert state['d_nm'] == pytest.approx(0.5 * st_u['d_nm'], rel=1e-9)
+    assert state['d_nm'] < 0.0
+
+  def test_step_response_62_percent_after_20_ticks(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    k0, k1 = self._k(mod)
+    step = 2.0 * k1
+    self._run(lac, sm, [0.0], desired=0.0)                # engage on a straight: seeded at 0
+    assert state['damp_kappa_g'] == 0.0
+    alpha = self.DT / (mod.DAMP_GATE_TAU_S + self.DT)
+    for n in range(1, 21):
+      self._run(lac, sm, [0.0], desired=step)
+      assert state['damp_kappa_g'] == pytest.approx(step * (1 - (1 - alpha) ** n), rel=1e-9)
+    assert state['damp_kappa_g'] / step == pytest.approx(0.623, abs=5e-4)
+    # sign of the reference does not matter: LP of |desired|
+    lac, sm, mod, st2, _ = self._ctl(monkeypatch, tmp_path)
+    self._run(lac, sm, [0.0], desired=0.0)
+    self._run(lac, sm, [0.0] * 20, desired=-step)
+    assert st2['damp_kappa_g'] == pytest.approx(state['damp_kappa_g'], rel=1e-12)
+
+  def test_engagement_inside_a_curve_starts_at_that_curves_gate(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    k0, k1 = self._k(mod)
+    d = -0.5 * (k0 + k1)                                   # a left curve
+    self._run(lac, sm, [0.0], desired=d)                   # the very first tick of the engagement
+    assert state['damp_kappa_g'] == pytest.approx(abs(d), rel=1e-12)
+    assert state['damp_gate'] == pytest.approx(0.5)
+    # a re-engagement is seeded afresh, not from the old filter value
+    self._run(lac, sm, [0.0], desired=3 * k1, active=False)
+    self._run(lac, sm, [0.0], desired=0.25 * k0)
+    assert state['damp_kappa_g'] == pytest.approx(0.25 * k0, rel=1e-12)
+    assert state['damp_gate'] == 0.0
+
+  def test_press_and_lane_change_still_zero_the_output_but_kappa_g_keeps_tracking(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    k0, k1 = self._k(mod)
+    d = 2.0 * k1
+    self._run(lac, sm, [-0.5 * k for k in range(30)], desired=d)
+    assert state['d_nm'] < 0.0 and state['damp_gate'] == 1.0
+    _set_measured(sm, 20.0, 0.0)
+    for k in range(30, 40):
+      _call_update(lac, d, v_ego=20.0, steering_angle_deg=-0.5 * k, pressed=True)
+      assert state['d_nm'] == 0.0
+    sm.dmd.meta.laneChangeState = 'laneChangeStarting'
+    kg0 = state['damp_kappa_g']
+    self._run(lac, sm, [-0.5 * k for k in range(40, 50)], desired=0.0)
+    assert state['d_nm'] == 0.0
+    assert state['damp_kappa_g'] < kg0                    # still tracking (decaying) during the lane change
+    sm.dmd.meta.laneChangeState = 'off'
+
+  def test_kappa_g_tracks_below_the_fade_band(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    k0, k1 = self._k(mod)
+    self._run(lac, sm, [0.0], v=5.0, desired=0.0)
+    self._run(lac, sm, [0.0] * 10, v=5.0, desired=2 * k1)
+    assert state['damp_kappa_g'] > 0.0 and state['d_nm'] == 0.0
+
+  def test_level_zero_gate_is_zero_and_the_output_is_bit_identical(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, level='0')
+    k0, k1 = self._k(mod)
+    pay = []
+    state['lat_pub'] = SimpleNamespace(send=pay.append)
+    desired = lambda k: 2.0 * k1 * math.sin(0.1 * k)
+    ang = [-0.5 * k for k in range(60)]
+    ga = self._trace(lac, sm, state, desired, ang)
+    assert state['damp_gate'] == 0.0 and pay[-1]['damp_gate'] == 0.0
+    assert state['damp_kappa_g'] > 0.0                    # computed at level 0 too
+    assert pay[-1]['damp_kappa_g'] == state['damp_kappa_g']
+    lac, sm, mod, st_u, _ = self._ctl(monkeypatch, tmp_path, level='0', gate='0')
+    un = self._trace(lac, sm, st_u, desired, ang)
+    assert ga == un
+    assert st_u['damp_gate'] == 0.0                       # level 0: 0.0 whatever the switch says
+    assert all(d == 0.0 for _, d, *_ in ga)
+
+  def test_switch_zero_is_the_ungated_law_exactly(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, gate='0')
+    k0, k1 = self._k(mod)
+    desired = lambda i: 1.2 * k0 * math.sin(0.1 * i)       # mostly inside the ramp and below it
+    ang = [-0.5 * i for i in range(80)]
+    un = self._trace(lac, sm, state, desired, ang)
+    assert state['damp_gated'] is False and state['damp_gate'] == 1.0
+    # the same run gated, with a gate forced fully open: identical to the bit
+    lac, sm, mod, st_g, _ = self._ctl(monkeypatch, tmp_path, gate=None)
+    monkeypatch.setattr(mod, 'DAMP_GATE_KAPPA', [-2.0, -1.0])
+    ga = self._trace(lac, sm, st_g, desired, ang)
+    assert st_g['damp_gated'] is True and st_g['damp_gate'] == 1.0
+    assert ga == un
+    assert any(d != 0.0 for _, d, *_ in un)
+
+  def test_switch_values(self, monkeypatch, tmp_path):
+    for sw, gated in (('0', False), ('0\n', False), (' 0 ', False), (None, True), ('1', True), ('', True),
+                      ('abc', True), ('00', True), ('off', True)):
+      lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, gate=sw)
+      if sw is None:
+        assert not (tmp_path / 'data' / 'LateralDampingGate').exists()
+      self._run(lac, sm, [0.0])
+      assert state['damp_gated'] is gated, sw
+
+  def test_switch_is_latched_at_engagement(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, data = self._ctl(monkeypatch, tmp_path, gate=None)
+    self._run(lac, sm, [0.0] * 5)
+    assert state['damp_gated'] is True
+    (data / 'LateralDampingGate').write_text('0')
+    self._run(lac, sm, [0.0] * 5)
+    assert state['damp_gated'] is True
+    self._run(lac, sm, [0.0], active=False)
+    self._run(lac, sm, [0.0])
+    assert state['damp_gated'] is False and state['damp_gate'] == 1.0
+
+  def test_payload_carries_the_gate(self, monkeypatch, tmp_path):
+    lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path)
+    k0, k1 = self._k(mod)
+    pay = []
+    state['lat_pub'] = SimpleNamespace(send=pay.append)
+    self._run(lac, sm, [0.0], desired=0.5 * (k0 + k1))
+    p = pay[-1]
+    assert p['damp_gate'] == pytest.approx(0.5) and p['damp_kappa_g'] == pytest.approx(0.5 * (k0 + k1))
+    assert p['damp_gated'] is True
