@@ -1556,7 +1556,7 @@ EGS answers a read with `7F 18 78` (response pending) and then `58 ..` about 20 
 
 Only on the user's confirmation, only to modules that reported codes, only at standstill.
 `data/dtc_clear_request.json` = `{"modules": [{"addr": 41, "codes": ["5E20"]}]}` (the codes shown when the
-user confirmed), validated on read (unknown address, bad codes, duplicates: file deleted, nothing sent) An empty `modules` list is deleted too, so the icon cannot stay yellow with nothing queued.
+user confirmed), validated on read (unknown address, bad codes, duplicates: file deleted, nothing sent). An empty `modules` list is deleted too, so the icon cannot stay yellow with nothing queued.
 At the next ignition-on, per module: read `18` first and record the codes; only a valid positive read
 whose codes are all in the confirmed list permits `14 FF FF` (a code the user has not seen gives
 `cancelled:new_codes`, no clear, and the module shows red with the new list). `54` = ok, after which the
