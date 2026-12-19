@@ -69,6 +69,11 @@
       "module": "ui_overlay",
       "function": "on_ui_state_tick",
       "priority": 50
+    },
+    "ui.pre_end_drawing": {
+      "module": "dtc_ui",
+      "function": "on_pre_end_drawing",
+      "priority": 50
     }
   }
 }

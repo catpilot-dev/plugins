@@ -3,6 +3,8 @@
 Registered as a ui.render_overlay hook callback. Draws two stacked temperature
 readings at the bottom-right corner of the onroad HUD: coolant (top) and oil (bottom).
 
+The fault-code service icon (dtc_ui.py) is drawn left of the temperature block.
+
 Temps received via plugin bus topic 'bmw_temps' (published by carstate.py at 0.2 Hz).
 
 Color thresholds match the COD dashboard:
@@ -135,15 +137,9 @@ def _draw_lka_badge(content_rect):
   rl.draw_text_ex(_font, text, rl.Vector2(x_right - size.x, y_top), FONT_SIZE, 0, rl.Color(255, 255, 255, 230))
 
 
-def on_render_overlay(default, content_rect):
-  """Hook callback for ui.render_overlay. Called each frame inside scissor mode."""
-  _ensure_init()
-  if _font is None:
-    return None
-
-  if lka_active(_ui_state):
-    _draw_lka_badge(content_rect)
-
+def _draw_temps(content_rect):
+  """Coolant/oil block at the bottom-right. Returns its background rect, or None when the overlay is
+  off or there is no data (nothing drawn)."""
   if not _is_enabled():
     return None
 
@@ -184,4 +180,27 @@ def on_render_overlay(default, content_rect):
   oil_x = x_right - oil_size.x
   rl.draw_text_ex(_font, oil_text, rl.Vector2(oil_x, y_top + LINE_HEIGHT), FONT_SIZE, 0, _oil_color(oil))
 
+  return bg_rect
+
+
+def _draw_service_icon(content_rect, temps_rect):
+  """Fault-code service icon left of the temperature block (dtc_ui.py). Never breaks the overlay."""
+  try:
+    import dtc_ui
+    dtc_ui.draw(content_rect, temps_rect)
+  except Exception:
+    pass
+
+
+def on_render_overlay(default, content_rect):
+  """Hook callback for ui.render_overlay. Called each frame inside scissor mode."""
+  _ensure_init()
+  if _font is None:
+    return None
+
+  if lka_active(_ui_state):
+    _draw_lka_badge(content_rect)
+
+  temps_rect = _draw_temps(content_rect)
+  _draw_service_icon(content_rect, temps_rect)  # every path: also with the temperature overlay off / no data
   return None
