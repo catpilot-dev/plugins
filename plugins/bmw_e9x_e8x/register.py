@@ -167,6 +167,16 @@ def _damping_level():
   return level if 0 <= level <= 3 else 0
 
 
+def _on_dtc_toggle(state):
+  """Fault Code Scan toggle. Off also deletes a queued clear request (no hidden clear can fire later)."""
+  _write_param('DtcScan', '1' if state else '0')
+  if not state:
+    try:
+      os.unlink(os.path.join(_PLUGIN_DIR, 'data', 'dtc_clear_request.json'))
+    except OSError:
+      pass
+
+
 def on_vehicle_settings(items, CP):
   """Hook callback: populate the Driving panel with BMW-specific toggles."""
   if CP.brand != 'bmw':
@@ -179,6 +189,13 @@ def on_vehicle_settings(items, CP):
     "Show coolant and oil temperature at the bottom-right corner of the onroad HUD.",
     _read_param('TemperatureOverlay') != '0',
     callback=lambda state: _write_param('TemperatureOverlay', '1' if state else '0'),
+  ))
+
+  items.append(toggle_item(
+    "Fault Code Scan",
+    "Read BMW fault codes from all modules at each ignition-on and show a service icon. Clear is applied at the next ignition-on.",
+    _read_param('DtcScan') == '1',
+    callback=_on_dtc_toggle,
   ))
 
   items.append(multiple_button_item(

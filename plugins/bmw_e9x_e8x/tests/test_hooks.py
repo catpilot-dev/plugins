@@ -231,7 +231,7 @@ class TestVehicleSettingsRows:
     the curve feed-forward and the 1.5 straight gain left it nothing to do.
     All retired titles stay pinned out below."""
     titles = [r.title for r in self._rows(monkeypatch, param_dir)]
-    assert titles == ['Temperature Overlay', 'Lateral Damping', 'Resume Button Repurposed']
+    assert titles == ['Temperature Overlay', 'Fault Code Scan', 'Lateral Damping', 'Resume Button Repurposed']
     assert 'Steering Push Budget' not in titles
     assert 'Stall Breakaway' not in titles
     assert 'Curve Integrator' not in titles
@@ -255,6 +255,31 @@ class TestVehicleSettingsRows:
     assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is False
     (param_dir / 'TemperatureOverlay').write_text('1')
     assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is True
+
+  def test_vehicle_settings_has_fault_code_scan_toggle_default_off(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'Fault Code Scan')
+    assert row.initial_state is False  # absent file = off
+    assert 'ignition-on' in row.description and 'Clear is applied at the next ignition-on' in row.description
+    row.callback(True)
+    assert (param_dir / 'DtcScan').read_text() == '1'
+    assert self._row(monkeypatch, param_dir, 'Fault Code Scan').initial_state is True
+    (param_dir / 'DtcScan').write_text('yes')  # anything but '1' is off
+    assert self._row(monkeypatch, param_dir, 'Fault Code Scan').initial_state is False
+    # toggling off deletes a queued clear, so no hidden clear can fire later
+    (param_dir / 'dtc_clear_request.json').write_text('{"modules": [{"addr": 41, "codes": ["5E20"]}]}')
+    row.callback(False)
+    assert (param_dir / 'DtcScan').read_text() == '0'
+    assert not (param_dir / 'dtc_clear_request.json').exists()
+
+  def test_fault_code_scan_off_without_queued_request_is_fine(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'Fault Code Scan')
+    row.callback(False)
+    assert (param_dir / 'DtcScan').read_text() == '0'
+
+  def test_fault_code_scan_on_keeps_a_queued_request(self, mock_deps, monkeypatch, param_dir):
+    (param_dir / 'dtc_clear_request.json').write_text('{"modules": []}')
+    self._row(monkeypatch, param_dir, 'Fault Code Scan').callback(True)
+    assert (param_dir / 'dtc_clear_request.json').exists()
 
   def test_lateral_damping_is_a_four_step_selector_defaulting_to_off(self, mock_deps, monkeypatch, param_dir):
     row = self._row(monkeypatch, param_dir, 'Lateral Damping')
