@@ -14,6 +14,7 @@ Color thresholds match the COD dashboard:
   Red (#ef4444)     — critical (coolant >= 105°C, oil >= 140°C)
 """
 import os
+import sys
 import raylib_nb as rl
 from openpilot.system.ui.lib.application import FontWeight
 from fonts import get_font, measure
@@ -183,11 +184,27 @@ def _draw_temps(content_rect):
   return bg_rect
 
 
+def _dtc_ui_module():
+  """The dtc_ui module instance the plugin registry loaded.
+
+  The registry loads hook modules as `plugins.<plugin id>.<module>` (importlib spec, registered in
+  sys.modules). A plain `import dtc_ui` would create a SECOND instance next to the one that owns the
+  manifest's ui.pre_end_drawing callback: the open page and its state would live in the copy the
+  hook never sees. So resolve the sibling by this module's own canonical prefix; the plain import
+  is only the fallback for a standalone / test load (no package prefix)."""
+  prefix = __name__.rpartition('.')[0]
+  if prefix:
+    module = sys.modules.get(f'{prefix}.dtc_ui')
+    if module is not None:
+      return module
+  import dtc_ui
+  return dtc_ui
+
+
 def _draw_service_icon(content_rect, temps_rect):
   """Fault-code service icon left of the temperature block (dtc_ui.py). Never breaks the overlay."""
   try:
-    import dtc_ui
-    dtc_ui.draw(content_rect, temps_rect)
+    _dtc_ui_module().draw(content_rect, temps_rect)
   except Exception:
     pass
 

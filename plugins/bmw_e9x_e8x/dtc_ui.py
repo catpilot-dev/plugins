@@ -374,14 +374,19 @@ def close_page(gui_app):
   _mark_closed()
 
 
+def _must_close(ui_state, now):
+  """The page has to go: drive-off, 10 s, started False, or nothing left to show (scan file changed)."""
+  return (should_close(bool(ui_state.started), _v_ego(ui_state), _opened_at, now)
+          or _current_state(ui_state)['colour'] is None)
+
+
 def _auto_close(gui_app, ui_state, now):
   if _page is None:
     return
   if not gui_app.widget_in_stack(_page):
     _mark_closed()  # popped elsewhere
     return
-  if (should_close(bool(ui_state.started), _v_ego(ui_state), _opened_at, now)
-      or _current_state(ui_state)['colour'] is None):  # nothing left to show (scan file changed)
+  if _must_close(ui_state, now):
     close_page(gui_app)
 
 
@@ -486,13 +491,23 @@ def _make_page_class():
       rl.draw_text_ex(font, text, rl.Vector2(x, y), size, 0, self._col(rgb))
 
     def _render(self, rect):
+      """Fail closed: the page applies the close rule itself and closes on any exception, so a missing
+      or broken ui.pre_end_drawing hook can never leave the road view and the alerts hidden. The hook
+      still covers the case where a ConfirmDialog is on top (this page is not rendered then)."""
+      try:
+        if _must_close(ui_state, time.monotonic()):
+          close_page(gui_app)
+          return
+        self._draw_page()
+      except Exception:
+        close_page(gui_app)
+
+    def _draw_page(self):
       font = get_font(FontWeight.SEMI_BOLD)
       if font is None:
         return
       st = _current_state(ui_state)
       colour = st['colour']
-      if colour is None:  # nothing to show: _auto_close pops the page on this frame's pre_end_drawing
-        return
       standstill = _standstill(ui_state)
       panel = rl.Rectangle(self.OUTER, self.OUTER - 20, gui_app.width - 2 * self.OUTER, gui_app.height - 2 * self.OUTER + 40)
       rl.draw_rectangle_rec(panel, self._col(self.BG))

@@ -365,7 +365,8 @@ def env(monkeypatch, tmp_path):
   monkeypatch.setattr(m.time, 'monotonic', lambda: NOW)
   m._cache['key'] = None
   yield SimpleNamespace(m=m, rl=rl, app=app, ui=ui, zones=zones, data=data, dres=dres)
-  importlib.reload(dtc_ui)
+  if sys.modules.get('dtc_ui') is dtc_ui:
+    importlib.reload(dtc_ui)
 
 
 def content_rect():
@@ -684,6 +685,91 @@ def test_no_ui_imports_at_module_level():
       names = [a.name for a in node.names] + [getattr(node, 'module', None) or '']
       assert not any(n.startswith(('raylib', 'openpilot', 'fonts')) for n in names), names
     assert not (isinstance(node, ast.ClassDef)), 'class definitions belong inside functions'
+
+
+# -- fail closed / module identity ----------------------------------------------
+
+def test_page_render_closes_itself_on_drive_off_without_the_hook(env):
+  red_scan(env)
+  page = render_page(env)
+  env.ui.sm['carState'].vEgo = 1.0
+  page.render(Rect(0, 0, 2160, 1080))
+  assert env.app._nav_stack == ['home'] and env.m._page is None
+
+
+def test_page_render_closes_itself_after_ten_seconds_and_when_started_false(env):
+  red_scan(env)
+  page = render_page(env)
+  env.m.time.monotonic = lambda: NOW + 10.0
+  page.render(Rect(0, 0, 2160, 1080))
+  assert env.app._nav_stack == ['home']
+  env.m.time.monotonic = lambda: NOW
+  env.m._closed_at = -1e9
+  page = render_page(env)
+  env.ui.started = False
+  page.render(Rect(0, 0, 2160, 1080))
+  assert env.app._nav_stack == ['home']
+
+
+def test_page_render_closes_itself_when_state_turns_none(env):
+  red_scan(env)
+  page = render_page(env)
+  write_scan(env.data)
+  env.m._cache['key'] = None
+  page.render(Rect(0, 0, 2160, 1080))
+  assert env.app._nav_stack == ['home']
+
+
+def test_page_render_exception_closes_the_page(env, monkeypatch):
+  red_scan(env)
+  page = render_page(env)
+  monkeypatch.setattr(env.m, 'build_lines', MagicMock(side_effect=RuntimeError('boom')))
+  page.render(Rect(0, 0, 2160, 1080))
+  assert env.app._nav_stack == ['home'] and env.m._page is None
+
+
+def _load_like_the_registry(name, fname):
+  """Registry.load_plugin: spec_from_file_location(f'plugins.<id>.<module>') registered in sys.modules."""
+  spec = importlib.util.spec_from_file_location(name, os.path.join(_PLUGIN_DIR, fname))
+  module = importlib.util.module_from_spec(spec)
+  sys.modules[name] = module
+  spec.loader.exec_module(module)
+  return module
+
+
+def test_overlay_and_pre_end_drawing_hook_share_one_dtc_ui_module_like_the_registry(env, monkeypatch):
+  """Regression (gate 2a): ui_overlay used a plain `import dtc_ui`, a SECOND module instance next to the
+  registry's plugins.<id>.dtc_ui, so the registered on_pre_end_drawing never saw the open page."""
+  monkeypatch.delitem(sys.modules, 'dtc_ui', raising=False)  # the registry never creates a plain 'dtc_ui'
+  pid = 'plugins.bmw-e9x-e8x'
+  for name in (pid + '.ui_overlay', pid + '.dtc_ui'):
+    monkeypatch.delitem(sys.modules, name, raising=False)
+  ov = _load_like_the_registry(pid + '.ui_overlay', 'ui_overlay.py')
+  hook_mod = _load_like_the_registry(pid + '.dtc_ui', 'dtc_ui.py')
+  monkeypatch.setattr(hook_mod, '_DATA_DIR', str(env.data))
+  monkeypatch.setattr(hook_mod, '_boot_id', lambda: BOOT)
+  monkeypatch.setattr(ov, '_is_enabled', lambda: True)
+  monkeypatch.setattr(ov, '_read_temps', lambda: (88.0, 95.0))
+  env.ui.is_metric, env.ui.engaged, env.ui.CP = True, False, None
+  red_scan(env)
+
+  # open the page through the overlay path
+  ov.on_render_overlay(None, content_rect())
+  assert env.zones.register_rect_zone.called  # the icon was drawn by the registry-named module
+  x, y, w, h = env.zones.register_rect_zone.call_args[0]
+  env.app.mouse_events = [SimpleNamespace(left_released=True, pos=SimpleNamespace(x=x + w / 2, y=y + h / 2))]
+  ov.on_render_overlay(None, content_rect())
+  assert len(env.app._nav_stack) == 2
+  assert 'dtc_ui' not in sys.modules  # no second instance was created by the overlay
+
+  # the callable named by the manifest closes it
+  entry = json.load(open(os.path.join(_PLUGIN_DIR, 'plugin.json')))['hooks']['ui.pre_end_drawing']
+  callback = getattr(sys.modules[pid + '.' + entry['module']], entry['function'])
+  assert hook_mod._page is env.app._nav_stack[1]
+  env.ui.sm['carState'].vEgo = 3.0
+  callback(None)
+  assert env.app._nav_stack == ['home']
+  assert 'dtc_ui' not in sys.modules
 
 
 class TestOverlayWiring:
