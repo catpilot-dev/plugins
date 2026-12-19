@@ -1597,8 +1597,12 @@ Tapping the icon opens the **Vehicle service** page only when the car is stopped
 It lists the scan age ("N min ago"), one row per code (`DSC (0x29)   5E20   status 0x24`), a "No reply:" line,
 the clear results of the last start and, when a clear is queued, "Clear pending - cycle the ignition".
 Buttons: **Ignore** (back; nothing is remembered) and **Clear** (only when red and at standstill; a
-ConfirmDialog "Clear fault codes in N modules at the next ignition-on?" and then the request file;
-the icon turns yellow). The page is reachable only while the icon is red or yellow. A pushed page hides
+ConfirmDialog "Clear fault codes in N module(s) at the next ignition-on? Clearing also resets emission
+readiness and may reset learned adaptations." and then the request file; the icon turns yellow).
+The page shows about seven text lines. If the code rows do not all fit, the last line reads
+"... N more (not cleared)" and the request holds only the modules whose codes were **all** displayed
+(`plan_page`): Clear never queues a code the user did not see, N in the confirm text counts exactly
+those modules, and with no fully shown module the Clear button is hidden. The page is reachable only while the icon is red or yellow. A pushed page hides
 the road view and the alerts, so it closes itself when `vEgo` > 0.5 m/s, after 10 s while started, when
 `started` turns False, or when the state turns None (the scan file changed under it), popping a stacked
 ConfirmDialog with it (`ui.pre_end_drawing`, like `c3_compat/ssd_overlay.py`). The tap is registered as an

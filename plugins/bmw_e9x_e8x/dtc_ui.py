@@ -20,7 +20,7 @@ next ignition-on by dtc_scan.py). There is no cancel for a queued clear.
 ALL UI imports (raylib_nb, openpilot.system.ui.*, ui_state, fonts) stay inside functions and the page
 classes are defined inside a function: every process that runs plugin hooks may import this module.
 The pure functions at the top (load_state, write_clear_request, may_open, clear_enabled, should_close,
-build_lines, fit_lines) need only the standard library. Nothing here raises into the render path.
+build_lines, plan_page) need only the standard library. Nothing here raises into the render path.
 """
 import json
 import os
@@ -235,25 +235,30 @@ def clear_result_text(c):
   return f"{label}: {r}"
 
 
-def build_lines(state):
-  """Body lines of the page as (kind, text); kinds: pending, row, warn, info, clear."""
-  lines = []
+def _entries(state):
+  """Body lines of the page as (kind, text, addr); addr is the module of a code row, else None."""
+  out = []
   if state['queued']:
-    lines.append(('pending', "Clear pending — cycle the ignition (START without the brake if the engine computer refuses)"))
-  codes = [(m, c) for m in state['modules'] for c in m['codes']]
-  for m, c in codes:
-    lines.append(('row', format_row(m['name'], m['addr'], c['code'], c['status'])))
+    out.append(('pending', "Clear pending \u2014 cycle the ignition (START without the brake if the engine computer refuses)", None))
+  for m in state['modules']:
+    for c in m['codes']:
+      out.append(('row', format_row(m['name'], m['addr'], c['code'], c['status']), m['addr']))
   if state['colour'] == 'yellow' and not state['modules']:
-    lines.append(('info', "No scan result for this start"))
+    out.append(('info', "No scan result for this start", None))
   silent = [m for m in state['modules'] if m['reply'] in ('no_reply', 'not_asked')]
   if silent:
-    lines.append(('warn', "No reply: " + ", ".join(_mod_label(m) for m in silent)))
+    out.append(('warn', "No reply: " + ", ".join(_mod_label(m) for m in silent), None))
   refused = [m for m in state['modules'] if m['reply'] == 'refused']
   if refused:
-    lines.append(('warn', "Refused: " + ", ".join(_mod_label(m) for m in refused)))
+    out.append(('warn', "Refused: " + ", ".join(_mod_label(m) for m in refused), None))
   for c in state['clear']:
-    lines.append(('clear', clear_result_text(c)))
-  return lines
+    out.append(('clear', clear_result_text(c), None))
+  return out
+
+
+def build_lines(state):
+  """Body lines of the page as (kind, text); kinds: pending, row, warn, info, clear."""
+  return [(k, t) for k, t, _ in _entries(state)]
 
 
 def _wrap(text, size, max_w, measure):
@@ -270,16 +275,40 @@ def _wrap(text, size, max_w, measure):
   return out
 
 
-def fit_lines(lines, size, max_w, capacity, measure):
-  """Wrap long lines to max_w and keep at most `capacity` text lines, ending in '... N more' when cut."""
-  flat = []
-  for kind, text in lines:
+def plan_page(state, size, max_w, capacity, measure):
+  """Wrap the body to max_w and keep at most `capacity` text lines.
+
+  Returns {"lines": [(kind, text)], "clear": [{"addr", "codes"}], "cut": bool}. When lines are cut the last
+  one reads "... N more", plus " (not cleared)" if code rows were among them. `clear` holds only the
+  modules whose code rows were ALL displayed: Clear must never queue a code the user did not see.
+  """
+  parts = []
+  for kind, text, addr in _entries(state):
     for part in _wrap(text, size, max_w, measure):
-      flat.append((kind, part))
-  if len(flat) <= capacity:
-    return flat
-  keep = max(capacity - 1, 0)
-  return flat[:keep] + [('info', f"... {len(flat) - keep} more")]
+      parts.append((kind, part, addr))
+  if len(parts) <= capacity:
+    shown, cut = parts, []
+  else:
+    keep = max(capacity - 1, 0)
+    shown, cut = parts[:keep], parts[keep:]
+  total, seen = {}, {}
+  for kind, _, addr in parts:
+    if kind == 'row':
+      total[addr] = total.get(addr, 0) + 1
+  for kind, _, addr in shown:
+    if kind == 'row':
+      seen[addr] = seen.get(addr, 0) + 1
+  complete = {a for a, n in total.items() if seen.get(a, 0) == n}
+  lines = [(k, t) for k, t, _ in shown]
+  if cut:
+    note = f"... {len(cut)} more" + (" (not cleared)" if any(k == 'row' for k, _, _ in cut) else "")
+    lines.append(('info', note))
+  return {'lines': lines, 'clear': [m for m in codes_to_clear(state) if m['addr'] in complete], 'cut': bool(cut)}
+
+
+def confirm_text(n):
+  return (f"Clear fault codes in {n} module{'s' if n != 1 else ''} at the next ignition-on? "
+          "Clearing also resets emission readiness and may reset learned adaptations.")
 
 
 def codes_to_clear(state):
@@ -417,15 +446,14 @@ def _on_clear_confirmed(gui_app, modules):
   close_page(gui_app)
 
 
-def _open_confirm(gui_app, state):
+def _open_confirm(gui_app, modules):
+  """`modules`: the clear request body, only modules whose codes were all shown on the page."""
   global _dialog
-  modules = codes_to_clear(state)
   if not modules or _dialog is not None:
     return
   from openpilot.system.ui.widgets import DialogResult
   from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
-  n = len(modules)
-  text = f"Clear fault codes in {n} module{'s' if n != 1 else ''} at the next ignition-on?"
+  text = confirm_text(len(modules))
 
   def on_result(result):
     global _dialog
@@ -465,6 +493,7 @@ def _make_page_class():
       super().__init__()
       self._ignore_btn = Button("Ignore", self._on_ignore)
       self._clear_btn = Button("Clear", self._on_clear, button_style=ButtonStyle.DANGER)
+      self._clearable = []   # the modules whose codes the last render showed completely
 
     @property
     def covers_screen(self):
@@ -480,8 +509,8 @@ def _make_page_class():
 
     def _on_clear(self):
       st = _current_state(ui_state)
-      if clear_enabled(st['colour'], _standstill(ui_state)):
-        _open_confirm(gui_app, st)
+      if clear_enabled(st['colour'], _standstill(ui_state)) and self._clearable:
+        _open_confirm(gui_app, list(self._clearable))
 
     @staticmethod
     def _col(rgb, a=255):
@@ -529,22 +558,21 @@ def _make_page_class():
       rl.draw_line_ex(rl.Vector2(x, y), rl.Vector2(x + w, y), 2, self._col((70, 70, 70)))
       y += 20
 
-      # buttons first (their top bounds the body)
+      # body first: it decides which modules Clear may touch (only fully displayed ones)
       btn_y = panel.y + panel.height - self.INNER + 10 - self.BTN_H
-      can_clear = clear_enabled(colour, standstill)
-      if can_clear:
+      capacity = max(int((btn_y - 20 - y) // self.LINE_H), 1)
+      plan = plan_page(st, self.BODY_SIZE, w, capacity, lambda t, s: measure(font, t, s).x)
+      self._clearable = plan['clear']
+      for kind, text in plan['lines']:
+        self._text(font, text, x, y, self.BODY_SIZE, self.KIND_COLOUR.get(kind, (200, 200, 200)))
+        y += self.LINE_H
+
+      if clear_enabled(colour, standstill) and self._clearable:
         bw = (w - self.BTN_GAP) / 2
         self._ignore_btn.render(rl.Rectangle(x, btn_y, bw, self.BTN_H))
         self._clear_btn.render(rl.Rectangle(x + bw + self.BTN_GAP, btn_y, bw, self.BTN_H))
       else:
         self._ignore_btn.render(rl.Rectangle(x, btn_y, w, self.BTN_H))
-
-      # body
-      capacity = max(int((btn_y - 20 - y) // self.LINE_H), 1)
-      lines = fit_lines(build_lines(st), self.BODY_SIZE, w, capacity, lambda t, s: measure(font, t, s).x)
-      for kind, text in lines:
-        self._text(font, text, x, y, self.BODY_SIZE, self.KIND_COLOUR.get(kind, (200, 200, 200)))
-        y += self.LINE_H
 
   return FaultPage
 

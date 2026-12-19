@@ -243,13 +243,61 @@ def test_codes_to_clear_only_modules_with_codes(d):
   assert dtc_ui.codes_to_clear(state(d)) == [{'addr': 0x29, 'codes': ['5E20', 'D34D']}]
 
 
-def test_fit_lines_wraps_and_truncates():
-  measure = lambda t, s: len(t) * 10
-  out = dtc_ui.fit_lines([('pending', 'aaa bbb ccc ddd')], 50, 80, 10, measure)
-  assert [t for _, t in out] == ['aaa bbb', 'ccc ddd']
-  rows = [('row', f'r{i}') for i in range(10)]
-  out = dtc_ui.fit_lines(rows, 50, 1000, 4, measure)
-  assert len(out) == 4 and out[-1] == ('info', '... 7 more')
+def codes_state(d, **per_module):
+  """A red state with n codes in each named module: codes_state(d, DME=9, DSC=1)."""
+  addr = {'DME': 0x12, 'EKP': 0x17, 'EGS': 0x18, 'DSC': 0x29}
+  over = {addr[n]: mod(addr[n], n, 'ok', [(f'{addr[n]:02X}{i:02X}', 1) for i in range(k)]) for n, k in per_module.items()}
+  write_scan(d, mods=modules(over))
+  return state(d)
+
+
+MEASURE = lambda t, s: len(t) * 10
+
+
+def test_plan_page_wraps_long_lines():
+  st = dtc_ui._state('yellow', 'x', queued=True, modules=[])
+  st['modules'] = []
+  out = dtc_ui.plan_page(st, 50, 200, 10, MEASURE)
+  assert [k for k, _ in out['lines']][0] == 'pending' and len(out['lines']) > 2
+  assert all(len(t) * 10 <= 200 or ' ' not in t for _, t in out['lines'])
+
+
+def test_plan_page_everything_fits_clears_every_module_with_codes(d):
+  st = codes_state(d, DME=2, DSC=1)
+  out = dtc_ui.plan_page(st, 50, 1000, 7, MEASURE)
+  assert [a['addr'] for a in out['clear']] == [0x12, 0x29]
+  assert [c for a in out['clear'] for c in a['codes']] == ['1200', '1201', '2900']
+  assert not any('more' in t for _, t in out['lines']) and out['cut'] is False
+
+
+def test_plan_page_cut_modules_are_not_cleared_and_the_line_says_so(d):
+  # 4 DME + 5 DSC rows, capacity 7 -> 6 rows shown + marker: DME complete, DSC cut
+  st = codes_state(d, DME=4, DSC=5)
+  out = dtc_ui.plan_page(st, 50, 1000, 7, MEASURE)
+  assert [a['addr'] for a in out['clear']] == [0x12]  # never DSC: its codes were not all displayed
+  assert out['lines'][-1] == ('info', '... 3 more (not cleared)') and out['cut'] is True
+  assert sum(k == 'row' for k, _ in out['lines']) == 6
+
+
+def test_plan_page_nothing_fully_shown_clears_nothing(d):
+  st = codes_state(d, DME=9, DSC=1)
+  out = dtc_ui.plan_page(st, 50, 1000, 7, MEASURE)
+  assert out['clear'] == []  # DME cut, DSC cut
+  assert out['lines'][-1][1].endswith('(not cleared)')
+
+
+def test_plan_page_cut_non_row_lines_do_not_claim_not_cleared(d):
+  st = codes_state(d, DME=1)
+  st['clear'] = [{'addr': 0x12, 'name': 'DME', 'before': [], 'result': 'ok'}] * 5
+  out = dtc_ui.plan_page(st, 50, 1000, 3, MEASURE)
+  assert out['lines'][-1][1].startswith('... ') and 'not cleared' not in out['lines'][-1][1]
+  assert [a['addr'] for a in out['clear']] == [0x12]
+
+
+def test_clear_confirm_text_has_the_readiness_warning():
+  assert dtc_ui.confirm_text(2) == ('Clear fault codes in 2 modules at the next ignition-on? '
+                                    'Clearing also resets emission readiness and may reset learned adaptations.')
+  assert dtc_ui.confirm_text(1).startswith('Clear fault codes in 1 module at the next')
 
 
 # -- stubbed UI ----------------------------------------------------------------
@@ -544,7 +592,8 @@ def test_clear_confirmation_writes_request_and_closes(env):
   page._clear_btn.callback()
   dialog = env.app._nav_stack[-1]
   assert isinstance(dialog, FakeDialog)
-  assert dialog.text == 'Clear fault codes in 2 modules at the next ignition-on?' and dialog.confirm_text == 'Clear'
+  assert dialog.text == dtc_ui.confirm_text(2) and dialog.confirm_text == 'Clear'
+  assert 'emission readiness' in dialog.text and 'learned adaptations' in dialog.text
   assert not (env.data / 'dtc_clear_request.json').exists()  # nothing before the confirmation
   env.app.pop_widget()  # ConfirmDialog pops itself before its callback
   dialog.callback(env.dres.CONFIRM)
@@ -578,7 +627,35 @@ def test_singular_module_text(env):
   env.m._cache['key'] = None
   page = render_page(env)
   page._clear_btn.callback()
-  assert env.app._nav_stack[-1].text == 'Clear fault codes in 1 module at the next ignition-on?'
+  assert env.app._nav_stack[-1].text == dtc_ui.confirm_text(1)
+  assert env.app._nav_stack[-1].text.startswith('Clear fault codes in 1 module at')
+
+
+def test_page_with_cut_modules_queues_only_the_fully_shown_ones(env):
+  write_scan(env.data, mods=modules({0x12: mod(0x12, 'DME', 'ok', [(f'12{i:02X}', 1) for i in range(4)]),
+                                     0x29: mod(0x29, 'DSC', 'ok', [(f'29{i:02X}', 1) for i in range(5)])}))
+  env.m._cache['key'] = None
+  page = render_page(env)
+  assert page._clear_btn.rects  # DME is fully shown
+  page._clear_btn.callback()
+  dialog = env.app._nav_stack[-1]
+  assert dialog.text == dtc_ui.confirm_text(1)
+  env.app.pop_widget()
+  dialog.callback(env.dres.CONFIRM)
+  req = json.loads((env.data / 'dtc_clear_request.json').read_text())
+  assert [m['addr'] for m in req['modules']] == [0x12]
+  assert req['modules'][0]['codes'] == ['1200', '1201', '1202', '1203']
+
+
+def test_page_with_no_fully_shown_module_hides_clear(env):
+  write_scan(env.data, mods=modules({0x12: mod(0x12, 'DME', 'ok', [(f'12{i:02X}', 1) for i in range(9)]),
+                                     0x29: mod(0x29, 'DSC', 'ok', [('5E20', 0x24)])}))
+  env.m._cache['key'] = None
+  page = render_page(env)
+  assert page._ignore_btn.rects and not page._clear_btn.rects
+  page._clear_btn.callback()  # a stray callback must not queue anything either
+  assert env.app._nav_stack == ['home', page]
+  assert not (env.data / 'dtc_clear_request.json').exists()
 
 
 # -- auto close ----------------------------------------------------------------
@@ -723,7 +800,7 @@ def test_page_render_closes_itself_when_state_turns_none(env):
 def test_page_render_exception_closes_the_page(env, monkeypatch):
   red_scan(env)
   page = render_page(env)
-  monkeypatch.setattr(env.m, 'build_lines', MagicMock(side_effect=RuntimeError('boom')))
+  monkeypatch.setattr(env.m, 'plan_page', MagicMock(side_effect=RuntimeError('boom')))
   page.render(Rect(0, 0, 2160, 1080))
   assert env.app._nav_stack == ['home'] and env.m._page is None
 
