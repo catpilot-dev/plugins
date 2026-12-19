@@ -798,3 +798,46 @@ def test_probe_rejected_on_src193_stops(ddir):
   pr = probe(ddir)
   assert pr['stop'] == 'rejected' and pr['tx_rejected'] >= 1
   assert len([s for s in bus.sent if s[3] == 1]) == 1
+
+
+# -- one-shot EGS / broadcast probe ------------------------------------------
+
+def test_egs_probe_sends_three_8byte_frames_records_replies_and_removes_flag(ddir, events):
+  (ddir / 'DtcProbeEgs').write_text('1')
+  bus = FakeBus([Module(0x29), Module(0x12)], mirror=True, echo=True)
+  orig = bus.can_send
+
+  def send(msgs):
+    orig(msgs)
+    for m in msgs:
+      if m.address == kwp.TESTER and m.dat[0] == 0xEF:   # functional read: DSC and EGS answer
+        bus.queue.append((bus.ms + 10, Can(0x629, bytes.fromhex('f102580000000000'), 0)))
+        bus.queue.append((bus.ms + 20, Can(0x618, bytes.fromhex('f1037f1878000000'), 0)))
+        bus.queue.append((bus.ms + 40, Can(0x618, bytes.fromhex('f102580000000000'), 0)))
+  bus.can_send = send
+  run(bus, ddir)
+  pr = json.loads((ddir / 'dtc_probe_egs.json').read_text())
+  assert [x['step'] for x in pr['steps']] == ['broadcast_ff', 'egs_direct_00', 'broadcast_00']
+  assert all(x['sent'] and len(bytes.fromhex(x['frame'])) == 8 for x in pr['steps'])
+  ids = {r[1] for r in pr['steps'][0]['replies']}
+  assert {'0x629', '0x618'} <= ids
+  assert all(r[2].startswith('f1') for x in pr['steps'] for r in x['replies'])  # src 2 mirror not recorded twice
+  assert len([r for r in pr['steps'][0]['replies'] if r[1] == '0x618']) == 2
+  assert not (ddir / 'DtcProbeEgs').exists()
+  assert any(n == 'bmw_dtc_probe_egs' for n, _ in events)
+  sent = [s for s in bus.sent if s[1] == kwp.TESTER and s[2][0] in (0xEF,) or (s[1] == kwp.TESTER and s[2][:2] == bytes([0x18, 4]))]
+  assert all(len(s[2]) == 8 and s[3] == 0 for s in sent)
+
+
+def test_egs_probe_waits_when_main_scan_skipped(ddir):
+  (ddir / 'DtcProbeEgs').write_text('1')
+  bus = FakeBus([Module(0x29)], speed=30.0)
+  run(bus, ddir)
+  assert bus.sent == []
+  assert (ddir / 'DtcProbeEgs').exists()
+
+
+def test_no_egs_flag_sends_no_broadcast(ddir):
+  bus = FakeBus([Module(0x29)])
+  run(bus, ddir)
+  assert not any(s[1] == kwp.TESTER and s[2][0] == 0xEF for s in bus.sent)

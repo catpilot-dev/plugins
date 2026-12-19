@@ -52,6 +52,14 @@ PROBE_FILE = 'dtc_probe_fcan.json'
 PROBE_BUS = 1            # F-CAN
 PROBE_CAP_S = 3.0
 PROBE_EXTRA = {0x02: 'SZL'}
+EGS_PROBE_FLAG = 'DtcProbeEgs'
+EGS_PROBE_FILE = 'dtc_probe_egs.json'
+# one-shot bus-0 probe (ELM327 only passes 8-byte frames, so INPA's 6-byte frames cannot be copied exactly):
+EGS_PROBE_STEPS = (
+  ('broadcast_ff', bytes.fromhex('ef041802ffffffff'), 0.5),   # INPA's functional read, FF padding
+  ('egs_direct_00', bytes.fromhex('18041802ffff0000'), 0.3),  # EGS physical, 00 padding
+  ('broadcast_00', bytes.fromhex('ef041802ffff0000'), 0.5),   # functional, 00 padding
+)
 REQUEST_FILE = 'dtc_clear_request.json'
 RESULT_FILE = 'dtc.json'
 
@@ -94,6 +102,7 @@ class _Session:
 
   def __init__(self, can_recv, can_send, clock, deadline, bus=SRC_BUS0):
     self.bus = bus
+    self.capture = False      # record every 0x600-0x6FF reply-range frame on src == bus (probes)
     self.raw = []             # (addr, hex) of every 0x600-0x6FF reply-range frame on src == bus (probe only)
     self.can_recv = can_recv
     self.can_send = can_send
@@ -125,6 +134,8 @@ class _Session:
             self.foreign = True
           elif addr == self._expect and self.bus == SRC_BUS0:
             self._inbox.append(bytes(dat))
+          if self.capture and self.bus == SRC_BUS0 and 0x600 <= addr <= 0x6FF and addr != kwp.TESTER:
+            self.raw.append((round(now, 3), addr, bytes(dat).hex()))
         elif src == self.bus and self.bus != SRC_BUS0 and 0x600 <= addr <= 0x6FF and addr != kwp.TESTER:
           self.raw.append((addr, bytes(dat).hex()))
           if addr == self._expect:
@@ -479,11 +490,44 @@ def _run(CP, can_recv, can_send, data_dir, clock):
        modules=[{'addr': m['addr'], 'reply': m['reply'], 'codes': [c['code'] for c in m['codes']]} for m in modules],
        clear=clear_log)
 
+  if skipped is None and sess.stop is None and os.path.exists(os.path.join(data_dir, EGS_PROBE_FLAG)):
+    try:
+      _probe_egs(sess, can_recv, can_send, clock, data_dir)
+    except Exception as e:
+      _log('bmw_dtc_scan_error', error=repr(e), where='probe_egs')
+
   if skipped is None and sess.stop is None and os.path.exists(os.path.join(data_dir, PROBE_FLAG)):
     try:
       _probe_fcan(sess, can_recv, can_send, clock, data_dir)
     except Exception as e:
       _log('bmw_dtc_scan_error', error=repr(e), where='probe')
+
+
+def _probe_egs(sess0, can_recv, can_send, clock, data_dir):
+  """One-shot bus-0 probe: INPA-style functional read (0xEF) and an EGS physical read with 00 padding; raw replies."""
+  _remove(os.path.join(data_dir, EGS_PROBE_FLAG))  # one-shot even if this run fails
+  t0 = clock()
+  sess = _Session(can_recv, can_send, clock, t0 + PROBE_CAP_S)
+  sess.speed, sess.speed_t = sess0.speed, sess0.speed_t
+  sess.capture = True
+  steps = []
+  for name, dat, window in EGS_PROBE_STEPS:
+    if not sess.gate():
+      steps.append({'step': name, 'sent': False, 'replies': []})
+      continue
+    sess.raw = []
+    rejected0 = sess.tx_rejected
+    ts = clock()
+    sess._send(dat)
+    end = min(ts + window, sess.deadline)
+    while clock() < end:
+      sess.drain(True)
+    steps.append({'step': name, 'sent': True, 'frame': dat.hex(), 'rejected': sess.tx_rejected > rejected0,
+                  'replies': [[round(t - ts, 3), hex(a), h] for t, a, h in sess.raw[:60]]})
+  out = {'version': 1, 'boot_id': _boot_id(), 'stop': sess.stop, 'tx_rejected': sess.tx_rejected, 'steps': steps}
+  _atomic_write_json(os.path.join(data_dir, EGS_PROBE_FILE), out)
+  _log('bmw_dtc_probe_egs', duration_s=round(clock() - t0, 3), stop=sess.stop,
+       steps=[{'step': x['step'], 'ids': sorted({r[1] for r in x['replies']})} for x in steps])
 
 
 def _probe_fcan(sess0, can_recv, can_send, clock, data_dir):
