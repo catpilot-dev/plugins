@@ -1479,17 +1479,155 @@ Compiled C, safety model id **35** (`bmw`), declared in `plugin.json`'s
   with openpilot disengaged the heartbeat clears it within 3 s, the servo param
   blocks 0x22E, and carcontroller sends no 0x194 while DCC is off.
 
+## Fault code scan (`dtc_scan.py`, `kwp.py`, `dtc_ui.py`)
+
+At each ignition-on the plugin reads the BMW fault memories of the modules it can reach, shows a coloured
+service icon on the driving screen and, on the user's confirmation, clears the codes at the next
+ignition-on. Off by default (Driving panel toggle **Fault Code Scan**, file `data/DtcScan` = `1`).
+Only for `BMW_E90` and `BMW_E82`; any other car returns immediately.
+
+### The window
+
+The panda's BMW safety allows only `0x194`, `0x7E0`/`0x7DF` and the servo, so `0x6F1` diagnostics cannot
+go out while driving, and nothing in `safety/bmw.h` changed for this. At ignition-on pandad holds the
+panda in **ELM327 safety** (param 1: 11-bit `0x600`-`0x6FF`, 8-byte frames) until `ControlsReady` and
+`CarParams` are set, which happens after `FirmwareQueryDone`. catpilot's `card.py` runs the side-effect
+hook `car.post_fingerprint` right after fingerprinting and before `FirmwareQueryDone`, handing the
+plugin card's `can_recv`/`can_send`. `dtc_scan.on_post_fingerprint` does all of its transmitting
+inside that hook and nowhere else. The hook is not called when `CI` is injected (replay).
+
+Order: brand check, toggle (off: no transmit, no `dtc.json`, and a queued clear request is deleted),
+300 ms listen, queued clear, scan, atomic write of `data/dtc.json`, one `bmw_dtc_scan` cloudlog event
+(with `duration_s`). Capped at **3.0 s** from entry; the hook never raises.
+
+### Frames
+
+E9x modules speak KWP2000 over ISO-TP with extended addressing.
+
+| | id | data |
+|---|---|---|
+| request | `0x6F1`, bus 0 | `[addr len SID ...]`, 8 bytes |
+| read faults | `0x6F1` | `[addr 04 18 02 FF FF 00 00]` |
+| clear | `0x6F1` | `[addr 03 14 FF FF 00 00 00]` |
+| flow control | `0x6F1` | `[addr 30 00 02 00 00 00 00]` |
+| reply | `0x600 + addr` | `[F1 PCI payload ...]`; `58 N (hi lo status) x N` for a read, `54 FF FF` for a clear |
+
+**Every frame is padded with `0x00`, not `0xFF`.** EGS ignores FF-padded frames; DME, EKP and DSC accept
+00 (INPA's broadcast capture shows the same). ELM327 only passes 8-byte frames, so INPA's 6-byte
+frames cannot be copied byte for byte. `kwp.py` holds the pure framing and parsing (`request_frame`,
+`flow_control_frame`, `Reassembler`, `parse_read_dtc`, `parse_negative`, `parse_clear`), stdlib only.
+
+Replies and `0x1A0` (vehicle speed) are accepted from **src 0 only**: during ELM327 bus 2 mirrors the
+PT-CAN (every frame also arrives as src 2), the hook's own TX echoes as src 128, and a panda-rejected
+TX comes back as src 192 (counted as `tx_rejected`; a rejected first request stops the scan).
+
+### The four modules
+
+| addr | module |
+|---|---|
+| `0x12` | DME (engine) |
+| `0x17` | EKP (fuel pump) |
+| `0x18` | EGS (transmission) |
+| `0x29` | DSC (stability) |
+
+`MODULES` is exactly these four: they are the only ones reachable from the C3. The user's INPA
+identification lists 18 modules (JBBF, MRS, CDC, CAS, DWA, SINE, FZD, KOMBI, MOSTGW, CCC, PDC, FAS, FRM,
+IHKA besides these four), but those sit on K-CAN / MOST behind the gateway and answer a tester on
+the OBD port only; their replies never reach the PT-CAN the C3 listens on. Their codes are out of
+reach, and the page says nothing about them. The F-CAN and a functional-broadcast probe that checked
+this were one-shot runs and have been removed.
+
+EGS answers a read with `7F 18 78` (response pending) and then `58 ..` about 20 ms later; the scan treats
+`78` as "keep waiting" for reads and clears alike.
+
+### Guards
+
+- Foreign `0x6F1` on src 0 in the 300 ms listen (INPA attached): `skipped: "tester_present"`, no frame
+  sent, a queued clear is kept.
+- Standstill = `0x1A0` <= 0.5 km/h, tracked on every drained batch; before **every** request,
+  flow-control or clear frame the latest speed must be <= 0.5 km/h and <= 0.5 s old, else the hook
+  stops at once (`skipped: "moved"`, unasked modules `not_asked`, clear kept). Other skips: `"moving"`,
+  `"no_speed"`.
+- Per module 150 ms for a read, 1.0 s for a clear; the whole hook stops at 3.0 s.
+
+### Clear
+
+Only on the user's confirmation, only to modules that reported codes, only at standstill.
+`data/dtc_clear_request.json` = `{"modules": [{"addr": 41, "codes": ["5E20"]}]}` (the codes shown when the
+user confirmed), validated on read (unknown address, bad codes, duplicates: file deleted, nothing sent).
+At the next ignition-on, per module: read `18` first and record the codes; only a valid positive read
+whose codes are all in the confirmed list permits `14 FF FF` (a code the user has not seen gives
+`cancelled:new_codes`, no clear, and the module shows red with the new list). `54` = ok, after which the
+module is read again and that read becomes its `modules[]` entry; `7F 14 xx` = `refused:0xNN` and
+`no_reply` keep the module queued (`7F 14 78` extends the 1.0 s wait). There is no Cancel for a queued
+clear: a code that returns at the next ignition-on is a persistent fault that needs real service.
+The DME may refuse with the engine running; the page then says to cycle the ignition (START without
+the brake).
+
+### Files (`data/`, runtime `/data/plugins-runtime/bmw_e9x_e8x/data/`)
+
+| file | written by | content |
+|---|---|---|
+| `DtcScan` | Driving-panel toggle | `1` = on; absent / anything else = off |
+| `dtc.json` | `dtc_scan.py` | schema v1: `boot_id`, `scan_mono`, `skipped`, `tx_rejected`, `modules[{addr, name, reply, codes[{code, status}]}]`, `clear[{addr, name, before, result}]` |
+| `dtc_clear_request.json` | `dtc_ui.py` on Clear | the queued clear; deleted by the scan when done, and by the toggle when switched off |
+
+### UI (`dtc_ui.py`, drawn from `ui.render_overlay`)
+
+A 72 px round icon sits 20 px left of the temperature block, bottom-aligned with it (at the block's place
+when the block is hidden). `ui_overlay.py` calls `dtc_ui.draw` on every path once the font is loaded, so
+the icon shows with the temperature overlay off or no temperature data. `dtc.json` counts as this
+start's scan when its `boot_id` matches and `started_mono <= scan_mono <= now` (`started_mono` =
+`deviceState.startedMonoTime`); anything else, or a missing, truncated or wrong-schema file, is grey.
+
+| colour | meaning |
+|---|---|
+| green | at least one module answered, zero codes, scan complete |
+| red | at least one code (also in an interrupted scan) |
+| yellow | a clear is queued (overrides the rest) |
+| grey | no usable scan this start: not run, tester attached, car moving, no speed, scan interrupted (drove off or 3.0 s cap), or no module answered (with "panda rejected N frames" when the panda refused the frames) |
+
+Tapping the icon opens the **Vehicle service** page only when the car is stopped (`carState.standstill`).
+It lists the scan age ("N min ago"), one row per code (`DSC (0x29)   5E20   status 0x24`), a "No reply:" line,
+the clear results of the last start and, when a clear is queued, "Clear pending - cycle the ignition".
+Buttons: **Ignore** (back; nothing is remembered) and **Clear** (only when red and at standstill; a
+ConfirmDialog "Clear fault codes in N modules at the next ignition-on?" and then the request file;
+the icon turns yellow). A pushed page hides the road view and the alerts, so it closes itself when
+`vEgo` > 0.5 m/s, after 10 s while started, or when `started` turns False, popping a stacked
+ConfirmDialog with it (`ui.pre_end_drawing`, like `c3_compat/ssd_overlay.py`). The tap is registered as an
+overlay zone so it does not toggle the sidebar. All UI imports are lazy.
+
+### Limits
+
+- Only the four PT-CAN modules; body, MOST and gateway codes need INPA.
+- Code numbers and the raw status byte only: BMW's text tables are proprietary.
+- Start-up cost: 300 ms listen plus 150 ms per silent module, so about 0.9 s worst case for a plain
+  scan; a clear adds up to 1.0 s per module; hard cap 3.0 s.
+- A clear can also reset readiness / adaptation flags on some ECUs, as INPA's clear does.
+- Not run while the car moves or while a tester is attached; no polling while driving.
+
+### Verified on the car (routes 5be-5c8, 2026-12-19)
+
+- 5be-5c1: INPA's `[addr 04 18 02 FF FF]` is answered by DSC and DME on the PT-CAN (bus 0), empty memory =
+  `f1 02 58 00`.
+- 5c2-5c8: with the C3 as tester only DME, EKP, EGS and DSC answered; EGS answers only 00-padded
+  frames and replies `7F 18 78` then `58` within ~20 ms; the body modules stayed silent. The clear
+  `14 FF FF` was answered `54 FF FF` by each module (DSC about 100 ms after the request).
+- Not yet verified on the car: a clear over a real stored code, and the UI page.
+
 ## Hooks
 
-From `plugin.json` — **eight** hooks:
+From `plugin.json` — **ten** hooks:
 
 | Hook | Function (module) | Purpose |
 |---|---|---|
 | `controls.lat_controller_init` | `on_lat_controller_init` (`bmw.latcontroller`) | installs the custom BMW lateral controller — see [LATERAL_CONTROLLER.md](LATERAL_CONTROLLER.md) |
 | `controls.post_actuators` | `on_post_actuators` (`register`) | overwrites `actuators.speed` with `long_plan.vTarget` (time-aligned with aTarget) for the DCC v_error gate |
 | `car.cruise_initialized` | `on_cruise_initialized` (`register`) | cruise-ceiling memory: restore `v_cruise_kph_last` (30–145 km/h) on re-engage; otherwise (unless stock resumed the last speed) start at `INITIAL_ENGAGE_KPH` = 100 km/h or the current set speed if higher — openpilot 0.11.2 dropped its 105 km/h experimental-mode start (#39077) |
-| `ui.vehicle_settings` | `on_vehicle_settings` (`register`) | append the Temperature-Overlay toggle + Resume-Button note to the Driving panel's vehicle section (only when `CP.brand == 'bmw'`) |
-| `ui.render_overlay` | `on_render_overlay` (`ui_overlay`) | draw coolant/oil temperature on the driving HUD |
+| `car.post_fingerprint` | `on_post_fingerprint` (`dtc_scan`) | fault-code scan and queued clear inside the ignition-on ELM327 window (see Fault code scan) |
+| `ui.vehicle_settings` | `on_vehicle_settings` (`register`) | append the Temperature-Overlay, Fault-Code-Scan and Lateral-Damping rows + Resume-Button note to the Driving panel's vehicle section (only when `CP.brand == 'bmw'`) |
+| `ui.render_overlay` | `on_render_overlay` (`ui_overlay`) | draw coolant/oil temperature on the driving HUD, then the fault-code service icon (`dtc_ui.draw`) |
+| `ui.pre_end_drawing` | `on_pre_end_drawing` (`dtc_ui`) | auto-close the fault page (and a stacked confirm dialog) on drive-off / 10 s / `started` False |
 | `device.health_check` | `on_health_check` (`register`) | report whether the BMW interface registered into opendbc |
 | `selfdrived.events_filter` | `on_events_filter` (`lka_mode`) | LKA two-stage disengagement: strip brake/first-cancel disengage events so lateral survives DCC dropping; a cancel press that starts in LKA fully disengages; any definite gear other than Drive disengages directly (stock soft-disable only for `unknown` glitches). Without a servo: no LKA — a DCC drop disengages, brake/cancel are stock |
 | `ui.state_tick` | `on_ui_state_tick` (`ui_overlay`) | LKA border shows the override grey (UIStatus.OVERRIDE, same as gasPressed while engaged); never without a servo |
@@ -1510,6 +1648,7 @@ Params are **files in the plugin's `data/` dir** (runtime:
 | param | default | live? | note |
 |---|---|---|---|
 | `TemperatureOverlay` | on | yes (read each frame) | coolant/oil temps on the HUD; Driving-panel toggle |
+| `DtcScan` | off | at the next ignition-on | fault-code scan; Driving-panel toggle (off also deletes a queued clear) |
 | `CruiseCeilingMemory` | on | yes (read on engage) | restore last set-speed ceiling on re-engage within a drive |
 | `SteerAngleOffset` | 0.0 | yes (1 Hz) | persisted steering-angle zero offset; updated from the `steer_angle_offset` plugin-bus topic, **not** a user-facing toggle |
 
@@ -1535,9 +1674,11 @@ cereal schemas):
 
 ```
 bmw_e9x_e8x/
-  plugin.json           # manifest: 6 hooks, 2 declared params, safety model bmw=35
+  plugin.json           # manifest: 10 hooks, 2 declared params, safety model bmw=35
   register.py           # monkey-patch registration + 4 hook callbacks + param IO
   ui_overlay.py         # temperature HUD overlay (ui.render_overlay)
+  dtc_scan.py, kwp.py   # fault-code scan + queued clear (car.post_fingerprint), KWP2000 framing
+  dtc_ui.py             # service icon + Vehicle service page (ui.render_overlay / ui.pre_end_drawing)
   torque_params.toml    # per-platform lateral torque params
   bmw/
     values.py           # platforms, VIN detection, flags, CAN bus map, DBC map
