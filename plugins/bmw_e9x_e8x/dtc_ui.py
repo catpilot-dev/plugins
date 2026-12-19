@@ -4,16 +4,18 @@ Reads data/dtc.json (written by the ignition-on scan) and data/dtc_clear_request
 service icon left of the temperature block on the driving screen, and opens a "Vehicle service" page
 when the icon is tapped.
 
-Icon colour: green = scanned, no codes; red = at least one code; yellow = clear queued (overrides);
-grey = no usable scan this start (reason on the page). Hidden when the Fault Code Scan toggle
-(data/DtcScan) is off.
+Icon: red = at least one code found; yellow = a clear is queued (overrides red). In every other
+state (no codes, not scanned, scan interrupted, no module answered, tester attached, ...) there is
+no icon at all, no tap zone and no page: load_state's colour is then None, and its `reason` is kept
+only for diagnostics (tests). Hidden too when the Fault Code Scan toggle (data/DtcScan) is off.
 
-The page opens only at standstill (carState.standstill). A pushed page hides the road view and the
-alerts, so it closes itself when vEgo > 0.5 m/s or after 10 s while started, or when started turns
-False; a ConfirmDialog stacked on it closes with it (on_pre_end_drawing, the same pattern as
-c3_compat/ssd_overlay.py). Buttons: Ignore (back, nothing remembered) and Clear (only when red and
-at standstill; ConfirmDialog, then data/dtc_clear_request.json, applied at the next ignition-on by
-dtc_scan.py). There is no cancel for a queued clear.
+The page exists only while the icon does (red or yellow) and opens only at standstill
+(carState.standstill). A pushed page hides the road view and the alerts, so it closes itself when
+vEgo > 0.5 m/s, after 10 s while started, when started turns False, or when the state turns None
+(the scan file changed under it); a ConfirmDialog stacked on it closes with it (on_pre_end_drawing,
+the same pattern as c3_compat/ssd_overlay.py). Buttons: Ignore (back, nothing remembered) and Clear
+(only when red and at standstill; ConfirmDialog, then data/dtc_clear_request.json, applied at the
+next ignition-on by dtc_scan.py). There is no cancel for a queued clear.
 
 ALL UI imports (raylib_nb, openpilot.system.ui.*, ui_state, fonts) stay inside functions and the page
 classes are defined inside a function: every process that runs plugin hooks may import this module.
@@ -37,10 +39,8 @@ TAP_COOLDOWN_S = 0.5        # ignore taps this long after the page closed (its o
 
 # colours follow ui_overlay.py's temperature palette (COD dashboard colours)
 RGB = {
-  'green': (34, 197, 94),
   'red': (239, 68, 68),
   'yellow': (234, 179, 8),
-  'grey': (150, 150, 150),
 }
 
 _SKIP_REASONS = {
@@ -100,7 +100,7 @@ def _clean_clear(raw):
   return out
 
 
-def _state(colour, reason=None, **kw):
+def _state(colour=None, reason=None, **kw):
   s = {'colour': colour, 'reason': reason, 'age_s': None, 'modules': [], 'clear': [],
        'queued': False, 'skipped': None, 'tx_rejected': 0, 'scan_mono': None}
   s.update(kw)
@@ -114,40 +114,43 @@ def _load_scan(data_dir, boot_id, started_mono, now_mono):
     with open(path) as f:
       d = json.load(f)
   except FileNotFoundError:
-    return _state('grey', "not run yet")
+    return _state(None, "not run yet")
   except Exception:
-    return _state('grey', "scan data unreadable")
+    return _state(None, "scan data unreadable")
   if not isinstance(d, dict) or d.get('version') != 1:
-    return _state('grey', "scan data unreadable")
+    return _state(None, "scan data unreadable")
   scan_mono, skipped = d.get('scan_mono'), d.get('skipped')
   modules, clear = _clean_modules(d.get('modules')), _clean_clear(d.get('clear', []))
   tx_rejected = d.get('tx_rejected', 0)
   if (not isinstance(d.get('boot_id'), str) or not _is_num(scan_mono) or skipped not in _VALID_SKIPPED
       or modules is None or clear is None or type(tx_rejected) is not int):
-    return _state('grey', "scan data unreadable")
+    return _state(None, "scan data unreadable")
   if d['boot_id'] != boot_id or not (started_mono <= scan_mono <= now_mono):
-    return _state('grey', "no scan this start")
+    return _state(None, "no scan this start")
 
   info = dict(modules=modules, clear=clear, skipped=skipped, tx_rejected=tx_rejected,
               scan_mono=float(scan_mono), age_s=float(now_mono - scan_mono))
   if skipped in _SKIP_REASONS:
-    return _state('grey', _SKIP_REASONS[skipped], **info)
+    return _state(None, _SKIP_REASONS[skipped], **info)
   if any(m['codes'] for m in modules):
     return _state('red', None, **info)  # also in an interrupted scan
   if skipped == 'moved':
-    return _state('grey', "scan interrupted", **info)
+    return _state(None, "scan interrupted", **info)
   if not any(m['reply'] == 'ok' for m in modules):  # also when the panda rejected the first frame (rest not_asked)
     reason = "no module answered"
     if tx_rejected > 0:
       reason += f", panda rejected {tx_rejected} frames"
-    return _state('grey', reason, **info)
+    return _state(None, reason, **info)
   if any(m['reply'] == 'not_asked' for m in modules):
-    return _state('grey', "scan interrupted", **info)
-  return _state('green', None, **info)
+    return _state(None, "scan interrupted", **info)
+  return _state(None, "no fault codes", **info)
 
 
 def load_state(data_dir, boot_id, started_mono, now_mono):
   """Icon / page state: {"colour", "reason", "age_s", "modules", "clear", ...}. Never raises.
+
+  colour is 'red' (at least one code), 'yellow' (clear queued) or None (no icon). `reason` says why
+  it is None (diagnostics only; nothing displays it).
 
   dtc.json counts as this start's scan when its boot_id matches and started_mono <= scan_mono <= now_mono
   (started_mono = deviceState.startedMonoTime / 1e9). A queued clear request makes the icon yellow
@@ -156,7 +159,7 @@ def load_state(data_dir, boot_id, started_mono, now_mono):
   try:
     s = _load_scan(data_dir, boot_id, started_mono, now_mono)
   except Exception:
-    s = _state('grey', "scan data unreadable")
+    s = _state(None, "scan data unreadable")
   try:
     if os.path.exists(os.path.join(data_dir, REQUEST_FILE)):
       s['queued'] = True
@@ -189,7 +192,7 @@ def write_clear_request(data_dir, modules):
 # -- page logic (pure) -------------------------------------------------------------
 
 def clear_enabled(colour, standstill):
-  """Clear is offered only when the icon is red and the car is stopped."""
+  """Clear is offered only when the icon is red (codes found) and the car is stopped."""
   return colour == 'red' and bool(standstill)
 
 
@@ -233,18 +236,14 @@ def clear_result_text(c):
 
 
 def build_lines(state):
-  """Body lines of the page as (kind, text); kinds: pending, row, warn, ok, info, clear."""
+  """Body lines of the page as (kind, text); kinds: pending, row, warn, info, clear."""
   lines = []
   if state['queued']:
     lines.append(('pending', "Clear pending — cycle the ignition (START without the brake if the engine computer refuses)"))
   codes = [(m, c) for m in state['modules'] for c in m['codes']]
   for m, c in codes:
     lines.append(('row', format_row(m['name'], m['addr'], c['code'], c['status'])))
-  if state['colour'] == 'green':
-    lines.append(('ok', "No fault codes"))
-  elif state['colour'] == 'grey' and state['reason']:
-    lines.append(('info', state['reason'][0].upper() + state['reason'][1:]))
-  elif state['colour'] == 'yellow' and not state['modules']:
+  if state['colour'] == 'yellow' and not state['modules']:
     lines.append(('info', "No scan result for this start"))
   silent = [m for m in state['modules'] if m['reply'] in ('no_reply', 'not_asked')]
   if silent:
@@ -381,7 +380,8 @@ def _auto_close(gui_app, ui_state, now):
   if not gui_app.widget_in_stack(_page):
     _mark_closed()  # popped elsewhere
     return
-  if should_close(bool(ui_state.started), _v_ego(ui_state), _opened_at, now):
+  if (should_close(bool(ui_state.started), _v_ego(ui_state), _opened_at, now)
+      or _current_state(ui_state)['colour'] is None):  # nothing left to show (scan file changed)
     close_page(gui_app)
 
 
@@ -490,6 +490,9 @@ def _make_page_class():
       if font is None:
         return
       st = _current_state(ui_state)
+      colour = st['colour']
+      if colour is None:  # nothing to show: _auto_close pops the page on this frame's pre_end_drawing
+        return
       standstill = _standstill(ui_state)
       panel = rl.Rectangle(self.OUTER, self.OUTER - 20, gui_app.width - 2 * self.OUTER, gui_app.height - 2 * self.OUTER + 40)
       rl.draw_rectangle_rec(panel, self._col(self.BG))
@@ -498,13 +501,12 @@ def _make_page_class():
 
       # header: title left, status dot + word right
       self._text(font, "Vehicle service", x, y, self.TITLE_SIZE, (228, 228, 228))
-      colour = st['colour']
-      word = {'green': "No fault codes", 'red': "Fault codes found", 'yellow': "Clear queued", 'grey': "No scan"}[colour]
+      word = {'red': "Fault codes found", 'yellow': "Clear queued"}[colour]
       ws = measure(font, word, self.SUB_SIZE).x
       dot_r = 16
       self._text(font, word, x + w - ws, y + 18, self.SUB_SIZE, RGB[colour])
       rl.draw_circle(int(x + w - ws - 24 - dot_r), int(y + 18 + self.SUB_SIZE / 2), dot_r, self._col(RGB[colour]))
-      y += self.TITLE_SIZE + 6
+      y += self.TITLE_SIZE + 14
       sub = age_text(st['age_s'] if st['scan_mono'] is None else time.monotonic() - st['scan_mono'])
       if sub:
         self._text(font, sub, x, y, self.SUB_SIZE, (150, 150, 150))
@@ -608,6 +610,8 @@ def draw(content_rect, temps_rect):
     from openpilot.selfdrive.ui.ui_state import ui_state
     from openpilot.system.ui.lib.application import gui_app
     st = _current_state(ui_state)
+    if st['colour'] is None:
+      return None  # no codes, no scan, interrupted, ...: no icon, no tap zone
     x, y, w, h = icon_rect(content_rect, temps_rect)
     _draw_icon(rl, x, y, st['colour'])
     from openpilot.selfdrive.ui.onroad.overlay_zones import register_rect_zone

@@ -59,22 +59,22 @@ When a BMW is detected, the vehicle section of **Settings → Driving** adds:
   default.
 - **Fault Code Scan** — off by default. When on, the engine, fuel pump,
   transmission and stability-control computers (DME, EKP, EGS, DSC) are asked
-  for their stored fault codes each time you switch the ignition on, and a
-  round service icon appears at the bottom right of the driving screen, left of
-  the temperature readout: green = no codes, red = at least one code, yellow =
-  a clear is queued, grey = no scan this start (car moving, a diagnostic
-  tester attached, or no answer). With the car stopped, tap the icon to open
-  the **Vehicle service** page: the codes per module (BMW code numbers and the
-  raw status byte, no text), when the scan ran, and two buttons. **Ignore**
-  goes back and remembers nothing. **Clear** (red icon, car stopped) asks for
-  confirmation and queues the erase for the **next ignition-on**: switch the
-  ignition off and on again (if the engine computer refuses, switch the
-  ignition on without starting the engine, START without the brake). The page
-  closes itself when you drive off or after 10 seconds. A queued clear cannot
-  be cancelled; a code that comes back after it is a persistent fault that
-  needs real service. Switching the toggle off also drops a queued clear.
-  Body, MOST and gateway modules cannot be read from the C3: use a BMW
-  diagnostic tool for those.
+  for their stored fault codes each time you switch the ignition on. If none
+  has a code (or the scan could not run: car moving, a diagnostic tester
+  attached, no answer) nothing is shown. If at least one has a code, a **red**
+  service icon appears at the bottom right of the driving screen, left of the
+  temperature readout; **yellow** means an erase is queued. With the car
+  stopped, tap the icon to open the **Vehicle service** page: the codes per
+  module (BMW code numbers and the raw status byte, no text), when the scan
+  ran, and two buttons. **Ignore** goes back and remembers nothing. **Clear**
+  (red icon, car stopped) asks for confirmation and queues the erase for the
+  **next ignition-on**: switch the ignition off and on again (if the engine
+  computer refuses, switch the ignition on without starting the engine, START
+  without the brake). The page closes itself when you drive off or after 10
+  seconds. A queued clear cannot be cancelled; a code that comes back after it
+  is a persistent fault that needs real service. Switching the toggle off also
+  drops a queued clear. Body, MOST and gateway modules cannot be read from the
+  C3: use a BMW diagnostic tool for those.
 - **Resume Button Repurposed** — On this car the
   cruise stalk's resume button does double duty: a short press resumes cruise
   when disengaged, or confirms/cancels a detected speed limit when engaged; a

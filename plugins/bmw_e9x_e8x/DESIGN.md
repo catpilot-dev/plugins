@@ -1482,7 +1482,7 @@ Compiled C, safety model id **35** (`bmw`), declared in `plugin.json`'s
 ## Fault code scan (`dtc_scan.py`, `kwp.py`, `dtc_ui.py`)
 
 At each ignition-on the plugin reads the BMW fault memories of the modules it can reach, shows a coloured
-service icon on the driving screen and, on the user's confirmation, clears the codes at the next
+service icon on the driving screen (only when there is something to act on) and, on the user's confirmation, clears the codes at the next
 ignition-on. Off by default (Driving panel toggle **Fault Code Scan**, file `data/DtcScan` = `1`).
 Only for `BMW_E90` and `BMW_E82`; any other car returns immediately.
 
@@ -1578,22 +1578,28 @@ A 72 px round icon sits 20 px left of the temperature block, bottom-aligned with
 when the block is hidden). `ui_overlay.py` calls `dtc_ui.draw` on every path once the font is loaded, so
 the icon shows with the temperature overlay off or no temperature data. `dtc.json` counts as this
 start's scan when its `boot_id` matches and `started_mono <= scan_mono <= now` (`started_mono` =
-`deviceState.startedMonoTime`); anything else, or a missing, truncated or wrong-schema file, is grey.
+`deviceState.startedMonoTime`); anything else, or a missing, truncated or wrong-schema file, shows
+nothing.
 
-| colour | meaning |
+| icon | meaning |
 |---|---|
-| green | at least one module answered, zero codes, scan complete |
+| none | no codes found, or nothing usable: not run, tester attached, car moving, no speed, scan interrupted (drove off or 3.0 s cap), no module answered (incl. panda rejected the frames). No icon, no tap zone, no page |
 | red | at least one code (also in an interrupted scan) |
-| yellow | a clear is queued (overrides the rest) |
-| grey | no usable scan this start: not run, tester attached, car moving, no speed, scan interrupted (drove off or 3.0 s cap), or no module answered (with "panda rejected N frames" when the panda refused the frames) |
+| yellow | a clear is queued (overrides red) |
+
+`load_state` returns `colour` `'red' | 'yellow' | None` plus a `reason` for the None cases ("no fault
+codes", "scan interrupted", "no module answered, panda rejected N frames", ...). The reason is kept
+for diagnostics and tests only; nothing displays it, and `dtc.json` (skip reason, `tx_rejected`,
+per-module replies) remains the place to look for why a scan showed nothing.
 
 Tapping the icon opens the **Vehicle service** page only when the car is stopped (`carState.standstill`).
 It lists the scan age ("N min ago"), one row per code (`DSC (0x29)   5E20   status 0x24`), a "No reply:" line,
 the clear results of the last start and, when a clear is queued, "Clear pending - cycle the ignition".
 Buttons: **Ignore** (back; nothing is remembered) and **Clear** (only when red and at standstill; a
 ConfirmDialog "Clear fault codes in N modules at the next ignition-on?" and then the request file;
-the icon turns yellow). A pushed page hides the road view and the alerts, so it closes itself when
-`vEgo` > 0.5 m/s, after 10 s while started, or when `started` turns False, popping a stacked
+the icon turns yellow). The page is reachable only while the icon is red or yellow. A pushed page hides
+the road view and the alerts, so it closes itself when `vEgo` > 0.5 m/s, after 10 s while started, when
+`started` turns False, or when the state turns None (the scan file changed under it), popping a stacked
 ConfirmDialog with it (`ui.pre_end_drawing`, like `c3_compat/ssd_overlay.py`). The tap is registered as an
 overlay zone so it does not toggle the sidebar. All UI imports are lazy.
 

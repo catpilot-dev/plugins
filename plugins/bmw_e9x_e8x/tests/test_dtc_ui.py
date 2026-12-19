@@ -55,16 +55,16 @@ def state(d):
 
 # -- load_state ----------------------------------------------------------------
 
-def test_missing_file_is_grey_not_run_yet(d):
+def test_missing_file_has_no_icon_not_run_yet(d):
   s = state(d)
-  assert s['colour'] == 'grey' and s['reason'] == 'not run yet'
+  assert s['colour'] is None and s['reason'] == 'not run yet'
   assert s['age_s'] is None and s['modules'] == []
 
 
-def test_truncated_json_is_grey(d):
+def test_truncated_json_has_no_icon(d):
   (d / 'dtc.json').write_text('{"version": 1, "boot_id": "boot-abc", "mod')
   s = state(d)
-  assert s['colour'] == 'grey' and s['modules'] == []
+  assert s['colour'] is None and s['modules'] == []
 
 
 @pytest.mark.parametrize('doc', [
@@ -75,55 +75,55 @@ def test_truncated_json_is_grey(d):
               'modules': [{'addr': 41, 'name': 'DSC', 'reply': 'ok', 'codes': [{'code': 5}]}], 'clear': []}),
   json.dumps({'version': 1, 'boot_id': BOOT, 'scan_mono': 'now', 'skipped': None, 'tx_rejected': 0, 'modules': [], 'clear': []}),
 ])
-def test_wrong_schema_is_grey_never_raises(d, doc):
+def test_wrong_schema_has_no_icon_never_raises(d, doc):
   (d / 'dtc.json').write_text(doc)
-  assert state(d)['colour'] == 'grey'
+  assert state(d)['colour'] is None
 
 
-def test_scan_older_than_start_is_grey(d):
+def test_scan_older_than_start_has_no_icon(d):
   write_scan(d, scan_mono=START - 5)
   s = state(d)
-  assert s['colour'] == 'grey' and s['modules'] == []
+  assert s['colour'] is None and s['modules'] == []
 
 
-def test_other_boot_id_is_grey(d):
+def test_other_boot_id_has_no_icon(d):
   write_scan(d, boot='other')
-  assert state(d)['colour'] == 'grey'
+  assert state(d)['colour'] is None
 
 
-def test_scan_in_the_future_is_grey(d):
+def test_scan_in_the_future_has_no_icon(d):
   write_scan(d, scan_mono=NOW + 1)
-  assert state(d)['colour'] == 'grey'
+  assert state(d)['colour'] is None
 
 
 def test_scan_exactly_at_start_counts(d):
   write_scan(d, scan_mono=START)
-  assert state(d)['colour'] == 'green'
+  assert state(d)['colour'] is None
 
 
-def test_all_no_reply_is_grey_no_module_answered(d):
+def test_all_no_reply_has_no_icon_no_module_answered(d):
   write_scan(d, mods=[mod(a, n, 'no_reply') for a, n in ((0x12, 'DME'), (0x17, 'EKP'), (0x18, 'EGS'), (0x29, 'DSC'))])
   s = state(d)
-  assert s['colour'] == 'grey' and s['reason'] == 'no module answered'
+  assert s['colour'] is None and s['reason'] == 'no module answered'
 
 
 def test_panda_rejected_reason(d):
   write_scan(d, mods=[mod(0x12, 'DME', 'no_reply'), mod(0x29, 'DSC', 'not_asked')], tx_rejected=18)
   s = state(d)
-  assert s['colour'] == 'grey'
+  assert s['colour'] is None
   assert 'panda rejected 18 frames' in s['reason']
 
 
-def test_all_rejected_no_module_asked_is_grey(d):
+def test_all_rejected_no_module_asked_has_no_icon(d):
   write_scan(d, mods=[mod(0x12, 'DME', 'no_reply')] + [mod(a, n, 'no_reply') for a, n in ((0x17, 'EKP'), (0x18, 'EGS'), (0x29, 'DSC'))],
              tx_rejected=18)
   s = state(d)
-  assert s['colour'] == 'grey' and 'no module answered' in s['reason'] and 'panda rejected 18 frames' in s['reason']
+  assert s['colour'] is None and 'no module answered' in s['reason'] and 'panda rejected 18 frames' in s['reason']
 
 
-def test_one_ok_rest_silent_no_codes_is_green(d):
+def test_one_ok_rest_silent_no_codes_has_no_icon(d):
   write_scan(d, mods=modules({0x17: mod(0x17, 'EKP', 'no_reply'), 0x18: mod(0x18, 'EGS', 'no_reply'), 0x29: mod(0x29, 'DSC', 'no_reply')}))
-  assert state(d)['colour'] == 'green'
+  assert state(d)['colour'] is None
 
 
 def test_moved_with_code_is_red(d):
@@ -131,33 +131,33 @@ def test_moved_with_code_is_red(d):
   assert state(d)['colour'] == 'red'
 
 
-def test_moved_without_codes_is_grey_interrupted(d):
+def test_moved_without_codes_has_no_icon_interrupted(d):
   write_scan(d, skipped='moved')
   s = state(d)
-  assert s['colour'] == 'grey' and s['reason'] == 'scan interrupted'
+  assert s['colour'] is None and s['reason'] == 'scan interrupted'
 
 
-def test_not_asked_without_codes_is_grey_interrupted(d):
+def test_not_asked_without_codes_has_no_icon_interrupted(d):
   write_scan(d, mods=modules({0x29: mod(0x29, 'DSC', 'not_asked')}))
   s = state(d)
-  assert s['colour'] == 'grey' and s['reason'] == 'scan interrupted'
+  assert s['colour'] is None and s['reason'] == 'scan interrupted'
 
 
 @pytest.mark.parametrize('skipped', ['tester_present', 'moving', 'no_speed'])
-def test_skipped_before_scan_is_grey_with_reason(d, skipped):
+def test_skipped_before_scan_has_no_icon_with_reason(d, skipped):
   write_scan(d, mods=[], skipped=skipped)
   s = state(d)
-  assert s['colour'] == 'grey' and s['reason']
+  assert s['colour'] is None and s['reason']
   assert skipped != 'tester_present' or 'tester' in s['reason']
 
 
-def test_codes_present_is_red_no_codes_green(d):
+def test_codes_present_is_red_no_codes_no_icon(d):
   write_scan(d, mods=modules({0x29: mod(0x29, 'DSC', 'ok', [('5E20', 0x24)])}))
   s = state(d)
   assert s['colour'] == 'red' and s['age_s'] == NOW - SCAN
   write_scan(d)
   s = state(d)
-  assert s['colour'] == 'green' and len(s['modules']) == 4
+  assert s['colour'] is None and len(s['modules']) == 4
 
 
 def test_request_file_makes_it_yellow_regardless(d):
@@ -193,7 +193,7 @@ def test_clear_results_are_loaded(d):
 def test_clear_enabled_only_red_and_standstill():
   assert dtc_ui.clear_enabled('red', True) is True
   assert dtc_ui.clear_enabled('red', False) is False
-  for c in ('green', 'grey', 'yellow'):
+  for c in (None, 'yellow'):
     assert dtc_ui.clear_enabled(c, True) is False
 
 
@@ -232,11 +232,10 @@ def test_build_lines_red_with_pending_and_no_reply(d):
   assert any(k == 'clear' and 'DME (0x12)' in t and '0x22' in t for k, t in lines)
 
 
-def test_build_lines_green_and_grey(d):
-  write_scan(d)
-  assert ('ok', 'No fault codes') in dtc_ui.build_lines(state(d))
-  s = dtc_ui.load_state(str(d / 'nope'), BOOT, START, NOW)
-  assert dtc_ui.build_lines(s) == [('info', 'Not run yet')]
+def test_build_lines_yellow_without_scan_result(d):
+  dtc_ui.write_clear_request(str(d), [{'addr': 41, 'codes': ['5E20']}])
+  lines = dtc_ui.build_lines(state(d))
+  assert [k for k, _ in lines] == ['pending', 'info']
 
 
 def test_codes_to_clear_only_modules_with_codes(d):
@@ -394,7 +393,7 @@ def test_icon_geometry_without_temps_block():
   assert x + w == 2112 and y + h == 1020  # where the block's background would end
 
 
-@pytest.mark.parametrize('colour', ['green', 'red', 'yellow', 'grey'])
+@pytest.mark.parametrize('colour', ['red', 'yellow'])
 @pytest.mark.parametrize('temps', [None, 'rect'])
 def test_draw_never_raises_for_each_colour_and_registers_zone(env, monkeypatch, colour, temps):
   s = dtc_ui._state(colour, 'because', modules=[], queued=colour == 'yellow')
@@ -402,6 +401,30 @@ def test_draw_never_raises_for_each_colour_and_registers_zone(env, monkeypatch, 
   assert env.m.draw(content_rect(), temps_rect() if temps else None) is None
   assert env.zones.register_rect_zone.call_count == 1
   assert env.rl.draw_circle.called and env.rl.draw_ring.called
+
+
+@pytest.mark.parametrize('temps', [None, 'rect'])
+def test_no_icon_no_zone_no_page_when_colour_is_none(env, monkeypatch, temps):
+  s = dtc_ui._state(None, 'no fault codes', modules=[mod(0x29, 'DSC')])
+  monkeypatch.setattr(env.m, 'load_state', lambda *a, **k: s)
+  tap_icon(env, temps_rect() if temps else None)
+  assert env.m.draw(content_rect(), temps_rect() if temps else None) is None
+  assert not env.rl.draw_circle.called and not env.rl.draw_ring.called
+  assert not env.zones.register_rect_zone.called
+  assert env.app._nav_stack == ['home'] and env.m._page is None
+
+
+@pytest.mark.parametrize('scan', ['missing', 'green', 'interrupted', 'no_answer'])
+def test_real_scan_files_without_codes_draw_nothing(env, scan):
+  if scan == 'green':
+    write_scan(env.data)
+  elif scan == 'interrupted':
+    write_scan(env.data, skipped='moved')
+  elif scan == 'no_answer':
+    write_scan(env.data, mods=[mod(a, n, 'no_reply') for a, n in ((0x12, 'DME'), (0x29, 'DSC'))], tx_rejected=3)
+  env.m._cache['key'] = None
+  env.m.draw(content_rect(), None)
+  assert not env.rl.draw_circle.called and not env.zones.register_rect_zone.called
 
 
 def test_draw_hidden_when_toggle_off(env):
@@ -455,11 +478,11 @@ def render_page(env):
 
 
 def test_page_renders_for_each_colour(env, monkeypatch):
-  for colour in ('green', 'red', 'yellow', 'grey'):
+  for colour in ('red', 'yellow'):
     env.m._mark_closed()
     env.app._nav_stack[:] = ['home']
     env.m._closed_at = -1e9
-    s = dtc_ui._state(colour, 'because', modules=[mod(0x29, 'DSC', 'ok', [('5E20', 0x24)])] if colour in ('red', 'yellow') else [],
+    s = dtc_ui._state(colour, 'because', modules=[mod(0x29, 'DSC', 'ok', [('5E20', 0x24)])],
                       queued=colour == 'yellow', scan_mono=SCAN)
     monkeypatch.setattr(env.m, 'load_state', lambda *a, s=s, **k: s)
     env.m._cache['key'] = None
@@ -561,6 +584,25 @@ def test_ten_seconds_closes_page(env):
   assert env.app._nav_stack == ['home', page]
   env.m._auto_close(env.app, env.ui, NOW + 10.0)
   assert env.app._nav_stack == ['home']
+
+
+def test_state_turning_none_closes_page_and_dialog(env):
+  page, dialog = open_with_dialog(env)
+  assert env.app._nav_stack == ['home', page, dialog]
+  (env.data / 'dtc.json').unlink()  # the scan file vanishes / is replaced by a clean one
+  write_scan(env.data)
+  env.m._cache['key'] = None
+  env.m._auto_close(env.app, env.ui, NOW)
+  assert env.app._nav_stack == ['home'] and env.m._page is None
+
+
+def test_state_turning_yellow_keeps_the_page(env):
+  red_scan(env)
+  page = render_page(env)
+  dtc_ui_mod = env.m
+  dtc_ui_mod.write_clear_request(str(env.data), [{'addr': 0x29, 'codes': ['5E20']}])
+  env.m._auto_close(env.app, env.ui, NOW)
+  assert env.app._nav_stack == ['home', page]
 
 
 def test_auto_close_without_page_is_a_noop(env):
