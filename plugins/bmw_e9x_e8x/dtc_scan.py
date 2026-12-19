@@ -8,6 +8,9 @@ else (no change to safety/bmw.h).
 Order: brand check, toggle (data/DtcScan == '1'), 300 ms listen (foreign tester / speed), pending
 clear (data/dtc_clear_request.json), scan of every module, atomic write of data/dtc.json, one
 `bmw_dtc_scan` cloudlog event. Capped at 3.0 s from entry. Never raises.
+A foreign 0x6F1 on src 0 at any time (listen, or mid-scan once INPA is plugged in) stops the hook before
+the next frame (`skipped: "tester_present"`, a queued clear is kept). An invalid or empty clear request
+file is deleted at once.
 
 Modules: only DME 0x12, EKP 0x17, EGS 0x18 and DSC 0x29 are reachable from the C3 on the PT-CAN
 (routes 5c2-5c8); the body modules (JBBF, FRM, KOMBI, ...) reply on K-CAN/MOST and only reach the OBD
@@ -94,7 +97,7 @@ class _Session:
     self.speed_t = None
     self.foreign = False
     self.tx_rejected = 0
-    self.stop = None          # None | "moved" | "rejected" | "deadline"
+    self.stop = None          # None | "moved" | "tester" | "rejected" | "deadline"
     self.asked = False        # True when the last ask() actually put a request on the bus
     self._expect = None
     self._inbox = []
@@ -135,7 +138,11 @@ class _Session:
     if self.time_left() <= 0:
       self.stop = 'deadline'
       return False
-    if not self.standstill_now():
+    still = self.standstill_now()   # drains the freshest batch first
+    if self.foreign:  # INPA (or any tester) appeared after the listen: no further frame
+      self.stop = 'tester'
+      return False
+    if not still:
       self.stop = 'moved'
       return False
     return True
@@ -422,15 +429,25 @@ def _run(CP, can_recv, can_send, data_dir, clock):
   elif sess.speed > SPEED_MAX_KPH:
     skipped = 'moving'
 
+  # an invalid or empty request is deleted whatever happens next (an empty one would keep the icon yellow)
+  pending = []
+  try:
+    pending = _load_request(req_path)
+    if pending is None:
+      _remove(req_path)
+      _log('bmw_dtc_clear_request_invalid')
+      pending = []
+    elif not pending and _remove(req_path):
+      _log('bmw_dtc_clear_request_dropped', reason='empty')
+  except Exception as e:
+    _log('bmw_dtc_scan_error', error=repr(e), where='request')
+
   results = {}
   clear_log = []
+  pre_skipped = skipped is not None
   if skipped is None:
+    sess.foreign = False   # a tester seen from here on stops the scan (gate), it is not the listen's verdict
     try:
-      pending = _load_request(req_path)
-      if pending is None:
-        _remove(req_path)
-        _log('bmw_dtc_clear_request_invalid')
-        pending = []
       if pending:
         _clear_pending(sess, pending, req_path, results, clear_log)
       _scan(sess, results)
@@ -438,11 +455,13 @@ def _run(CP, can_recv, can_send, data_dir, clock):
       _log('bmw_dtc_scan_error', error=repr(e))
     if sess.stop == 'moved':
       skipped = 'moved'
+    elif sess.stop == 'tester':
+      skipped = 'tester_present'
 
   modules = []
   for addr in MODULES:
     modules.append(results.get(addr) or _module_entry(addr, 'not_asked'))
-  if skipped in ('tester_present', 'no_speed', 'moving'):
+  if pre_skipped:
     modules = []
     clear_log = []
 

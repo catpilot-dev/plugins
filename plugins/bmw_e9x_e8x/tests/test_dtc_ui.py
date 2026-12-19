@@ -151,6 +151,12 @@ def test_skipped_before_scan_has_no_icon_with_reason(d, skipped):
   assert skipped != 'tester_present' or 'tester' in s['reason']
 
 
+def test_codes_found_before_a_mid_scan_tester_still_show_red(d):
+  write_scan(d, mods=modules({0x29: mod(0x29, 'DSC', 'ok', [('5E20', 0x24)]), 0x18: mod(0x18, 'EGS', 'not_asked')}),
+             skipped='tester_present')
+  assert state(d)['colour'] == 'red'
+
+
 def test_codes_present_is_red_no_codes_no_icon(d):
   write_scan(d, mods=modules({0x29: mod(0x29, 'DSC', 'ok', [('5E20', 0x24)])}))
   s = state(d)

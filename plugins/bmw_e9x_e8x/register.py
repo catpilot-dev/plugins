@@ -193,7 +193,7 @@ def on_vehicle_settings(items, CP):
 
   items.append(toggle_item(
     "Fault Code Scan",
-    "Read BMW fault codes from all modules at each ignition-on and show a service icon. Clear is applied at the next ignition-on.",
+    "Read BMW fault codes from the engine, fuel pump, gearbox and DSC modules at each ignition-on and show a service icon. Clear is applied at the next ignition-on.",
     _read_param('DtcScan') == '1',
     callback=_on_dtc_toggle,
   ))

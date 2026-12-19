@@ -130,10 +130,10 @@ def _load_scan(data_dir, boot_id, started_mono, now_mono):
 
   info = dict(modules=modules, clear=clear, skipped=skipped, tx_rejected=tx_rejected,
               scan_mono=float(scan_mono), age_s=float(now_mono - scan_mono))
+  if any(m['codes'] for m in modules):
+    return _state('red', None, **info)  # also in an interrupted scan (drove off, tester appeared mid-scan)
   if skipped in _SKIP_REASONS:
     return _state(None, _SKIP_REASONS[skipped], **info)
-  if any(m['codes'] for m in modules):
-    return _state('red', None, **info)  # also in an interrupted scan
   if skipped == 'moved':
     return _state(None, "scan interrupted", **info)
   if not any(m['reply'] == 'ok' for m in modules):  # also when the panda rejected the first frame (rest not_asked)

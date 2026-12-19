@@ -329,6 +329,42 @@ def test_foreign_tester_during_listen(ddir):
   assert (ddir / 'dtc_clear_request.json').read_text() == before
 
 
+def test_foreign_tester_appearing_mid_scan_stops_at_once(ddir, events):
+  write_req(ddir, [{'addr': 0x29, 'codes': ['5E20']}])
+  before = (ddir / 'dtc_clear_request.json').read_text()
+  bus = FakeBus([Module(0x12), Module(0x17), Module(0x18), Module(0x29, codes=[('5E20', 0x24)], clear='silent')])
+  bus.queue.append((340, Can(kwp.TESTER, bytes.fromhex('29041802ffff0000'), 0)))  # INPA plugged in after the listen
+  run(bus, ddir)
+  res = result(ddir)
+  assert res['skipped'] == 'tester_present'
+  assert max(s[0] for s in bus.sent) <= 340 + 2 * STEP_MS  # nothing sent once the tester was seen
+  assert len(bus.requests()) < 5
+  assert (ddir / 'dtc_clear_request.json').read_text() == before  # the clear stays queued
+  assert next(kw for n, kw in events if n == 'bmw_dtc_scan')['skipped'] == 'tester_present'
+
+
+def test_own_echoes_and_mirror_mid_scan_are_not_a_foreign_tester(ddir):
+  bus = FakeBus([Module(0x12), Module(0x17), Module(0x18), Module(0x29)], mirror=True, echo=True)
+  run(bus, ddir)
+  res = result(ddir)
+  assert res['skipped'] is None and all(m['reply'] == 'ok' for m in res['modules'])
+
+
+def test_empty_request_file_is_deleted_so_the_icon_is_not_stuck_yellow(ddir):
+  write_req(ddir, [])
+  bus = FakeBus([Module(0x29)])
+  run(bus, ddir)
+  assert req(ddir) is None
+  assert mod(result(ddir), 0x29)['reply'] == 'ok' and result(ddir)['clear'] == []
+
+
+def test_empty_request_file_is_deleted_even_when_the_scan_is_skipped(ddir):
+  write_req(ddir, [])
+  bus = FakeBus([Module(0x29)], speed=30.0)
+  run(bus, ddir)
+  assert bus.sent == [] and req(ddir) is None
+
+
 def test_moving_sends_nothing_and_keeps_request(ddir):
   write_req(ddir, [{'addr': 0x29, 'codes': ['5E20']}])
   before = (ddir / 'dtc_clear_request.json').read_text()

@@ -69,7 +69,7 @@ render and before the alert renderer. Render pipeline order:
 |------|------|--------|-----------|
 | `ui.state_subscriptions` | `openpilot/selfdrive/ui/ui_state.py` | ui_mod | `(services_list) → services_list` (one-shot at init) |
 | `ui.state_tick` | `openpilot/selfdrive/ui/ui_state.py` | ui_mod | `(None, sm) → None` (void, every UI frame) |
-| `ui.pre_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture, c3_compat | `(None) → None` (void, before `rl.end_drawing()`; the CPU framebuffer is complete) |
+| `ui.pre_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture, c3_compat, bmw_e9x_e8x | `(None) → None` (void, before `rl.end_drawing()`; the CPU framebuffer is complete) |
 | `ui.post_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture | `(None) → None` (void, after `rl.end_drawing()`) |
 
 Since 1.0 the UI renders on the CPU (`raylib_nb`): `gui_app.screen_frame()` returns the

@@ -260,6 +260,7 @@ class TestVehicleSettingsRows:
     row = self._row(monkeypatch, param_dir, 'Fault Code Scan')
     assert row.initial_state is False  # absent file = off
     assert 'ignition-on' in row.description and 'Clear is applied at the next ignition-on' in row.description
+    assert 'all modules' not in row.description and 'engine' in row.description and 'DSC' in row.description
     row.callback(True)
     assert (param_dir / 'DtcScan').read_text() == '1'
     assert self._row(monkeypatch, param_dir, 'Fault Code Scan').initial_state is True

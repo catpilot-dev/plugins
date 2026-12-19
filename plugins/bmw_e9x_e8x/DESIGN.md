@@ -1543,7 +1543,9 @@ EGS answers a read with `7F 18 78` (response pending) and then `58 ..` about 20 
 ### Guards
 
 - Foreign `0x6F1` on src 0 in the 300 ms listen (INPA attached): `skipped: "tester_present"`, no frame
-  sent, a queued clear is kept.
+  sent, a queued clear is kept. The same frame appearing **mid-scan** (INPA plugged in after the listen)
+  stops the hook before the next frame, with the same skip reason; what was read so far stays in
+  `dtc.json` (codes already found still show red).
 - Standstill = `0x1A0` <= 0.5 km/h, tracked on every drained batch; before **every** request,
   flow-control or clear frame the latest speed must be <= 0.5 km/h and <= 0.5 s old, else the hook
   stops at once (`skipped: "moved"`, unasked modules `not_asked`, clear kept). Other skips: `"moving"`,
@@ -1554,7 +1556,7 @@ EGS answers a read with `7F 18 78` (response pending) and then `58 ..` about 20 
 
 Only on the user's confirmation, only to modules that reported codes, only at standstill.
 `data/dtc_clear_request.json` = `{"modules": [{"addr": 41, "codes": ["5E20"]}]}` (the codes shown when the
-user confirmed), validated on read (unknown address, bad codes, duplicates: file deleted, nothing sent).
+user confirmed), validated on read (unknown address, bad codes, duplicates: file deleted, nothing sent) An empty `modules` list is deleted too, so the icon cannot stay yellow with nothing queued.
 At the next ignition-on, per module: read `18` first and record the codes; only a valid positive read
 whose codes are all in the confirmed list permits `14 FF FF` (a code the user has not seen gives
 `cancelled:new_codes`, no clear, and the module shows red with the new list). `54` = ok, after which the
