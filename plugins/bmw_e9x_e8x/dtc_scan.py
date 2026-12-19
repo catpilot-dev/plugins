@@ -9,7 +9,11 @@ Order: brand check, toggle (data/DtcScan == '1'), 300 ms listen (foreign tester 
 clear (data/dtc_clear_request.json), scan of every module, atomic write of data/dtc.json, one
 `bmw_dtc_scan` cloudlog event. Capped at 3.0 s from entry. Never raises.
 
-Receive filter: replies and 0x1A0 only from src 0. During ELM327 bus 2 mirrors PT-CAN (every frame
+One-shot F-CAN probe (data/DtcProbeFcan present, main scan not skipped or stopped): after dtc.json is written,
+the same read request goes to every MODULES address plus 0x02 (SZL) on bus 1 (F-CAN), its own 3.0 s cap,
+results in data/dtc_probe_fcan.json and a `bmw_dtc_probe_fcan` event; the flag is removed before the first frame.
+
+Receive filter: replies and 0x1A0 only from src 0 (probe: replies from src 1, speed still from src 0). During ELM327 bus 2 mirrors PT-CAN (every frame
 also arrives as src 2); own TX echoes as src 128 and panda-rejected TX as src 192.
 """
 import json
@@ -43,6 +47,11 @@ MODULES = {
 }
 
 TOGGLE_FILE = 'DtcScan'
+PROBE_FLAG = 'DtcProbeFcan'
+PROBE_FILE = 'dtc_probe_fcan.json'
+PROBE_BUS = 1            # F-CAN
+PROBE_CAP_S = 3.0
+PROBE_EXTRA = {0x02: 'SZL'}
 REQUEST_FILE = 'dtc_clear_request.json'
 RESULT_FILE = 'dtc.json'
 
@@ -57,7 +66,7 @@ SPEED_ADDR = 0x1A0
 SPEED_SCALE = 0.103      # Speed.VehicleSpeed 0|12@1- kph
 
 SRC_BUS0 = 0
-SRC_REJECTED = 192       # panda-rejected TX echo
+SRC_REJECTED = 192       # panda-rejected TX echo (+ bus)
 
 _CODE_RE = re.compile(r'^[0-9A-Fa-f]{4}$')
 
@@ -83,7 +92,9 @@ def _speed_kph(dat):
 class _Session:
   """CAN access for one hook run: tracked speed, tester detection, reply routing, gating."""
 
-  def __init__(self, can_recv, can_send, clock, deadline):
+  def __init__(self, can_recv, can_send, clock, deadline, bus=SRC_BUS0):
+    self.bus = bus
+    self.raw = []             # (addr, hex) of every 0x600-0x6FF reply-range frame on src == bus (probe only)
     self.can_recv = can_recv
     self.can_send = can_send
     self.clock = clock
@@ -112,9 +123,13 @@ class _Session:
               self.speed_t = now
           elif addr == kwp.TESTER:
             self.foreign = True
-          elif addr == self._expect:
+          elif addr == self._expect and self.bus == SRC_BUS0:
             self._inbox.append(bytes(dat))
-        elif src == SRC_REJECTED and addr == kwp.TESTER:
+        elif src == self.bus and self.bus != SRC_BUS0 and 0x600 <= addr <= 0x6FF and addr != kwp.TESTER:
+          self.raw.append((addr, bytes(dat).hex()))
+          if addr == self._expect:
+            self._inbox.append(bytes(dat))
+        elif src == SRC_REJECTED + self.bus and addr == kwp.TESTER:
           self.tx_rejected += 1
 
   def time_left(self):
@@ -140,7 +155,7 @@ class _Session:
 
   # -- transmit --------------------------------------------------------
   def _send(self, dat):
-    self.can_send([CanData(kwp.TESTER, dat, SRC_BUS0)])
+    self.can_send([CanData(kwp.TESTER, dat, self.bus)])
 
   def ask(self, addr, payload, window, decide):
     """Send one request to `addr` and wait for decide(reply_payload) to return non-None.
@@ -463,3 +478,37 @@ def _run(CP, can_recv, can_send, data_dir, clock):
        duration_s=round(clock() - t0, 3), skipped=skipped, tx_rejected=sess.tx_rejected,
        modules=[{'addr': m['addr'], 'reply': m['reply'], 'codes': [c['code'] for c in m['codes']]} for m in modules],
        clear=clear_log)
+
+  if skipped is None and sess.stop is None and os.path.exists(os.path.join(data_dir, PROBE_FLAG)):
+    try:
+      _probe_fcan(sess, can_recv, can_send, clock, data_dir)
+    except Exception as e:
+      _log('bmw_dtc_scan_error', error=repr(e), where='probe')
+
+
+def _probe_fcan(sess0, can_recv, can_send, clock, data_dir):
+  """One-shot read of every module address (+ SZL) on F-CAN; records parsed and raw replies."""
+  _remove(os.path.join(data_dir, PROBE_FLAG))  # one-shot even if this run fails
+  t0 = clock()
+  sess = _Session(can_recv, can_send, clock, t0 + PROBE_CAP_S, bus=PROBE_BUS)
+  sess.speed, sess.speed_t = sess0.speed, sess0.speed_t
+  names = dict(MODULES)
+  names.update(PROBE_EXTRA)
+  results = []
+  for addr in sorted(names):
+    if sess.stop is not None:
+      results.append({'addr': addr, 'name': names[addr], 'reply': 'not_asked', 'codes': []})
+      continue
+    res = sess.ask(addr, bytes([0x18, 0x02, 0xFF, 0xFF]), MODULE_TIMEOUT_S, _decide_read)
+    if res is None:
+      reply, codes = ('no_reply' if sess.asked else 'not_asked'), []
+    elif res[0] == 'ok':
+      reply, codes = 'ok', res[1]
+    else:
+      reply, codes = 'refused', []
+    results.append({'addr': addr, 'name': names[addr], 'reply': reply, 'codes': _codes_json(codes)})
+  out = {'version': 1, 'boot_id': _boot_id(), 'bus': PROBE_BUS, 'stop': sess.stop,
+         'tx_rejected': sess.tx_rejected, 'modules': results, 'raw': sess.raw[:200]}
+  _atomic_write_json(os.path.join(data_dir, PROBE_FILE), out)
+  _log('bmw_dtc_probe_fcan', duration_s=round(clock() - t0, 3), stop=sess.stop, tx_rejected=sess.tx_rejected,
+       ok=[m['addr'] for m in results if m['reply'] == 'ok'], raw=sess.raw[:50])

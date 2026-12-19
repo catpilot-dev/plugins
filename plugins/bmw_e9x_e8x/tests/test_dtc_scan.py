@@ -98,7 +98,8 @@ class Module:
 
 class FakeBus:
   def __init__(self, modules=(), speed=0.0, mirror=False, echo=False, reject=False,
-               foreign=False, rejected_frame_at_start=False, src2_only=False):
+               foreign=False, rejected_frame_at_start=False, src2_only=False, fcan=()):
+    self.fcan = {m.addr: m for m in fcan}  # modules that answer only requests sent on bus 1
     self.ms = 0
     self.calls = 0
     self.overrun = False
@@ -171,10 +172,10 @@ class FakeBus:
         continue
       if self.echo:
         self.queue.append((self.ms, Can(kwp.TESTER, bytes(m.dat), 128)))
-      mod = self.modules.get(addr)
+      mod = (self.fcan if m.src == 1 else self.modules).get(addr)
       if mod is not None:
         for delay, dat in mod(self, bytes(m.dat)):
-          self.queue.append((self.ms + delay, Can(0x600 + addr, dat, 0)))
+          self.queue.append((self.ms + delay, Can(0x600 + addr, dat, m.src)))
 
 
 @pytest.fixture
@@ -722,3 +723,78 @@ def test_clear_time_counts_against_cap_modules_not_reached_stay_queued(ddir):
   assert len(left) == 4  # nothing was cleared (all silent)
   res = result(ddir)
   assert any(m['reply'] == 'not_asked' for m in res['modules'])
+
+
+# -- one-shot F-CAN probe ----------------------------------------------------
+
+def probe(ddir):
+  p = ddir / 'dtc_probe_fcan.json'
+  return json.loads(p.read_text()) if p.exists() else None
+
+
+def test_no_probe_flag_sends_nothing_on_bus1(ddir):
+  bus = FakeBus([Module(0x29)])
+  run(bus, ddir)
+  assert all(s[3] == 0 for s in bus.sent)
+  assert probe(ddir) is None
+
+
+def test_probe_reads_every_address_on_bus1_once_and_removes_flag(ddir, events):
+  (ddir / 'DtcProbeFcan').write_text('1')
+  bus = FakeBus([Module(0x29), Module(0x12)], fcan=[Module(0x29, codes=[('5E20', 0x24)]), Module(0x02)], mirror=True, echo=True)
+  run(bus, ddir)
+  main = result(ddir)
+  assert mod(main, 0x29)['reply'] == 'ok' and mod(main, 0x29)['codes'] == []  # main scan untouched by F-CAN replies
+  b1 = [s for s in bus.sent if s[3] == 1 and s[2][1] != 0x30]
+  assert sorted(s[2][0] for s in b1) == sorted(list(dtc_scan.MODULES) + [0x02])
+  assert all(len(s[2]) == 8 and s[2][1:4] == bytes([4, 0x18, 2]) for s in b1)
+  pr = probe(ddir)
+  assert pr['bus'] == 1 and len(pr['modules']) == 19
+  by = {m['addr']: m for m in pr['modules']}
+  assert by[0x29]['reply'] == 'ok' and by[0x29]['codes'] == [{'code': '5E20', 'status': 0x24}]
+  assert by[0x02]['reply'] == 'ok' and by[0x02]['name'] == 'SZL'
+  assert by[0x12]['reply'] == 'no_reply'  # DME answers on bus 0 only
+  assert any(a == 0x629 for a, _ in pr['raw'])
+  assert not (ddir / 'DtcProbeFcan').exists()
+  assert any(n == 'bmw_dtc_probe_fcan' for n, _ in events)
+  # second start: no probe again
+  bus2 = FakeBus([Module(0x29)])
+  run(bus2, ddir)
+  assert all(s[3] == 0 for s in bus2.sent)
+
+
+def test_probe_waits_when_main_scan_skipped(ddir):
+  (ddir / 'DtcProbeFcan').write_text('1')
+  bus = FakeBus([Module(0x29)], speed=30.0)
+  run(bus, ddir)
+  assert bus.sent == []
+  assert (ddir / 'DtcProbeFcan').exists()
+
+
+def test_probe_stops_when_car_moves(ddir):
+  (ddir / 'DtcProbeFcan').write_text('1')
+  bus = FakeBus([Module(0x29)])
+  bus.speed = lambda b: 0.0 if b.ms < 3500 else 10.0
+  run(bus, ddir)
+  pr = probe(ddir)
+  assert pr['stop'] == 'moved'
+  assert any(m['reply'] == 'not_asked' for m in pr['modules'])
+  last_tx = max(s[0] for s in bus.sent)
+  assert last_tx <= 3500 + 10
+
+
+def test_probe_rejected_on_src193_stops(ddir):
+  (ddir / 'DtcProbeFcan').write_text('1')
+  bus = FakeBus([Module(0x29)])
+  orig = bus.can_send
+
+  def send(msgs):
+    orig(msgs)
+    for m in msgs:
+      if m.src == 1:
+        bus.queue.append((bus.ms, Can(kwp.TESTER, bytes(m.dat), 193)))
+  bus.can_send = send
+  run(bus, ddir)
+  pr = probe(ddir)
+  assert pr['stop'] == 'rejected' and pr['tx_rejected'] >= 1
+  assert len([s for s in bus.sent if s[3] == 1]) == 1
