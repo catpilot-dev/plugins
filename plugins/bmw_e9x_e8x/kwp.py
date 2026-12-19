@@ -13,7 +13,7 @@ with 0xF1 (the tester address) as the first data byte:
 
 TESTER = 0x6F1
 TESTER_ADDR = 0xF1
-PAD = 0xFF
+PAD = 0x00  # EGS ignores FF-padded frames; the other modules accept 00 (routes 5c2-5c8)
 
 
 def reply_id(addr: int) -> int:
@@ -21,7 +21,7 @@ def reply_id(addr: int) -> int:
 
 
 def request_frame(addr: int, payload: bytes) -> bytes:
-  """Single-frame request, padded to 8 bytes with 0xFF."""
+  """Single-frame request, padded to 8 bytes with 0x00."""
   if len(payload) > 6:
     raise ValueError("single frame carries at most 6 payload bytes")
   frame = bytes([addr, len(payload)]) + bytes(payload)

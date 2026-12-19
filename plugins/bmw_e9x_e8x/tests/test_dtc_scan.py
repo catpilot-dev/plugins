@@ -66,31 +66,31 @@ class Module:
     if self.read == 'garbage':
       return [(self.delay, bytes.fromhex('f199aabbccddeeff'))]
     if self.read.startswith('refuse'):
-      return [(self.delay, bytes([0xF1, 3, 0x7F, 0x18, int(self.read.split(':')[1], 16), 0xFF, 0xFF, 0xFF]))]
+      return [(self.delay, bytes([0xF1, 3, 0x7F, 0x18, int(self.read.split(':')[1], 16), 0, 0, 0]))]
     payload = bytes([0x58, len(self.codes)])
     for code, st in self.codes:
       payload += bytes.fromhex(code) + bytes([st])
     if len(payload) <= 6:
-      return [(self.delay, (bytes([0xF1, len(payload)]) + payload).ljust(8, b'\xff'))]
+      return [(self.delay, (bytes([0xF1, len(payload)]) + payload).ljust(8, b'\x00'))]
     ff = bytes([0xF1, 0x10 | (len(payload) >> 8), len(payload) & 0xFF]) + payload[:5]
     rest = payload[5:]
     self.cfs = []
     seq = 1
     while rest:
       chunk, rest = rest[:6], rest[6:]
-      self.cfs.append((bytes([0xF1, 0x20 | (seq & 0xF)]) + chunk).ljust(8, b'\xff'))
+      self.cfs.append((bytes([0xF1, 0x20 | (seq & 0xF)]) + chunk).ljust(8, b'\x00'))
       seq += 1
     return [(self.delay, ff)]
 
   def _clear(self):
-    ok = bytes.fromhex('f10354ffffffffff')
+    ok = bytes.fromhex('f10354ffff000000')
     if self.clear == 'silent':
       return []
     if self.clear.startswith('refuse'):
-      return [(self.delay, bytes([0xF1, 3, 0x7F, 0x14, int(self.clear.split(':')[1], 16), 0xFF, 0xFF, 0xFF]))]
+      return [(self.delay, bytes([0xF1, 3, 0x7F, 0x14, int(self.clear.split(':')[1], 16), 0, 0, 0]))]
     if self.clear == 'pending_ok':
       self.codes = []
-      pend = bytes.fromhex('f1037f1478ffffff')
+      pend = bytes.fromhex('f1037f1478000000')
       return [(self.delay, pend), (400, ok)]
     self.codes = []
     return [(self.delay, ok)]
@@ -98,8 +98,7 @@ class Module:
 
 class FakeBus:
   def __init__(self, modules=(), speed=0.0, mirror=False, echo=False, reject=False,
-               foreign=False, rejected_frame_at_start=False, src2_only=False, fcan=()):
-    self.fcan = {m.addr: m for m in fcan}  # modules that answer only requests sent on bus 1
+               foreign=False, rejected_frame_at_start=False, src2_only=False):
     self.ms = 0
     self.calls = 0
     self.overrun = False
@@ -143,9 +142,9 @@ class FakeBus:
       self.ms += STEP_MS
     frames = [Can(0x1A0, speed_bytes(self._speed()), 0)]
     if self.foreign and self.calls == 3:
-      frames.append(Can(kwp.TESTER, bytes.fromhex('29041802ffffffff'), 0))
+      frames.append(Can(kwp.TESTER, bytes.fromhex('29041802ffff0000'), 0))
     if self.rejected_frame_at_start and self.calls == 2:
-      frames.append(Can(kwp.TESTER, bytes.fromhex('29041802ffffffff'), 192))
+      frames.append(Can(kwp.TESTER, bytes.fromhex('29041802ffff0000'), 192))
     due = [f for t, f in self.queue if t <= self.ms]
     self.queue = [(t, f) for t, f in self.queue if t > self.ms]
     frames += due
@@ -172,7 +171,7 @@ class FakeBus:
         continue
       if self.echo:
         self.queue.append((self.ms, Can(kwp.TESTER, bytes(m.dat), 128)))
-      mod = (self.fcan if m.src == 1 else self.modules).get(addr)
+      mod = self.modules.get(addr)
       if mod is not None:
         for delay, dat in mod(self, bytes(m.dat)):
           self.queue.append((self.ms + delay, Can(0x600 + addr, dat, m.src)))
@@ -223,7 +222,7 @@ def req(ddir):
 
 def test_modules_table():
   assert dtc_scan.MODULES[0x29] == 'DSC' and dtc_scan.MODULES[0x12] == 'DME'
-  assert len(dtc_scan.MODULES) == 18
+  assert dtc_scan.MODULES == {0x12: 'DME', 0x17: 'EKP', 0x18: 'EGS', 0x29: 'DSC'}
   assert list(dtc_scan.MODULES) == sorted(dtc_scan.MODULES)
 
 
@@ -235,19 +234,19 @@ def test_empty_dsc_dme_rest_silent(ddir, events):
   assert res['skipped'] is None
   assert res['tx_rejected'] == 0
   assert isinstance(res['boot_id'], str) and isinstance(res['scan_mono'], float)
-  assert len(res['modules']) == 18
+  assert len(res['modules']) == 4
   for a in (0x29, 0x12):
     m = mod(res, a)
     assert m['reply'] == 'ok' and m['codes'] == []
   assert mod(res, 0x29)['name'] == 'DSC'
   others = [m for m in res['modules'] if m['addr'] not in (0x29, 0x12)]
-  assert len(others) == 16 and all(m['reply'] == 'no_reply' for m in others)
+  assert len(others) == 2 and all(m['reply'] == 'no_reply' for m in others)
   assert res['clear'] == []
   # every request is a well-formed 8-byte read on 0x6F1, bus 0
   reqs = bus.requests()
-  assert len(reqs) == 18
+  assert len(reqs) == 4
   assert all(r[3] == 0 and len(r[2]) == 8 for r in reqs)
-  assert reqs[0][2] == bytes.fromhex('00041802ffffffff')
+  assert reqs[0][2] == bytes.fromhex('12041802ffff0000')  # 00 padding (EGS ignores FF)
 
 
 def test_e82_fingerprint_scans_too(ddir):
@@ -264,7 +263,7 @@ def test_dsc_two_codes_multi_frame(ddir):
   assert m['reply'] == 'ok'
   assert m['codes'] == [{'code': '5E20', 'status': 0x24}, {'code': 'D34D', 'status': 0x08}]
   fcs = bus.flow_controls()
-  assert len(fcs) == 1 and fcs[0][2] == bytes.fromhex('29300002ffffffff') and dsc.fc_count == 1
+  assert len(fcs) == 1 and fcs[0][2] == bytes.fromhex('2930000200000000') and dsc.fc_count == 1
 
 
 def test_toggle_absent_sends_and_writes_nothing(tmp_path):
@@ -365,7 +364,7 @@ def test_speed_on_src2_only_is_not_trusted(ddir):
 
 
 def test_speed_rises_mid_scan_stops_at_once(ddir):
-  bus = FakeBus([Module(0x00), Module(0x01), Module(0x12), Module(0x17)],
+  bus = FakeBus([Module(0x12), Module(0x17), Module(0x18), Module(0x29)],
                 speed=lambda b: 5.0 if len(b.requests()) >= 3 else 0.0)
   run(bus, ddir)
   assert len(bus.requests()) == 3
@@ -390,7 +389,9 @@ def test_moved_after_pre_read_keeps_request_and_sends_no_clear(ddir):
 
 def test_stale_speed_stops_hook(ddir):
   """0x1A0 stops arriving mid-hook: the latest sample gets older than 0.5 s -> stop."""
-  bus = FakeBus([Module(0x00)])
+  # a clear that is never answered holds the hook for 1.0 s; 0x1A0 is gone by then
+  write_req(ddir, [{'addr': 0x12, 'codes': ['5E20']}])
+  bus = FakeBus([Module(0x12, codes=[('5E20', 0x24)], clear='silent')])
   orig = bus.can_recv
   state = {'cut': False}
 
@@ -405,7 +406,7 @@ def test_stale_speed_stops_hook(ddir):
   run(bus, ddir)
   res = result(ddir)
   assert res['skipped'] == 'moved'
-  assert len(bus.requests()) < 18
+  assert len(bus.requests()) == 2  # pre-read + clear; nothing after the stale gate
 
 
 def test_all_silent_returns_within_cap(ddir):
@@ -414,26 +415,23 @@ def test_all_silent_returns_within_cap(ddir):
   assert bus.clock() <= 3.0 + 1e-9
   res = result(ddir)
   assert all(m['reply'] in ('no_reply', 'not_asked') for m in res['modules'])
-  assert sum(m['reply'] == 'no_reply' for m in res['modules']) >= 15
+  assert sum(m['reply'] == 'no_reply' for m in res['modules']) == 4
   assert res['skipped'] is None
 
 
 def test_slow_modules_hit_cap_and_rest_not_asked(ddir):
-  bus = FakeBus()
-  # two unanswered clears burn 2 x 1.0 s of the 3.0 s cap; the scan then runs out of time
-  write_req(ddir, [{'addr': 0x29, 'codes': ['5E20']}, {'addr': 0x12, 'codes': ['5E21']}])
-  bus.modules = {0x29: Module(0x29, codes=[('5E20', 0x24)], clear='silent'),
-                 0x12: Module(0x12, codes=[('5E21', 0x24)], clear='silent')}
+  # unanswered clears burn 1.0 s each of the 3.0 s cap: the last module is never reached
+  write_req(ddir, [{'addr': a, 'codes': ['5E21']} for a in (0x12, 0x17, 0x18, 0x29)])
+  bus = FakeBus([Module(a, codes=[('5E21', 0x24)], clear='silent') for a in (0x12, 0x17, 0x18, 0x29)])
   run(bus, ddir)
   assert bus.clock() <= 3.0 + 1e-9
   res = result(ddir)
-  assert any(m['reply'] == 'not_asked' for m in res['modules'])
-  assert req(ddir) is not None  # both clears unanswered: still queued
-  assert not any(m['reply'] == 'ok' and m['addr'] not in (0x29, 0x12) for m in res['modules'])
+  assert mod(res, 0x29)['reply'] == 'not_asked'
+  assert len(req(ddir)['modules']) == 4  # all four clears unanswered or not reached: still queued
 
 
 def test_panda_rejected_first_request_stops(ddir):
-  bus = FakeBus([Module(0x00)], reject=True)
+  bus = FakeBus([Module(0x12)], reject=True)
   run(bus, ddir)
   assert len(bus.requests()) == 1
   res = result(ddir)
@@ -479,13 +477,13 @@ def test_replies_only_on_src2_are_ignored(ddir):
 # -- robustness ---------------------------------------------------------------
 
 def test_garbage_and_refusal_do_not_affect_others(ddir):
-  bus = FakeBus([Module(0x00, read='garbage'), Module(0x01, read='refuse:0x22'),
-                 Module(0x12, codes=[('1234', 0x01)]), Module(0x29)])
+  bus = FakeBus([Module(0x12, read='garbage'), Module(0x17, read='refuse:0x22'),
+                 Module(0x18, codes=[('1234', 0x01)]), Module(0x29)])
   run(bus, ddir)
   res = result(ddir)
-  assert mod(res, 0x00)['reply'] == 'no_reply'
-  assert mod(res, 0x01)['reply'] == 'refused' and mod(res, 0x01)['codes'] == []
-  assert mod(res, 0x12)['codes'] == [{'code': '1234', 'status': 1}]
+  assert mod(res, 0x12)['reply'] == 'no_reply'
+  assert mod(res, 0x17)['reply'] == 'refused' and mod(res, 0x17)['codes'] == []
+  assert mod(res, 0x18)['codes'] == [{'code': '1234', 'status': 1}]
   assert mod(res, 0x29)['reply'] == 'ok'
 
 
@@ -509,15 +507,15 @@ def test_short_frame_and_other_module_interleave(ddir):
 
 def test_send_exception_is_contained(ddir):
   bus = FakeBus([Module(0x12), Module(0x29)])
-  bus.raise_in_send = {0x01}
+  bus.raise_in_send = {0x17}
   run(bus, ddir)
   res = result(ddir)
-  assert mod(res, 0x01)['reply'] == 'no_reply'
+  assert mod(res, 0x17)['reply'] == 'no_reply'
   assert mod(res, 0x12)['reply'] == 'ok' and mod(res, 0x29)['reply'] == 'ok'
 
 
 def test_can_recv_exception_never_raises_and_still_writes(ddir):
-  bus = FakeBus([Module(0x00), Module(0x01)])
+  bus = FakeBus([Module(0x12), Module(0x17)])
   orig = bus.can_recv
 
   def boom(wait_for_one=False):
@@ -527,7 +525,7 @@ def test_can_recv_exception_never_raises_and_still_writes(ddir):
   bus.can_recv = boom
   run(bus, ddir)
   res = result(ddir)
-  assert mod(res, 0x00)['reply'] == 'ok'
+  assert mod(res, 0x12)['reply'] == 'ok'
   assert mod(res, 0x29)['reply'] == 'not_asked'
 
 
@@ -569,9 +567,9 @@ def test_clear_ok_rereads_and_deletes_request(ddir):
   m = mod(res, 0x29)
   assert m['reply'] == 'ok' and m['codes'] == []
   assert req(ddir) is None
-  # clear frame is [addr 03 14 FF FF] padded to 8
+  # clear frame is [addr 03 14 FF FF] padded to 8 with 00
   clr = [s for s in bus.requests(0x29) if s[2][2] == 0x14][0]
-  assert clr[2] == bytes.fromhex('290314ffffffffff') and clr[3] == 0
+  assert clr[2] == bytes.fromhex('290314ffff000000') and clr[3] == 0
 
 
 def test_clear_not_sent_when_pre_read_unanswered(ddir):
@@ -665,7 +663,7 @@ def test_pending_response_forever_gives_no_reply_within_window(ddir):
 
   class Pending(Module):
     def _clear(self):
-      return [(self.delay, bytes.fromhex('f1037f1478ffffff')), (500, bytes.fromhex('f1037f1478ffffff'))]
+      return [(self.delay, bytes.fromhex('f1037f1478000000')), (500, bytes.fromhex('f1037f1478000000'))]
   bus = FakeBus([Pending(0x29, codes=[('5E20', 0x24)])])
   run(bus, ddir)
   assert result(ddir)['clear'][0]['result'] == 'no_reply'
@@ -714,7 +712,7 @@ def test_pending_clear_with_tester_present_keeps_request(ddir):
 
 
 def test_clear_time_counts_against_cap_modules_not_reached_stay_queued(ddir):
-  mods = [(a, ['5E20']) for a in (0x00, 0x01, 0x12, 0x29)]
+  mods = [(a, ['5E20']) for a in (0x12, 0x17, 0x18, 0x29)]
   write_req(ddir, [{'addr': a, 'codes': c} for a, c in mods])
   bus = FakeBus([Module(a, codes=[('5E20', 0x24)], clear='silent') for a, _ in mods])
   run(bus, ddir)
@@ -725,119 +723,29 @@ def test_clear_time_counts_against_cap_modules_not_reached_stay_queued(ddir):
   assert any(m['reply'] == 'not_asked' for m in res['modules'])
 
 
-# -- one-shot F-CAN probe ----------------------------------------------------
+# -- real EGS / DSC behaviour (routes 5c2-5c8) ---------------------------------
 
-def probe(ddir):
-  p = ddir / 'dtc_probe_fcan.json'
-  return json.loads(p.read_text()) if p.exists() else None
-
-
-def test_no_probe_flag_sends_nothing_on_bus1(ddir):
-  bus = FakeBus([Module(0x29)])
+def test_egs_pending_then_ok_no_codes(ddir):
+  """Real EGS: `f1 03 7f 18 78 00 00 00`, then `f1 02 58 00 00 00 00 00` 20 ms later."""
+  class Egs(Module):
+    def _read(self):
+      return [(5, bytes.fromhex('f1037f1878000000')), (25, bytes.fromhex('f102580000000000'))]
+  bus = FakeBus([Egs(0x18), Module(0x29)])
   run(bus, ddir)
-  assert all(s[3] == 0 for s in bus.sent)
-  assert probe(ddir) is None
+  res = result(ddir)
+  m = mod(res, 0x18)
+  assert m['name'] == 'EGS' and m['reply'] == 'ok' and m['codes'] == []
+  assert bus.requests(0x18)[0][2] == bytes.fromhex('18041802ffff0000')
+  assert res['skipped'] is None
 
 
-def test_probe_reads_every_address_on_bus1_once_and_removes_flag(ddir, events):
-  (ddir / 'DtcProbeFcan').write_text('1')
-  bus = FakeBus([Module(0x29), Module(0x12)], fcan=[Module(0x29, codes=[('5E20', 0x24)]), Module(0x02)], mirror=True, echo=True)
+def test_clear_replies_from_every_module_and_dsc_answers_100ms_late(ddir):
+  addrs = (0x12, 0x17, 0x18, 0x29)
+  write_req(ddir, [{'addr': a, 'codes': ['5E20']} for a in addrs])
+  bus = FakeBus([Module(a, codes=[('5E20', 0x24)], delay=100 if a == 0x29 else 10) for a in addrs])
   run(bus, ddir)
-  main = result(ddir)
-  assert mod(main, 0x29)['reply'] == 'ok' and mod(main, 0x29)['codes'] == []  # main scan untouched by F-CAN replies
-  b1 = [s for s in bus.sent if s[3] == 1 and s[2][1] != 0x30]
-  assert sorted(s[2][0] for s in b1) == sorted(list(dtc_scan.MODULES) + [0x02])
-  assert all(len(s[2]) == 8 and s[2][1:4] == bytes([4, 0x18, 2]) for s in b1)
-  pr = probe(ddir)
-  assert pr['bus'] == 1 and len(pr['modules']) == 19
-  by = {m['addr']: m for m in pr['modules']}
-  assert by[0x29]['reply'] == 'ok' and by[0x29]['codes'] == [{'code': '5E20', 'status': 0x24}]
-  assert by[0x02]['reply'] == 'ok' and by[0x02]['name'] == 'SZL'
-  assert by[0x12]['reply'] == 'no_reply'  # DME answers on bus 0 only
-  assert any(a == 0x629 for a, _ in pr['raw'])
-  assert not (ddir / 'DtcProbeFcan').exists()
-  assert any(n == 'bmw_dtc_probe_fcan' for n, _ in events)
-  # second start: no probe again
-  bus2 = FakeBus([Module(0x29)])
-  run(bus2, ddir)
-  assert all(s[3] == 0 for s in bus2.sent)
-
-
-def test_probe_waits_when_main_scan_skipped(ddir):
-  (ddir / 'DtcProbeFcan').write_text('1')
-  bus = FakeBus([Module(0x29)], speed=30.0)
-  run(bus, ddir)
-  assert bus.sent == []
-  assert (ddir / 'DtcProbeFcan').exists()
-
-
-def test_probe_stops_when_car_moves(ddir):
-  (ddir / 'DtcProbeFcan').write_text('1')
-  bus = FakeBus([Module(0x29)])
-  bus.speed = lambda b: 0.0 if b.ms < 3500 else 10.0
-  run(bus, ddir)
-  pr = probe(ddir)
-  assert pr['stop'] == 'moved'
-  assert any(m['reply'] == 'not_asked' for m in pr['modules'])
-  last_tx = max(s[0] for s in bus.sent)
-  assert last_tx <= 3500 + 10
-
-
-def test_probe_rejected_on_src193_stops(ddir):
-  (ddir / 'DtcProbeFcan').write_text('1')
-  bus = FakeBus([Module(0x29)])
-  orig = bus.can_send
-
-  def send(msgs):
-    orig(msgs)
-    for m in msgs:
-      if m.src == 1:
-        bus.queue.append((bus.ms, Can(kwp.TESTER, bytes(m.dat), 193)))
-  bus.can_send = send
-  run(bus, ddir)
-  pr = probe(ddir)
-  assert pr['stop'] == 'rejected' and pr['tx_rejected'] >= 1
-  assert len([s for s in bus.sent if s[3] == 1]) == 1
-
-
-# -- one-shot EGS / broadcast probe ------------------------------------------
-
-def test_egs_probe_sends_three_8byte_frames_records_replies_and_removes_flag(ddir, events):
-  (ddir / 'DtcProbeEgs').write_text('1')
-  bus = FakeBus([Module(0x29), Module(0x12)], mirror=True, echo=True)
-  orig = bus.can_send
-
-  def send(msgs):
-    orig(msgs)
-    for m in msgs:
-      if m.address == kwp.TESTER and m.dat[0] == 0xEF:   # functional read: DSC and EGS answer
-        bus.queue.append((bus.ms + 10, Can(0x629, bytes.fromhex('f102580000000000'), 0)))
-        bus.queue.append((bus.ms + 20, Can(0x618, bytes.fromhex('f1037f1878000000'), 0)))
-        bus.queue.append((bus.ms + 40, Can(0x618, bytes.fromhex('f102580000000000'), 0)))
-  bus.can_send = send
-  run(bus, ddir)
-  pr = json.loads((ddir / 'dtc_probe_egs.json').read_text())
-  assert [x['step'] for x in pr['steps']] == ['broadcast_ff', 'egs_direct_00', 'broadcast_00']
-  assert all(x['sent'] and len(bytes.fromhex(x['frame'])) == 8 for x in pr['steps'])
-  ids = {r[1] for r in pr['steps'][0]['replies']}
-  assert {'0x629', '0x618'} <= ids
-  assert all(r[2].startswith('f1') for x in pr['steps'] for r in x['replies'])  # src 2 mirror not recorded twice
-  assert len([r for r in pr['steps'][0]['replies'] if r[1] == '0x618']) == 2
-  assert not (ddir / 'DtcProbeEgs').exists()
-  assert any(n == 'bmw_dtc_probe_egs' for n, _ in events)
-  sent = [s for s in bus.sent if s[1] == kwp.TESTER and s[2][0] in (0xEF,) or (s[1] == kwp.TESTER and s[2][:2] == bytes([0x18, 4]))]
-  assert all(len(s[2]) == 8 and s[3] == 0 for s in sent)
-
-
-def test_egs_probe_waits_when_main_scan_skipped(ddir):
-  (ddir / 'DtcProbeEgs').write_text('1')
-  bus = FakeBus([Module(0x29)], speed=30.0)
-  run(bus, ddir)
-  assert bus.sent == []
-  assert (ddir / 'DtcProbeEgs').exists()
-
-
-def test_no_egs_flag_sends_no_broadcast(ddir):
-  bus = FakeBus([Module(0x29)])
-  run(bus, ddir)
-  assert not any(s[1] == kwp.TESTER and s[2][0] == 0xEF for s in bus.sent)
+  res = result(ddir)
+  assert [c['result'] for c in res['clear']] == ['ok'] * 4
+  assert req(ddir) is None
+  assert all(mod(res, a)['reply'] == 'ok' and mod(res, a)['codes'] == [] for a in addrs)
+  assert bus.clock() <= 3.0 + 1e-9

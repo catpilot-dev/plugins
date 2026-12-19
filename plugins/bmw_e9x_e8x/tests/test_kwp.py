@@ -22,11 +22,19 @@ def test_constants_and_reply_id():
 
 
 def test_request_frame_read_dtc():
-  assert kwp.request_frame(0x29, bytes([0x18, 0x02, 0xFF, 0xFF])) == bytes.fromhex("29041802ffffffff")
+  assert kwp.request_frame(0x29, bytes([0x18, 0x02, 0xFF, 0xFF])) == bytes.fromhex("29041802ffff0000")
 
 
 def test_request_frame_clear():
-  assert kwp.request_frame(0x12, bytes([0x14, 0xFF, 0xFF])) == bytes.fromhex("1203 14ffff ffffff".replace(" ", ""))
+  assert kwp.request_frame(0x12, bytes([0x14, 0xFF, 0xFF])) == bytes.fromhex("120314ffff000000")
+
+
+def test_frames_are_padded_with_zero_not_ff():
+  # EGS (0x18) ignores FF-padded frames (routes 5c2-5c8); all frames pad with 0x00
+  assert kwp.PAD == 0x00
+  assert kwp.request_frame(0x18, bytes([0x18, 0x02, 0xFF, 0xFF])) == bytes.fromhex("18041802ffff0000")
+  assert kwp.request_frame(0x18, b"\x3e")[3:] == bytes(5)
+  assert kwp.flow_control_frame(0x18)[4:] == bytes(4)
 
 
 def test_request_frame_too_long_raises():
@@ -35,7 +43,7 @@ def test_request_frame_too_long_raises():
 
 
 def test_flow_control_frame():
-  assert kwp.flow_control_frame(0x29) == bytes.fromhex("29300002ffffffff")
+  assert kwp.flow_control_frame(0x29) == bytes.fromhex("2930000200000000")
 
 
 def test_single_frame_empty_memory_real_5be():
