@@ -1541,7 +1541,9 @@ class TestLateralDamping:
     if level is not None:
       (data / 'LateralDamping').write_text(level)
     (data / 'LateralDampingGate').unlink(missing_ok=True)
-    if gate is not None:
+    if isinstance(gate, bytes):
+      (data / 'LateralDampingGate').write_bytes(gate)
+    elif gate is not None:
       (data / 'LateralDampingGate').write_text(gate)
     return lac, sm, mod, state, data
 
@@ -1869,7 +1871,7 @@ class TestLateralDampingGate:
 
   def test_switch_values(self, monkeypatch, tmp_path):
     for sw, gated in (('0', False), ('0\n', False), (' 0 ', False), (None, True), ('1', True), ('', True),
-                      ('abc', True), ('00', True), ('off', True)):
+                      ('abc', True), ('00', True), ('off', True), (b'\xff\xfe0', True)):    # undecodable bytes: gated, no exception
       lac, sm, mod, state, _ = self._ctl(monkeypatch, tmp_path, gate=sw)
       if sw is None:
         assert not (tmp_path / 'data' / 'LateralDampingGate').exists()

@@ -66,8 +66,8 @@ engagement. `DAMP_TD = DAMP_TD_MAX · DAMP_LEVELS[level]`, and
 low-passed (`DAMP_TAU_S`) rate of the measured steering-column angle as a front-wheel angle
 (`−rad(steeringAngleDeg) / YAW_PRED_SR`, + = right like `delta_err`). Rate of the measurement only; the reference is never
 differentiated. Zero in a steady curve, opposes the wheel's motion. Off in lane changes (`kappa_pred` already feeds the
-wheel motion there), while the driver presses (`steeringPressed`; the rate filter is zeroed, so the release has no kick) and faded in over the LKA band (0 at `LKA_MAX_V`, full at `LKA_BLEND_V`). Level 0 runs no new
-arithmetic: the law is bit-identical to the pre-damping build.
+wheel motion there), while the driver presses (`steeringPressed`; the rate filter is zeroed, so the release has no kick) and faded in over the LKA band (0 at `LKA_MAX_V`, full at `LKA_BLEND_V`). At level 0 the output is
+unchanged (bit-identical to the pre-damping build); only the gate input `kappa_g` is tracked there.
 
 *Curvature gate* (2026-12-19; plan `docs/superpowers/plans/2026-12-19-bmw-damping-curvature-gate.md`): the user finds Off
 more accurate on straights and High steadier in curves, and the rev 3 logs agree (High costs sway on gentle curvature,

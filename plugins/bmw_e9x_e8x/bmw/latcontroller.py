@@ -89,7 +89,7 @@ def _damping_gated():
   try:
     with open(os.path.join(_PLUGIN_DIR, 'data', 'LateralDampingGate')) as f:
       return f.read().strip() != '0'
-  except OSError:
+  except (OSError, ValueError):     # ValueError: undecodable bytes (UnicodeDecodeError); update() must never raise here
     return True
 
 
