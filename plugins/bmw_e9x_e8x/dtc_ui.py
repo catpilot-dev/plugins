@@ -563,25 +563,28 @@ def _tapped(gui_app, x, y, w, h):
   return False
 
 
-ICON_SIZE = 72
+HIDDEN_ICON_SIZE = 144   # fixed diameter when the temperature block is not drawn
 ICON_GAP = 20
 
 
 def icon_rect(content_rect, temps_rect):
-  """72 px icon, 20 px left of the temperature block, bottom-aligned with it; where the block would
-  be (right margin 30, bottom margin 30) when the block is hidden."""
+  """Round icon as tall as the temperature block's background rect, 20 px left of it and
+  bottom-aligned with it. When the block is hidden: 144 px, where the block would be (right margin
+  30 + background pad 12, bottom margin 30)."""
   if temps_rect is not None:
+    size = temps_rect.height
     right = temps_rect.x - ICON_GAP
     bottom = temps_rect.y + temps_rect.height
   else:
+    size = HIDDEN_ICON_SIZE
     right = content_rect.x + content_rect.width - 30 + 12   # ui_overlay: RIGHT_MARGIN 30, background pad 12
     bottom = content_rect.y + content_rect.height - 30      # BOTTOM_MARGIN 30
-  return right - ICON_SIZE, bottom - ICON_SIZE, ICON_SIZE, ICON_SIZE
+  return right - size, bottom - size, size, size
 
 
-def _draw_engine_glyph(rl, cx, cy, col):
-  """A small engine silhouette from rectangles: block, intake, pulley and gearbox flange."""
-  k = 1.3
+def _draw_engine_glyph(rl, cx, cy, col, size):
+  """A small engine silhouette from rectangles (block, intake, pulley, gearbox flange), scaled to the icon."""
+  k = 1.3 * size / 72   # 1.3 per drawing unit at the original 72 px size
 
   def r(dx, dy, w, h):
     return rl.Rectangle(cx + dx * k, cy + dy * k, w * k, h * k)
@@ -593,12 +596,13 @@ def _draw_engine_glyph(rl, cx, cy, col):
   rl.draw_rectangle_rec(r(12, 1, 7, 8), col)                    # gearbox flange
 
 
-def _draw_icon(rl, x, y, colour):
+def _draw_icon(rl, x, y, size, colour):
   rgb = RGB[colour]
-  cx, cy = x + ICON_SIZE / 2, y + ICON_SIZE / 2
-  rl.draw_circle(int(cx), int(cy), ICON_SIZE / 2, rl.Color(0, 0, 0, 150))
-  rl.draw_ring(rl.Vector2(cx, cy), ICON_SIZE / 2 - 5, ICON_SIZE / 2, 0, 360, 36, rl.Color(rgb[0], rgb[1], rgb[2], 255))
-  _draw_engine_glyph(rl, cx, cy, rl.Color(rgb[0], rgb[1], rgb[2], 255))
+  cx, cy = x + size / 2, y + size / 2
+  ring = max(3, 5 * size / 72)
+  rl.draw_circle(int(cx), int(cy), size / 2, rl.Color(0, 0, 0, 150))
+  rl.draw_ring(rl.Vector2(cx, cy), size / 2 - ring, size / 2, 0, 360, 48, rl.Color(rgb[0], rgb[1], rgb[2], 255))
+  _draw_engine_glyph(rl, cx, cy, rl.Color(rgb[0], rgb[1], rgb[2], 255), size)
 
 
 def draw(content_rect, temps_rect):
@@ -613,7 +617,7 @@ def draw(content_rect, temps_rect):
     if st['colour'] is None:
       return None  # no codes, no scan, interrupted, ...: no icon, no tap zone
     x, y, w, h = icon_rect(content_rect, temps_rect)
-    _draw_icon(rl, x, y, st['colour'])
+    _draw_icon(rl, x, y, w, st['colour'])
     from openpilot.selfdrive.ui.onroad.overlay_zones import register_rect_zone
     register_rect_zone(x, y, w, h)  # a tap on the icon must not toggle the sidebar
     if _tapped(gui_app, x, y, w, h):

@@ -1574,8 +1574,9 @@ the brake).
 
 ### UI (`dtc_ui.py`, drawn from `ui.render_overlay`)
 
-A 72 px round icon sits 20 px left of the temperature block, bottom-aligned with it (at the block's place
-when the block is hidden). `ui_overlay.py` calls `dtc_ui.draw` on every path once the font is loaded, so
+A round icon as tall as the temperature block's background (160 px with the usual 64 px font) sits 20 px
+left of the block, bottom-aligned with it; with the block hidden it is a fixed 144 px at the block's place. The
+tap zone is the icon's square, and the glyph scales with it. `ui_overlay.py` calls `dtc_ui.draw` on every path once the font is loaded, so
 the icon shows with the temperature overlay off or no temperature data. `dtc.json` counts as this
 start's scan when its `boot_id` matches and `started_mono <= scan_mono <= now` (`started_mono` =
 `deviceState.startedMonoTime`); anything else, or a missing, truncated or wrong-schema file, shows

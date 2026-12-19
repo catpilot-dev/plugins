@@ -383,14 +383,42 @@ def tap_icon(env, temps=None):
 
 def test_icon_geometry_left_of_temps_bottom_aligned():
   x, y, w, h = dtc_ui.icon_rect(content_rect(), temps_rect())
-  assert (w, h) == (72, 72)
+  assert (w, h) == (110, 110)  # as tall as the temperature block's background
   assert x + w == 1900 - 20
   assert y + h == 940 + 110
 
 
+def test_icon_diameter_follows_the_temperature_block_height():
+  for height in (110, 160, 175):
+    x, y, w, h = dtc_ui.icon_rect(content_rect(), Rect(1900, 1000 - height, 200, height))
+    assert w == h == height and y + h == 1000 and x + w == 1880
+
+
 def test_icon_geometry_without_temps_block():
   x, y, w, h = dtc_ui.icon_rect(content_rect(), None)
+  assert (w, h) == (144, 144)  # fixed size when the block is hidden
   assert x + w == 2112 and y + h == 1020  # where the block's background would end
+
+
+def test_icon_is_drawn_at_the_rect_size_and_the_tap_zone_follows(env):
+  red_scan(env)
+  env.m.draw(content_rect(), temps_rect())
+  x, y, w, h = env.m.icon_rect(content_rect(), temps_rect())
+  assert env.zones.register_rect_zone.call_args[0] == (x, y, 110, 110)
+  assert env.rl.draw_circle.call_args[0][2] == 55   # radius = half the block height
+  env.zones.register_rect_zone.reset_mock()
+  env.rl.draw_circle.reset_mock()
+  env.m.draw(content_rect(), None)
+  assert env.zones.register_rect_zone.call_args[0][2:] == (144, 144)
+  assert env.rl.draw_circle.call_args[0][2] == 72
+
+
+def test_tap_just_inside_the_big_icon_opens_the_page(env):
+  red_scan(env)
+  x, y, w, h = env.m.icon_rect(content_rect(), temps_rect())
+  env.app.mouse_events = [SimpleNamespace(left_released=True, pos=SimpleNamespace(x=x + 3, y=y + 3))]
+  env.m.draw(content_rect(), temps_rect())
+  assert len(env.app._nav_stack) == 2
 
 
 @pytest.mark.parametrize('colour', ['red', 'yellow'])
