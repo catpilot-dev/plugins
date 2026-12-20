@@ -1973,6 +1973,12 @@ class TestCanParserDeclarations:
     for name, freq in pt.items():
       assert math.isnan(freq) or freq > 0, name
 
+  def test_terminal_status_subscribed_at_10hz(self, monkeypatch):
+    # 0x130 TerminalStatus (CAS): ignition / terminal state, 10 Hz on PT-CAN (route 5c9).
+    # Subscribed for future BMW platforms; KL15 wire stays the panda's ignition source.
+    pt = self._pt_messages(monkeypatch)
+    assert pt['TerminalStatus'] == 10
+
   def test_cruise_messages_keep_no_timeout(self, monkeypatch):
     import math
     pt = self._pt_messages(monkeypatch)

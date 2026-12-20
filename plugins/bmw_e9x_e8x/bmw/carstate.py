@@ -437,6 +437,8 @@ class CarState(CarStateBase):
       ("CruiseControlStalk", float('nan')),
       ("Status_contact_handbrake", 0.2),   # 5 s heartbeat + change events -> 50 s timeout
       ("SteeringButtons", 1),              # 1 Hz idle + bursts while pressed -> 10 s timeout
+      ("TerminalStatus", 10),              # 0x130 CAS ignition/terminal state (ST_KL15_HW etc.), 10 Hz;
+                                           # for future BMW platforms -- the panda still takes ignition from the KL15 wire
     ]
     fcan_messages = [
       ("CruiseControlStalk", float('nan')),
