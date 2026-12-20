@@ -1,6 +1,7 @@
 """Fuel consumption: FuelMeter (IJV_FU counter), the DBC scale, and the carstate bmw_fuel publish."""
 import importlib
 import os
+from collections import defaultdict
 import re
 import sys
 from types import ModuleType, SimpleNamespace
@@ -161,7 +162,7 @@ class _FakeParser:
   def vl_all(self):
     out = {}
     for msg in self._touched:
-      out[msg] = {}
+      out[msg] = defaultdict(list)   # the real parser: defaultdict(list) per message
     for (msg, sig), vals in self.frames.items():
       if msg in out:
         out[msg][sig] = [float(v) for v in vals]
@@ -209,6 +210,7 @@ class _Rig:
     pt, f, aux = _FakeParser(), _FakeParser(), _FakeParser()
     pt.vl['Speed']['VehicleSpeed'] = speed_kmh
     pt.frames[('EngineData', 'IJV_FU')] = [c * self.factor for c in counters]
+    pt.frames[('EngineData', 'TEMP_ENG')] = [40.0 for _ in counters]   # a parsed frame carries every signal
     return self.cs.update({0: pt, 2: f, 3: aux})
 
   def topic(self, name):
@@ -272,6 +274,25 @@ class TestCarstateFuelPublish:
     rig.step([1])
     temps = rig.topic('bmw_temps')
     assert temps and 'oil' in temps[0] and 'coolant' in temps[0]
+
+  def test_no_bmw_temps_before_first_engine_frame(self, rig):
+    for _ in range(700):                 # 7 s of updates, no 0x1D0 frame: the first publish is due at once
+      rig.step([])
+    assert rig.topic('bmw_temps') == []
+    rig.step([100])                      # first frame: the due publish goes out
+    assert len(rig.topic('bmw_temps')) == 1
+    for _ in range(100):                 # flag kept without further frames; 0.2 Hz as before
+      rig.step([])
+    assert len(rig.topic('bmw_temps')) == 1
+    for _ in range(450):
+      rig.step([])
+    assert len(rig.topic('bmw_temps')) == 2
+
+  def test_bmw_temps_not_published_when_engine_is_untouched_in_vl_all(self, rig):
+    """A parser whose vl_all has no EngineData (KeyError) must neither publish nor raise."""
+    pt = SimpleNamespace(vl=FakeVL(), vl_all={})
+    rig.cs.update({0: pt, 2: SimpleNamespace(vl=FakeVL()), 3: SimpleNamespace(vl=FakeVL())})
+    assert rig.topic('bmw_temps') == []
 
   def test_no_fuel_publish_without_frames(self, rig):
     for _ in range(300):

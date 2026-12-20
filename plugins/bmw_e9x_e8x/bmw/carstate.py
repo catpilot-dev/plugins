@@ -175,6 +175,7 @@ class CarState(CarStateBase):
     # bmw_temps publisher (plugin bus), built on first use; 0.2 Hz.
     self._temp_pub = None
     self._last_temp_write = float('-inf')
+    self._engine_seen = False  # no bmw_temps before the first EngineData frame (else a fake 0 degC)
     # bmw_fuel: DME injected-fuel counter -> instantaneous / drive consumption; 2 Hz.
     # The IJV_FU factor in the plugin DBC (uL per count) is the calibration; unreadable -> no fuel data.
     factor = read_ul_per_count(DBC[CP.carFingerprint]['pt'])
@@ -296,7 +297,13 @@ class CarState(CarStateBase):
     # Temps are not in stock CarState capnp — share via plugin bus for UI overlay
     # Publish at 0.2 Hz (every 5s) — temps change slowly
     now = time.monotonic()
-    if now - self._last_temp_write >= 5.0:
+    if not self._engine_seen:
+      try:
+        cp_PT.vl["EngineData"]   # registers the message; vl_all raises KeyError until touched
+        self._engine_seen = bool(cp_PT.vl_all["EngineData"]["TEMP_ENG"])
+      except Exception:
+        pass
+    if self._engine_seen and now - self._last_temp_write >= 5.0:
       self._last_temp_write = now
       try:
         if self._temp_pub is None:
