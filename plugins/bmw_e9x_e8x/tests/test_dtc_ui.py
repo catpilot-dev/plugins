@@ -1007,3 +1007,49 @@ class TestFuelRow:
 
     monkeypatch.setattr(ov.m, '_temp_sub', Sub())
     assert ov.m._read_temps() == 0.0       # a real 0 degC reading is data, not "no data"
+
+
+class TestStateTickFuelTracker:
+  """on_ui_state_tick feeds the DriveFuelTracker in its own try/except, apart from the LKA status."""
+
+  @pytest.fixture
+  def ov(self, monkeypatch):
+    return _build_overlay(monkeypatch)
+
+  @staticmethod
+  def _fake_fuel_drive(monkeypatch, raise_on_tick=False):
+    calls = []
+
+    class Tracker:
+      def tick(self, started, payload, now):
+        calls.append((started, payload, now))
+        if raise_on_tick:
+          raise RuntimeError('boom')
+
+    mod = SimpleNamespace(DriveFuelTracker=Tracker)
+    monkeypatch.setitem(sys.modules, 'fuel_drive', mod)
+    return calls
+
+  def test_tick_passes_started_payload_and_time(self, ov, monkeypatch):
+    calls = self._fake_fuel_drive(monkeypatch)
+    payload = {'lph': 5.0, 'l100': 6.0, 'drive_l': 0.5}
+    monkeypatch.setattr(ov.m, '_read_fuel', lambda: payload)
+    monkeypatch.setattr(ov.m.time, 'time', lambda: 1234.5)
+    ov.ui.started = True
+    assert ov.m.on_ui_state_tick('default', None) == 'default'
+    assert calls == [(True, payload, 1234.5)]
+
+  def test_tracker_failure_keeps_lka_status_and_the_chain(self, ov, monkeypatch):
+    self._fake_fuel_drive(monkeypatch, raise_on_tick=True)
+    monkeypatch.setattr(ov.m, '_read_fuel', lambda: None)
+    ov.ui.started = True
+    ov.ui.engaged = True
+    ov.ui.CP = SimpleNamespace(flags=ov.m.STEPPER_SERVO_CAN)
+    ov.ui.sm = {'carState': SimpleNamespace(cruiseState=SimpleNamespace(enabled=False))}
+    assert ov.m.on_ui_state_tick('default', None) == 'default'
+    assert ov.ui.status is sys.modules['openpilot.selfdrive.ui.ui_state'].UIStatus.OVERRIDE
+
+  def test_missing_fuel_drive_module_does_not_raise(self, ov, monkeypatch):
+    monkeypatch.setitem(sys.modules, 'fuel_drive', None)   # import fails
+    ov.ui.started = True
+    assert ov.m.on_ui_state_tick('default', None) == 'default'

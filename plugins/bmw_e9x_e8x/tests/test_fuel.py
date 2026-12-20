@@ -283,3 +283,89 @@ class TestCarstateFuelPublish:
     pt = SimpleNamespace(vl=FakeVL(), vl_all={})
     ret = rig.cs.update({0: pt, 2: SimpleNamespace(vl=FakeVL()), 3: SimpleNamespace(vl=FakeVL())})
     assert ret is not None
+
+
+# --- last drive fuel file ----------------------------------------------------
+
+class TestDriveFuelTracker:
+  @pytest.fixture
+  def tracker(self, tmp_path):
+    import fuel_drive
+    self.path = str(tmp_path / '.last_drive_fuel.json')
+    return fuel_drive.DriveFuelTracker(self.path)
+
+  def _drives(self):
+    import fuel_drive
+    return fuel_drive.read_last_drive_fuel(self.path)['drives']
+
+  @staticmethod
+  def _p(drive_l):
+    return {'lph': 5.0, 'l100': 6.0, 'drive_l': drive_l}
+
+  def _drive(self, tracker, start, payloads):
+    tracker.tick(True, None, start)
+    for i, p in enumerate(payloads):
+      tracker.tick(True, p, start + 1 + i)
+    tracker.tick(False, None, start + 100)
+
+  def test_writes_on_falling_edge(self, tracker):
+    self._drive(tracker, 1000.0, [self._p(0.1), self._p(1.2), self._p(2.5)])
+    assert self._drives() == [{'start_time': 1000.0, 'fuel_l': 2.4}]
+
+  def test_no_payload_no_file(self, tracker):
+    self._drive(tracker, 1000.0, [])
+    assert not os.path.exists(self.path)
+
+  def test_skipped_cycle_keeps_previous_entry(self, tracker):
+    self._drive(tracker, 1000.0, [self._p(0.1), self._p(2.5)])
+    self._drive(tracker, 5000.0, [self._p(0.0), self._p(0.01)])   # 3 s cycle ui_mod skips
+    assert [d['start_time'] for d in self._drives()] == [1000.0, 5000.0]
+    assert self._drives()[0]['fuel_l'] == pytest.approx(2.4)
+
+  def test_trim_to_max_drives(self, tracker):
+    import fuel_drive
+    for i in range(22):
+      self._drive(tracker, 1000.0 + i * 1000, [self._p(0.0), self._p(1.0 + i)])
+    drives = self._drives()
+    assert len(drives) == fuel_drive.MAX_DRIVES == 20
+    assert drives[0]['start_time'] == 3000.0 and drives[-1]['start_time'] == 22000.0
+
+  def test_quick_restart_no_negative(self, tracker):
+    # a cached payload of the previous run (2.5) is read first, then the restarted card (0.1, 0.4)
+    self._drive(tracker, 1000.0, [self._p(2.5), self._p(0.1), self._p(0.4)])
+    fuel = self._drives()[0]['fuel_l']
+    assert fuel == pytest.approx(0.3) and fuel >= 0
+
+  def test_append_over_corrupt_file(self, tracker):
+    with open(self.path, 'w') as f:
+      f.write('{not json')
+    self._drive(tracker, 1000.0, [self._p(0.0), self._p(1.0)])
+    assert self._drives() == [{'start_time': 1000.0, 'fuel_l': 1.0}]
+
+  def test_atomic_no_tmp_left(self, tracker, tmp_path):
+    self._drive(tracker, 1000.0, [self._p(0.0), self._p(1.0)])
+    assert sorted(os.listdir(tmp_path)) == ['.last_drive_fuel.json']
+
+  def test_read_corrupt_returns_none(self, tmp_path):
+    import fuel_drive
+    path = tmp_path / 'f.json'
+    assert fuel_drive.read_last_drive_fuel(str(path)) is None       # missing
+    path.write_text('{oops')
+    assert fuel_drive.read_last_drive_fuel(str(path)) is None       # corrupt
+    path.write_text('{"version": 2, "drives": []}')
+    assert fuel_drive.read_last_drive_fuel(str(path)) is None       # wrong version
+    path.write_text('{"version": 1, "drives": {}}')
+    assert fuel_drive.read_last_drive_fuel(str(path)) is None       # wrong shape
+
+  def test_start_time_is_the_rising_edge(self, tracker):
+    tracker.tick(False, None, 10.0)
+    tracker.tick(True, None, 20.0)
+    tracker.tick(True, self._p(0.5), 21.0)
+    tracker.tick(True, self._p(1.5), 22.0)
+    tracker.tick(False, None, 30.0)
+    assert self._drives() == [{'start_time': 20.0, 'fuel_l': 1.0}]
+
+  def test_state_cleared_between_drives(self, tracker):
+    self._drive(tracker, 1000.0, [self._p(5.0), self._p(6.0)])
+    self._drive(tracker, 2000.0, [self._p(0.5), self._p(0.8)])
+    assert [d['fuel_l'] for d in self._drives()] == [pytest.approx(1.0), pytest.approx(0.3)]

@@ -17,6 +17,9 @@ Coolant colour thresholds match the COD dashboard:
   Green (#22c55e)  - normal operating
   Yellow (#eab308) - warning (>= 95 degC)
   Red (#ef4444)    - critical (>= 105 degC)
+
+on_ui_state_tick also feeds fuel_drive.DriveFuelTracker, which writes each drive's fuel to
+.last_drive_fuel.json for the Home screen's Last Drive row.
 """
 import os
 import sys
@@ -136,7 +139,25 @@ def on_ui_state_tick(default, sm):
       ui_state.status = UIStatus.OVERRIDE
   except Exception:
     pass
+  _track_drive_fuel()
   return default
+
+
+_fuel_tracker = None
+
+
+def _track_drive_fuel():
+  """Feed the last-drive fuel record (fuel_drive.py). Its own try/except: hooks.run aborts the chain
+  when a callback raises, and this must never disturb the LKA status above."""
+  global _fuel_tracker
+  try:
+    import fuel_drive   # plain lazy import: fuel_drive is not a hook module
+    from openpilot.selfdrive.ui.ui_state import ui_state
+    if _fuel_tracker is None:
+      _fuel_tracker = fuel_drive.DriveFuelTracker()
+    _fuel_tracker.tick(bool(ui_state.started), _read_fuel(), time.time())
+  except Exception:
+    pass
 
 
 # bmw.values.BmwFlags.STEPPER_SERVO_CAN — the UI stays clear of the car interface.
