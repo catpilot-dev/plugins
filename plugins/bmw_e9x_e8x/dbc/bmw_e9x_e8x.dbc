@@ -361,7 +361,7 @@ BO_ 464 EngineData: 8 DME
  SG_ ST_ENG_RUN : 20|2@1+ (1,0) [0|0] "" XXX
  SG_ ST_SW_WAUP : 22|2@1+ (1,0) [0|0] "" XXX
  SG_ AIP_ENG : 24|8@1+ (2,598) [600|1106] "hPa" XXX
- SG_ IJV_FU : 32|16@1+ (1,-48) [0|0] "C" XXX
+ SG_ IJV_FU : 32|16@1+ (1,0) [0|65535] "uL" XXX
  SG_ CTR_SLCK : 48|2@1+ (1,0) [0|0] "" XXX
  SG_ RPM_IDLG_TAR : 56|8@1+ (5,0) [0|1270] "1/min" XXX
 

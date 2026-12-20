@@ -6,6 +6,7 @@ from opendbc.car import Bus, structs, create_button_events
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarStateBase
 from bmw.values import DBC, CanBus, BmwFlags, CruiseSettings
+from bmw.fuel import FuelMeter, read_ul_per_count
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
@@ -174,6 +175,33 @@ class CarState(CarStateBase):
     # bmw_temps publisher (plugin bus), built on first use; 0.2 Hz.
     self._temp_pub = None
     self._last_temp_write = float('-inf')
+    # bmw_fuel: DME injected-fuel counter -> instantaneous / drive consumption; 2 Hz.
+    # The IJV_FU factor in the plugin DBC (uL per count) is the calibration; unreadable -> no fuel data.
+    factor = read_ul_per_count(DBC[CP.carFingerprint]['pt'])
+    self._fuel = FuelMeter(factor) if factor else None
+    self._fuel_pub = None
+    self._last_fuel_write = float('-inf')
+
+  def _update_fuel(self, cp_PT, v_ego, now):
+    """Feed the IJV_FU frames of this update to the fuel meter; publish bmw_fuel at 2 Hz."""
+    if self._fuel is None:
+      return
+    try:
+      # vl_all is a plain dict: a message is only in it once touched through vl (KeyError otherwise).
+      # Values are physical uL (raw * DBC factor) as floats; FuelMeter recovers the raw count.
+      cp_PT.vl["EngineData"]
+      for v in cp_PT.vl_all["EngineData"]["IJV_FU"]:
+        self._fuel.add(now, v)
+      if now - self._last_fuel_write >= 0.5:
+        payload = self._fuel.payload(v_ego, now)
+        if payload is not None:
+          self._last_fuel_write = now
+          if self._fuel_pub is None:
+            from openpilot.selfdrive.plugins.plugin_bus import PluginPub
+            self._fuel_pub = PluginPub('bmw_fuel')
+          self._fuel_pub.send(payload)
+    except Exception:
+      pass
 
   def update(self, can_parsers) -> structs.CarState:
     cp_PT = can_parsers[Bus.pt]
@@ -277,6 +305,8 @@ class CarState(CarStateBase):
         self._temp_pub.send(temps_payload(cp_PT, cp_aux, bool(self.CP.flags & BmwFlags.STEPPER_SERVO_CAN)))
       except Exception:
         pass
+
+    self._update_fuel(cp_PT, ret.vEgo, now)
 
     if self.CP.flags & BmwFlags.STEPPER_SERVO_CAN:
       ret.steeringTorqueEps = cp_aux.vl['STEERING_STATUS']['STEERING_TORQUE']
