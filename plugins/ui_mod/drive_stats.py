@@ -5,7 +5,7 @@ import os
 import threading
 import time
 import urllib.request
-from config import PLUGINS_REPO_DIR
+from config import PLUGINS_REPO_DIR, PLUGINS_RUNTIME_DIR
 
 import raylib_nb as rl
 
@@ -25,6 +25,50 @@ BG_COLOR = rl.Color(51, 51, 51, 255)
 LABEL_COLOR = rl.Color(128, 128, 128, 255)
 VALUE_COLOR = rl.WHITE
 
+# Fuel of the last drives, written by a car plugin (e.g. bmw_e9x_e8x/fuel_drive.py); read here without
+# importing it: {'version': 1, 'drives': [{'start_time': float, 'fuel_l': float}, ...]}, newest last.
+LAST_DRIVE_FUEL_FILE = os.path.join(PLUGINS_RUNTIME_DIR, '.last_drive_fuel.json')
+FUEL_MATCH_S = 2.0          # an entry belongs to the drive when the start stamps differ by less
+MIN_FUEL_DISTANCE_M = 1000.0  # below 1 km an average is meaningless
+
+
+def read_fuel_file(path=None):
+  """The fuel file's dict, or None when missing, corrupt or not the expected shape."""
+  try:
+    with open(path or LAST_DRIVE_FUEL_FILE) as f:
+      data = json.load(f)
+  except (OSError, ValueError):
+    return None
+  if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('drives'), list):
+    return None
+  return data
+
+
+def fuel_cell(drive, fuel):
+  """(value, unit) of the Last Drive row's fuel cell, or None. `fuel` is the whole file dict; the entry
+  nearest the drive's start_time within FUEL_MATCH_S is used, the drive must span >= 1 km."""
+  try:
+    if not drive or not fuel:
+      return None
+    distance_m = float(drive.get('distance_m') or 0)
+    if distance_m < MIN_FUEL_DISTANCE_M:
+      return None
+    start = float(drive['start_time'])
+    best = None
+    for entry in fuel.get('drives', []):
+      try:
+        gap = abs(float(entry['start_time']) - start)
+        fuel_l = float(entry['fuel_l'])
+      except (KeyError, TypeError, ValueError):
+        continue
+      if gap < FUEL_MATCH_S and fuel_l >= 0 and (best is None or gap < best[0]):
+        best = (gap, fuel_l)
+    if best is None:
+      return None
+    return (f"{best[1] / (distance_m / 1000) * 100:.1f}", tr("L/100km"))
+  except (KeyError, TypeError, ValueError, AttributeError):
+    return None
+
 
 class DriveStatsWidget(Widget):
   def __init__(self):
@@ -36,6 +80,8 @@ class DriveStatsWidget(Widget):
     self._fetching = False
     self._last_drive = None
     self._last_drive_mtime = None  # sentinel: force first check
+    self._fuel = None
+    self._fuel_mtime = None
     self.map_renderer = None  # public: shared with RouteMapWidget
     self._brand_texture = None
     self._fingerprint = ''
@@ -86,6 +132,7 @@ class DriveStatsWidget(Widget):
 
   def _maybe_reload(self):
     """Reload last drive and stats only when the data file changes (offroad transition)."""
+    self._maybe_reload_fuel()
     from drive_tracker import LAST_DRIVE_FILE
     try:
       mtime = os.path.getmtime(LAST_DRIVE_FILE)
@@ -111,6 +158,17 @@ class DriveStatsWidget(Widget):
 
     # Stats also change after a drive — fetch from COD
     self._fetch_stats()
+
+  def _maybe_reload_fuel(self):
+    """Re-read the last-drive fuel file when its mtime changes (same pattern as .last_drive.json)."""
+    try:
+      mtime = os.path.getmtime(LAST_DRIVE_FUEL_FILE)
+    except OSError:
+      mtime = 0.0
+    if mtime == self._fuel_mtime:
+      return
+    self._fuel_mtime = mtime
+    self._fuel = read_fuel_file()
 
   def _load_map_trace(self, drive):
     trace = drive.get('trace', [])
@@ -277,6 +335,9 @@ class DriveStatsWidget(Widget):
       (dur_text, dur_unit),
       (pct_text, tr("engaged")),
     ]
+    fuel = fuel_cell(d, self._fuel)
+    if fuel is not None:
+      stats_row.append(fuel)
 
     self._draw_stat_cols(x, y, w, stats_row, font_bold, font_normal)
     return y + 110
