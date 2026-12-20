@@ -54,9 +54,9 @@ startup; with it off, BMW isn't in the system at all.
 
 When a BMW is detected, the vehicle section of **Settings → Driving** adds:
 
-- **Temperature Overlay** — coolant and oil temperature at the bottom right of
-  the driving screen, colored blue through red from cold to critical. On by
-  default.
+- **Engine Data Overlay** — coolant temperature (colored blue through red from
+  cold to critical) and instantaneous fuel consumption in L/100km at the bottom
+  right of the driving screen. On by default.
 - **Fault Code Scan** — off by default. When on, the engine, fuel pump,
   transmission and stability-control computers (DME, EKP, EGS, DSC) are asked
   for their stored fault codes each time you switch the ignition on. If none

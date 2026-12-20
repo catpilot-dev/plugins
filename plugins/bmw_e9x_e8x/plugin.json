@@ -16,7 +16,7 @@
     },
     "TemperatureOverlay": {
       "default": true,
-      "description": "Show coolant and oil temperature on the onroad HUD"
+      "description": "Show coolant temperature and fuel consumption on the onroad HUD"
     }
   },
   "cereal": {

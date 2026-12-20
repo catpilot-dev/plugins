@@ -185,8 +185,8 @@ def on_vehicle_settings(items, CP):
   from openpilot.system.ui.widgets.list_view import toggle_item, multiple_button_item
 
   items.append(toggle_item(
-    "Temperature Overlay",
-    "Show coolant and oil temperature at the bottom-right corner of the onroad HUD.",
+    "Engine Data Overlay",
+    "Show coolant temperature and fuel consumption at the bottom-right corner of the onroad HUD.",
     _read_param('TemperatureOverlay') != '0',
     callback=lambda state: _write_param('TemperatureOverlay', '1' if state else '0'),
   ))

@@ -231,7 +231,7 @@ class TestVehicleSettingsRows:
     the curve feed-forward and the 1.5 straight gain left it nothing to do.
     All retired titles stay pinned out below."""
     titles = [r.title for r in self._rows(monkeypatch, param_dir)]
-    assert titles == ['Temperature Overlay', 'Fault Code Scan', 'Lateral Damping', 'Resume Button Repurposed']
+    assert titles == ['Engine Data Overlay', 'Fault Code Scan', 'Lateral Damping', 'Resume Button Repurposed']
     assert 'Steering Push Budget' not in titles
     assert 'Stall Breakaway' not in titles
     assert 'Curve Integrator' not in titles
@@ -250,11 +250,21 @@ class TestVehicleSettingsRows:
   def test_temperature_overlay_row_reflects_the_param(self, mock_deps, monkeypatch, param_dir):
     """Default-ON polarity (`!= '0'`): absent file and '1' both read as on,
     only an explicit '0' reads as off."""
-    assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is True
+    assert self._row(monkeypatch, param_dir, 'Engine Data Overlay').initial_state is True
     (param_dir / 'TemperatureOverlay').write_text('0')
-    assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is False
+    assert self._row(monkeypatch, param_dir, 'Engine Data Overlay').initial_state is False
     (param_dir / 'TemperatureOverlay').write_text('1')
-    assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is True
+    assert self._row(monkeypatch, param_dir, 'Engine Data Overlay').initial_state is True
+
+  def test_toggle_title_engine_data_overlay(self, mock_deps, monkeypatch, param_dir):
+    """Driving-panel toggle renamed (user 2026-12-21); the param key stays TemperatureOverlay."""
+    titles = [r.title for r in self._rows(monkeypatch, param_dir)]
+    assert 'Engine Data Overlay' in titles and 'Temperature Overlay' not in titles
+    row = self._row(monkeypatch, param_dir, 'Engine Data Overlay')
+    assert 'fuel consumption' in row.description
+    import json
+    manifest = json.load(open(os.path.join(_PLUGIN_DIR, 'plugin.json')))
+    assert 'fuel consumption' in manifest['params']['TemperatureOverlay']['description']
 
   def test_vehicle_settings_has_fault_code_scan_toggle_default_off(self, mock_deps, monkeypatch, param_dir):
     row = self._row(monkeypatch, param_dir, 'Fault Code Scan')
@@ -305,15 +315,15 @@ class TestVehicleSettingsRows:
     working in the UI and silently loses every setting at restart, so pin the
     round trip through a real callback: flip it, read the FILE back, and
     confirm the rebuilt row reflects it."""
-    row = self._row(monkeypatch, param_dir, 'Temperature Overlay')
+    row = self._row(monkeypatch, param_dir, 'Engine Data Overlay')
 
     row.callback(False)
     assert (param_dir / 'TemperatureOverlay').read_text() == '0'
-    assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is False
+    assert self._row(monkeypatch, param_dir, 'Engine Data Overlay').initial_state is False
 
     row.callback(True)
     assert (param_dir / 'TemperatureOverlay').read_text() == '1'
-    assert self._row(monkeypatch, param_dir, 'Temperature Overlay').initial_state is True
+    assert self._row(monkeypatch, param_dir, 'Engine Data Overlay').initial_state is True
 
   def test_write_param_creates_a_missing_data_dir(self, mock_deps, monkeypatch, tmp_path):
     """`_write_param` does `os.makedirs(..., exist_ok=True)` — on a fresh

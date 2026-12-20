@@ -2,7 +2,7 @@
 
 A **car-type plugin**: it supplies a full openpilot car interface (CarState,
 CarController, CarParams), a custom lateral controller, a Panda safety model,
-and the UI touches (temperature overlay, Driving-panel vehicle items) for the BMW
+and the UI touches (engine data overlay, Driving-panel vehicle items) for the BMW
 E8x/E9x family. It carries its own DBC files and does not fork opendbc.
 
 The lateral controller has its own canonical reference —
@@ -1579,7 +1579,7 @@ the brake).
 A round icon as tall as the temperature block's background (160 px with the usual 64 px font) sits 20 px
 left of the block, bottom-aligned with it; with the block hidden it is a fixed 144 px at the block's place. The
 tap zone is the icon's square, and the glyph scales with it. `ui_overlay.py` calls `dtc_ui.draw` on every path once the font is loaded, so
-the icon shows with the temperature overlay off or no temperature data. `dtc.json` counts as this
+the icon shows with the engine data overlay off or no temperature data. `dtc.json` counts as this
 start's scan when its `boot_id` matches and `started_mono <= scan_mono <= now` (`started_mono` =
 `deviceState.startedMonoTime`); anything else, or a missing, truncated or wrong-schema file, shows
 nothing.
@@ -1639,7 +1639,7 @@ From `plugin.json` — **ten** hooks:
 | `car.cruise_initialized` | `on_cruise_initialized` (`register`) | cruise-ceiling memory: restore `v_cruise_kph_last` (30–145 km/h) on re-engage; otherwise (unless stock resumed the last speed) start at `INITIAL_ENGAGE_KPH` = 100 km/h or the current set speed if higher — openpilot 0.11.2 dropped its 105 km/h experimental-mode start (#39077) |
 | `car.post_fingerprint` | `on_post_fingerprint` (`dtc_scan`) | fault-code scan and queued clear inside the ignition-on ELM327 window (see Fault code scan) |
 | `ui.vehicle_settings` | `on_vehicle_settings` (`register`) | append the Temperature-Overlay, Fault-Code-Scan and Lateral-Damping rows + Resume-Button note to the Driving panel's vehicle section (only when `CP.brand == 'bmw'`) |
-| `ui.render_overlay` | `on_render_overlay` (`ui_overlay`) | draw coolant/oil temperature on the driving HUD, then the fault-code service icon (`dtc_ui.draw`) |
+| `ui.render_overlay` | `on_render_overlay` (`ui_overlay`) | draw coolant temperature and fuel consumption on the driving HUD, then the fault-code service icon (`dtc_ui.draw`) |
 | `ui.pre_end_drawing` | `on_pre_end_drawing` (`dtc_ui`) | auto-close the fault page (and a stacked confirm dialog) on drive-off / 10 s / `started` False |
 | `device.health_check` | `on_health_check` (`register`) | report whether the BMW interface registered into opendbc |
 | `selfdrived.events_filter` | `on_events_filter` (`lka_mode`) | LKA two-stage disengagement: strip brake/first-cancel disengage events so lateral survives DCC dropping; a cancel press that starts in LKA fully disengages; any definite gear other than Drive disengages directly (stock soft-disable only for `unknown` glitches). Without a servo: no LKA — a DCC drop disengages, brake/cancel are stock |
@@ -1660,7 +1660,7 @@ Params are **files in the plugin's `data/` dir** (runtime:
 
 | param | default | live? | note |
 |---|---|---|---|
-| `TemperatureOverlay` | on | yes (read each frame) | coolant/oil temps on the HUD; Driving-panel toggle |
+| `TemperatureOverlay` | on | yes (read each frame) | coolant temp + fuel consumption on the HUD; Driving-panel toggle "Engine Data Overlay" |
 | `DtcScan` | off | at the next ignition-on | fault-code scan; Driving-panel toggle (off also deletes a queued clear) |
 | `CruiseCeilingMemory` | on | yes (read on engage) | restore last set-speed ceiling on re-engage within a drive |
 | `SteerAngleOffset` | 0.0 | yes (1 Hz) | persisted steering-angle zero offset; updated from the `steer_angle_offset` plugin-bus topic, **not** a user-facing toggle |

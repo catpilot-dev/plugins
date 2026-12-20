@@ -832,7 +832,7 @@ def test_overlay_and_pre_end_drawing_hook_share_one_dtc_ui_module_like_the_regis
   monkeypatch.setattr(hook_mod, '_DATA_DIR', str(env.data))
   monkeypatch.setattr(hook_mod, '_boot_id', lambda: BOOT)
   monkeypatch.setattr(ov, '_is_enabled', lambda: True)
-  monkeypatch.setattr(ov, '_read_temps', lambda: (88.0, 95.0))
+  monkeypatch.setattr(ov, '_read_temps', lambda: 88.0)
   env.ui.is_metric, env.ui.engaged, env.ui.CP = True, False, None
   red_scan(env)
 
@@ -855,32 +855,36 @@ def test_overlay_and_pre_end_drawing_hook_share_one_dtc_ui_module_like_the_regis
   assert 'dtc_ui' not in sys.modules
 
 
+def _build_overlay(monkeypatch):
+  rl = FakeRl()
+  ui = SimpleNamespace(is_metric=True, engaged=False, sm={}, CP=None)
+  fonts = SimpleNamespace(get_font=MagicMock(return_value=object()),
+                          measure=lambda font, text, size: SimpleNamespace(x=len(text) * size * 0.55, y=size))
+  for k, v in {'raylib_nb': rl, 'fonts': fonts,
+               'openpilot.system.ui.lib.application': SimpleNamespace(FontWeight=SimpleNamespace(SEMI_BOLD='SB')),
+               'openpilot.selfdrive.ui.ui_state': SimpleNamespace(ui_state=ui, UIStatus=MagicMock())}.items():
+    monkeypatch.setitem(sys.modules, k, v)
+  for k in ('openpilot', 'openpilot.system', 'openpilot.system.ui', 'openpilot.system.ui.lib', 'openpilot.selfdrive',
+            'openpilot.selfdrive.ui'):
+    monkeypatch.setitem(sys.modules, k, MagicMock())
+  fake_dtc = MagicMock(name='dtc_ui')
+  monkeypatch.setitem(sys.modules, 'dtc_ui', fake_dtc)
+  spec = importlib.util.spec_from_file_location('bmw_dtc_test_ui_overlay', os.path.join(_PLUGIN_DIR, 'ui_overlay.py'))
+  m = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(m)
+  return SimpleNamespace(m=m, rl=rl, dtc=fake_dtc, ui=ui)
+
+
 class TestOverlayWiring:
   """ui_overlay: the temperature block is split out and dtc_ui.draw runs on every path."""
 
   @pytest.fixture
   def ov(self, monkeypatch):
-    rl = FakeRl()
-    ui = SimpleNamespace(is_metric=True, engaged=False, sm={}, CP=None)
-    fonts = SimpleNamespace(get_font=MagicMock(return_value=object()),
-                            measure=lambda font, text, size: SimpleNamespace(x=len(text) * size * 0.55, y=size))
-    for k, v in {'raylib_nb': rl, 'fonts': fonts,
-                 'openpilot.system.ui.lib.application': SimpleNamespace(FontWeight=SimpleNamespace(SEMI_BOLD='SB')),
-                 'openpilot.selfdrive.ui.ui_state': SimpleNamespace(ui_state=ui, UIStatus=MagicMock())}.items():
-      monkeypatch.setitem(sys.modules, k, v)
-    for k in ('openpilot', 'openpilot.system', 'openpilot.system.ui', 'openpilot.system.ui.lib', 'openpilot.selfdrive',
-              'openpilot.selfdrive.ui'):
-      monkeypatch.setitem(sys.modules, k, MagicMock())
-    fake_dtc = MagicMock(name='dtc_ui')
-    monkeypatch.setitem(sys.modules, 'dtc_ui', fake_dtc)
-    spec = importlib.util.spec_from_file_location('bmw_dtc_test_ui_overlay', os.path.join(_PLUGIN_DIR, 'ui_overlay.py'))
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return SimpleNamespace(m=m, rl=rl, dtc=fake_dtc, ui=ui)
+    return _build_overlay(monkeypatch)
 
   def test_temps_rect_returned_when_drawn(self, ov, monkeypatch):
     monkeypatch.setattr(ov.m, '_is_enabled', lambda: True)
-    monkeypatch.setattr(ov.m, '_read_temps', lambda: (90.0, 100.0))
+    monkeypatch.setattr(ov.m, '_read_temps', lambda: 90.0)
     ov.m._ensure_init()
     r = ov.m._draw_temps(content_rect())
     assert r is not None and r.x + r.width == 2112 and r.y + r.height == 1020
@@ -890,20 +894,116 @@ class TestOverlayWiring:
     monkeypatch.setattr(ov.m, '_is_enabled', lambda: False)
     assert ov.m._draw_temps(content_rect()) is None
     monkeypatch.setattr(ov.m, '_is_enabled', lambda: True)
-    monkeypatch.setattr(ov.m, '_read_temps', lambda: (0.0, 0.0))
+    monkeypatch.setattr(ov.m, '_read_temps', lambda: None)   # no bmw_temps message received yet
     assert ov.m._draw_temps(content_rect()) is None
 
-  @pytest.mark.parametrize('enabled,temps', [(False, (90.0, 100.0)), (True, (0.0, 0.0)), (True, (90.0, 100.0))])
-  def test_icon_drawn_on_every_path(self, ov, monkeypatch, enabled, temps):
+  @pytest.mark.parametrize('enabled,coolant', [(False, 90.0), (True, None), (True, 90.0)])
+  def test_icon_drawn_on_every_path(self, ov, monkeypatch, enabled, coolant):
     monkeypatch.setattr(ov.m, '_is_enabled', lambda: enabled)
-    monkeypatch.setattr(ov.m, '_read_temps', lambda: temps)
+    monkeypatch.setattr(ov.m, '_read_temps', lambda: coolant)
     ov.m.on_render_overlay(None, content_rect())
     assert ov.dtc.draw.call_count == 1
     rect_arg = ov.dtc.draw.call_args[0][1]
-    assert (rect_arg is not None) == (enabled and temps != (0.0, 0.0))
+    assert (rect_arg is not None) == (enabled and coolant is not None)
 
   def test_icon_failure_does_not_break_the_overlay(self, ov, monkeypatch):
     monkeypatch.setattr(ov.m, '_is_enabled', lambda: True)
-    monkeypatch.setattr(ov.m, '_read_temps', lambda: (90.0, 100.0))
+    monkeypatch.setattr(ov.m, '_read_temps', lambda: 90.0)
     ov.dtc.draw.side_effect = RuntimeError('boom')
     assert ov.m.on_render_overlay(None, content_rect()) is None
+
+
+class TestFuelRow:
+  """ui_overlay second row = fuel consumption (L/100km, short unit L), oil temperature gone."""
+
+  @pytest.fixture
+  def ov(self, monkeypatch):
+    return _build_overlay(monkeypatch)
+
+  @staticmethod
+  def _drawn(ov):
+    return [c[0][1] for c in ov.rl.draw_text_ex.call_args_list]
+
+  @staticmethod
+  def _setup(ov, monkeypatch, coolant=88.0, fuel=None):
+    monkeypatch.setattr(ov.m, '_is_enabled', lambda: True)
+    monkeypatch.setattr(ov.m, '_read_temps', lambda: coolant)
+    monkeypatch.setattr(ov.m, '_read_fuel', lambda: fuel)
+    ov.m._ensure_init()
+
+  def test_fuel_text(self, ov):
+    f = ov.m.fuel_text
+    assert f({'lph': 0.9, 'l100': None, 'drive_l': 0}) == "-- L"
+    assert f({'lph': 5.4, 'l100': 6.24, 'drive_l': 0}) == "6.2 L"
+    assert f({'lph': 30, 'l100': 250.0, 'drive_l': 0}) == "99.9 L"
+    assert f(None) == "-- L"
+
+  def test_zero_renders_value(self, ov):
+    assert ov.m.fuel_text({'lph': 0.0, 'l100': 0.0, 'drive_l': 0}) == "0.0 L"
+
+  def test_block_draws_coolant_and_fuel_not_oil(self, ov, monkeypatch):
+    self._setup(ov, monkeypatch, coolant=88.0, fuel={'lph': 5.4, 'l100': 6.24, 'drive_l': 0})
+    r = ov.m._draw_temps(content_rect())
+    assert r is not None
+    assert self._drawn(ov) == ["88°C", "6.2 L"]
+    assert "96°C" not in self._drawn(ov)
+
+  def test_rect_width_stable(self, ov, monkeypatch):
+    rects = []
+    for fuel in (None, {'lph': 0.9, 'l100': None, 'drive_l': 0}, {'lph': 5.4, 'l100': 6.24, 'drive_l': 0},
+                 {'lph': 30, 'l100': 250.0, 'drive_l': 0}):
+      self._setup(ov, monkeypatch, fuel=fuel)
+      r = ov.m._draw_temps(content_rect())
+      rects.append((r.x, r.y, r.width, r.height))
+    assert len(set(rects)) == 1
+
+  def test_zero_celsius_still_draws(self, ov, monkeypatch):
+    self._setup(ov, monkeypatch, coolant=0.0)
+    assert ov.m._draw_temps(content_rect()) is not None
+    assert self._drawn(ov)[0] == "0°C"
+
+  def test_missing_fuel_shows_dashes_and_keeps_block(self, ov, monkeypatch):
+    self._setup(ov, monkeypatch, fuel=None)
+    assert ov.m._draw_temps(content_rect()) is not None
+    assert self._drawn(ov) == ["88°C", "-- L"]
+
+  def test_fuel_is_right_aligned_in_the_block(self, ov, monkeypatch):
+    self._setup(ov, monkeypatch, fuel={'lph': 5.4, 'l100': 6.24, 'drive_l': 0})
+    ov.m._draw_temps(content_rect())
+    pos = [(c[0][1], c[0][2].x) for c in ov.rl.draw_text_ex.call_args_list]
+    right_edges = [x + len(t) * 64 * 0.55 for t, x in pos]
+    assert right_edges[0] == pytest.approx(right_edges[1])
+
+  def test_imperial_coolant_converted_fuel_stays_metric(self, ov, monkeypatch):
+    ov.ui.is_metric = False
+    self._setup(ov, monkeypatch, coolant=100.0, fuel={'lph': 5.4, 'l100': 6.24, 'drive_l': 0})
+    ov.m._draw_temps(content_rect())
+    assert self._drawn(ov) == ["212°F", "6.2 L"]
+
+  def test_read_fuel_stale_after_3s(self, ov, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(ov.m.time, 'monotonic', lambda: clock[0])
+    payload = {'lph': 5.4, 'l100': 6.24, 'drive_l': 0.1}
+
+    class Sub:
+      queue = [payload]
+
+      def drain(self, topic=None):
+        return ('bmw_fuel', self.queue.pop(0)) if self.queue else None
+
+    monkeypatch.setattr(ov.m, '_fuel_sub', Sub())
+    assert ov.m._read_fuel() == payload
+    clock[0] += 2.9
+    assert ov.m._read_fuel() == payload
+    clock[0] += 0.2
+    assert ov.m._read_fuel() is None
+
+  def test_read_temps_received_flag(self, ov, monkeypatch):
+    class Sub:
+      queue = [{'coolant': 0, 'oil': 0}]
+
+      def drain(self, topic=None):
+        return ('bmw_temps', self.queue.pop(0)) if self.queue else None
+
+    monkeypatch.setattr(ov.m, '_temp_sub', Sub())
+    assert ov.m._read_temps() == 0.0       # a real 0 degC reading is data, not "no data"
