@@ -78,6 +78,15 @@ When a BMW is detected, the vehicle section of **Settings → Driving** adds:
   is a persistent fault that needs real service. Switching the toggle off also
   drops a queued clear. Body, MOST and gateway modules cannot be read from the
   C3: use a BMW diagnostic tool for those.
+- **K-CAN on CAN2** — off by default, **only for a harness box modified for
+  K-CAN** (CAN2 relay contacts removed). Runs CAN2 at 100 kbit/s instead of 500
+  so the car's body CAN (K-CAN) can be connected without disturbing it. Turning
+  it on asks for confirmation; it takes effect after a reboot. Never turn it on
+  with a stock harness box: there CAN2 is bridged to the engine CAN and this
+  disturbs it. Before swapping the box or using another car, turn it off (or
+  delete `/data/params/d/CanSpeedBus2Kbps` and reboot). If settings are reset
+  while K-CAN is connected, turn it on again. The row is hidden if the installed
+  openpilot is too old to have the setting.
 - **Resume Button Repurposed** — On this car the
   cruise stalk's resume button does double duty: a short press resumes cruise
   when disengaged, or confirms/cancels a detected speed limit when engaged; a

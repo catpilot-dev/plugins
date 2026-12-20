@@ -177,6 +177,70 @@ def _on_dtc_toggle(state):
       pass
 
 
+# K-CAN on panda bus 2: pandad (catpilot) reads this persistent param once at start and keeps CAN2
+# at that speed (kbit/s). Absent = stock 500. Written/removed here, takes effect after a reboot.
+_KCAN_KEY = 'CanSpeedBus2Kbps'
+_KCAN_SPEED = '100'
+KCAN_CONFIRM_TEXT = (
+  "Only on a harness box modified for K-CAN (relay contacts removed from CAN2). "
+  "On an unmodified box CAN2 is bridged to PT-CAN and this disturbs PT-CAN. "
+  "Takes effect after a reboot."
+)
+_kcan_item = None   # the ListItem, so a cancelled confirmation can flip the switch back
+
+
+def _kcan_state():
+  """True/False from the param (any non-empty value = pandad changes bus 2); None when this catpilot
+  has no such key (UnknownKeyName) or Params cannot be used, so the row is left out."""
+  try:
+    from openpilot.common.params import Params
+    value = Params().get(_KCAN_KEY)
+  except Exception:
+    return None
+  if isinstance(value, bytes):
+    value = value.decode('utf-8', 'replace')
+  return bool(value and str(value).strip())
+
+
+def _kcan_revert():
+  item = _kcan_item
+  if item is not None:
+    try:
+      item.action_item.set_state(False)
+    except Exception:
+      pass
+
+
+def _on_kcan_dialog_result(result):
+  from openpilot.system.ui.widgets import DialogResult
+  if result != DialogResult.CONFIRM:
+    _kcan_revert()
+    return
+  try:
+    from openpilot.common.params import Params
+    Params().put(_KCAN_KEY, _KCAN_SPEED)
+  except Exception:
+    _kcan_revert()   # nothing was written: do not leave the switch showing ON
+
+
+def _on_kcan_toggle(state):
+  """K-CAN on CAN2 toggle. ON asks for confirmation first (nothing is written until Enable);
+  OFF deletes the key (never writes 500 or 0: absent = stock)."""
+  if state:
+    try:
+      from openpilot.system.ui.lib.application import gui_app
+      from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
+      gui_app.push_widget(ConfirmDialog(KCAN_CONFIRM_TEXT, "Enable", callback=_on_kcan_dialog_result))
+    except Exception:
+      _kcan_revert()
+    return
+  try:
+    from openpilot.common.params import Params
+    Params().remove(_KCAN_KEY)
+  except Exception:
+    pass
+
+
 def on_vehicle_settings(items, CP):
   """Hook callback: populate the Driving panel with BMW-specific toggles."""
   if CP.brand != 'bmw':
@@ -197,6 +261,18 @@ def on_vehicle_settings(items, CP):
     _read_param('DtcScan') == '1',
     callback=_on_dtc_toggle,
   ))
+
+  kcan = _kcan_state()
+  if kcan is not None:
+    global _kcan_item
+    _kcan_item = toggle_item(
+      "K-CAN on CAN2",
+      "Run CAN2 at 100 kbit/s for a harness box modified for K-CAN (BMW body bus). Leave off on a stock box. "
+      "Takes effect after a reboot.",
+      kcan,
+      callback=_on_kcan_toggle,
+    )
+    items.append(_kcan_item)
 
   items.append(multiple_button_item(
     "Lateral Damping",

@@ -193,8 +193,73 @@ class TestInitialEngageSpeed:
 # Vehicle Settings (ui.vehicle_settings hook)
 # ============================================================
 
+class FakeAction:
+  """Stand-in for ToggleAction: only the state setter/getter the K-CAN toggle uses."""
+  def __init__(self, state):
+    self.state = state
+    self.set_state_calls = []
+
+  def set_state(self, state):
+    self.state = state
+    self.set_state_calls.append(state)
+
+  def get_state(self):
+    return self.state
+
+
+class FakeDialog:
+  def __init__(self, text, confirm_text, cancel_text=None, rich=False, callback=None):
+    self.text, self.confirm_text, self.callback = text, confirm_text, callback
+
+
+@pytest.fixture
+def fake_params(monkeypatch):
+  """`openpilot.common.params` stub: a dict-backed Params. `env.unknown = True` makes every access
+  raise UnknownKeyName (a catpilot that predates CanSpeedBus2Kbps). Also stubs gui_app + ConfirmDialog."""
+  class UnknownKeyName(Exception):
+    pass
+
+  env = SimpleNamespace(store={}, unknown=False, puts=[], removes=[], pushed=[], UnknownKeyName=UnknownKeyName,
+                        dres=SimpleNamespace(CONFIRM='CONFIRM', CANCEL='CANCEL'))
+
+  class Params:
+    def get(self, key, *a, **k):
+      if env.unknown:
+        raise UnknownKeyName(key)
+      return env.store.get(key)
+
+    def put(self, key, value, *a, **k):
+      if env.unknown:
+        raise UnknownKeyName(key)
+      env.puts.append((key, value))
+      env.store[key] = value
+
+    def remove(self, key):
+      if env.unknown:
+        raise UnknownKeyName(key)
+      env.removes.append(key)
+      env.store.pop(key, None)
+
+  app = SimpleNamespace(push_widget=lambda w: env.pushed.append(w))
+  mods = {
+    'openpilot.common': MagicMock(),
+    'openpilot.common.params': SimpleNamespace(Params=Params, UnknownKeyName=UnknownKeyName),
+    'openpilot.system': MagicMock(), 'openpilot.system.ui': MagicMock(), 'openpilot.system.ui.lib': MagicMock(),
+    'openpilot.system.ui.lib.application': SimpleNamespace(gui_app=app),
+    'openpilot.system.ui.widgets': SimpleNamespace(DialogResult=env.dres),
+    'openpilot.system.ui.widgets.confirm_dialog': SimpleNamespace(ConfirmDialog=FakeDialog),
+  }
+  for k, v in mods.items():
+    monkeypatch.setitem(sys.modules, k, v)
+  return env
+
+
 class TestVehicleSettingsRows:
   """The Driving-panel rows this plugin contributes (ui.vehicle_settings)."""
+
+  @pytest.fixture(autouse=True)
+  def _fake_params(self, fake_params):
+    self.params = fake_params
 
   def _rows(self, monkeypatch, param_dir):
     import register
@@ -202,7 +267,7 @@ class TestVehicleSettingsRows:
     def fake_toggle_item(title, description, initial_state=False, callback=None, enabled=True):
       return SimpleNamespace(title=title, description=description,
                              initial_state=initial_state, callback=callback,
-                             enabled=enabled)
+                             enabled=enabled, action_item=FakeAction(initial_state))
 
     def fake_multiple_button_item(title, description, buttons, selected_index, button_width=0, callback=None, icon=""):
       return SimpleNamespace(title=title, description=description, buttons=buttons,
@@ -231,7 +296,7 @@ class TestVehicleSettingsRows:
     the curve feed-forward and the 1.5 straight gain left it nothing to do.
     All retired titles stay pinned out below."""
     titles = [r.title for r in self._rows(monkeypatch, param_dir)]
-    assert titles == ['Engine Data Overlay', 'Fault Code Scan', 'Lateral Damping', 'Resume Button Repurposed']
+    assert titles == ['Engine Data Overlay', 'Fault Code Scan', 'K-CAN on CAN2', 'Lateral Damping', 'Resume Button Repurposed']
     assert 'Steering Push Budget' not in titles
     assert 'Stall Breakaway' not in titles
     assert 'Curve Integrator' not in titles
@@ -291,6 +356,79 @@ class TestVehicleSettingsRows:
     (param_dir / 'dtc_clear_request.json').write_text('{"modules": []}')
     self._row(monkeypatch, param_dir, 'Fault Code Scan').callback(True)
     assert (param_dir / 'dtc_clear_request.json').exists()
+
+  # ---- K-CAN on CAN2 (CanSpeedBus2Kbps) ----
+
+  def test_kcan_row_is_after_fault_code_scan_default_off(self, mock_deps, monkeypatch, param_dir):
+    titles = [r.title for r in self._rows(monkeypatch, param_dir)]
+    assert titles.index('K-CAN on CAN2') == titles.index('Fault Code Scan') + 1
+    row = self._row(monkeypatch, param_dir, 'K-CAN on CAN2')
+    assert row.initial_state is False  # param absent = off
+    assert 'reboot' in row.description
+
+  def test_kcan_initial_state_reflects_the_param(self, mock_deps, monkeypatch, param_dir):
+    for stored, want in (('100', True), (b'100', True), ('250', True), (None, False), ('', False), (b'', False)):
+      self.params.store['CanSpeedBus2Kbps'] = stored
+      assert self._row(monkeypatch, param_dir, 'K-CAN on CAN2').initial_state is want, stored
+
+  def test_kcan_on_opens_a_confirm_dialog_and_writes_nothing_yet(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'K-CAN on CAN2')
+    row.callback(True)
+    assert len(self.params.pushed) == 1
+    dialog = self.params.pushed[0]
+    assert isinstance(dialog, FakeDialog) and dialog.confirm_text == 'Enable'
+    for needle in ('harness box modified for K-CAN', 'relay contacts removed from CAN2', 'bridged to PT-CAN',
+                   'disturbs PT-CAN', 'reboot'):
+      assert needle in dialog.text, needle
+    assert self.params.puts == [] and self.params.removes == []
+
+  def test_kcan_confirm_writes_100(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'K-CAN on CAN2')
+    row.callback(True)
+    self.params.pushed[0].callback(self.params.dres.CONFIRM)
+    assert self.params.puts == [('CanSpeedBus2Kbps', '100')]
+    assert self.params.removes == []
+    assert row.action_item.set_state_calls == []  # the switch stays on
+    assert self._row(monkeypatch, param_dir, 'K-CAN on CAN2').initial_state is True
+
+  def test_kcan_cancel_reverts_the_switch_and_writes_nothing(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'K-CAN on CAN2')
+    row.action_item.state = True  # the Toggle widget already flipped before calling back
+    row.callback(True)
+    self.params.pushed[0].callback(self.params.dres.CANCEL)
+    assert self.params.puts == [] and self.params.removes == []
+    assert row.action_item.set_state_calls == [False] and row.action_item.state is False
+
+  def test_kcan_confirm_write_failure_reverts_the_switch(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'K-CAN on CAN2')
+    row.callback(True)
+    self.params.unknown = True  # the write raises
+    self.params.pushed[0].callback(self.params.dres.CONFIRM)
+    assert row.action_item.set_state_calls == [False]
+
+  def test_kcan_off_removes_the_key_without_a_dialog(self, mock_deps, monkeypatch, param_dir):
+    self.params.store['CanSpeedBus2Kbps'] = '100'
+    row = self._row(monkeypatch, param_dir, 'K-CAN on CAN2')
+    row.callback(False)
+    assert self.params.removes == ['CanSpeedBus2Kbps']
+    assert self.params.puts == [] and self.params.pushed == []  # never "500" or "0"
+    assert 'CanSpeedBus2Kbps' not in self.params.store
+
+  def test_kcan_off_with_unknown_key_does_not_raise(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'K-CAN on CAN2')
+    self.params.unknown = True
+    row.callback(False)  # must not raise
+
+  def test_unknown_key_hides_row(self, mock_deps, monkeypatch, param_dir):
+    """catpilot without CanSpeedBus2Kbps: no K-CAN row, nothing raises, the other vehicle rows stay."""
+    self.params.unknown = True
+    titles = [r.title for r in self._rows(monkeypatch, param_dir)]
+    assert titles == ['Engine Data Overlay', 'Fault Code Scan', 'Lateral Damping', 'Resume Button Repurposed']
+
+  def test_params_unimportable_hides_row(self, mock_deps, monkeypatch, param_dir):
+    monkeypatch.setitem(sys.modules, 'openpilot.common.params', None)  # import raises ImportError
+    titles = [r.title for r in self._rows(monkeypatch, param_dir)]
+    assert 'K-CAN on CAN2' not in titles and 'Fault Code Scan' in titles
 
   def test_lateral_damping_is_a_four_step_selector_defaulting_to_off(self, mock_deps, monkeypatch, param_dir):
     row = self._row(monkeypatch, param_dir, 'Lateral Damping')

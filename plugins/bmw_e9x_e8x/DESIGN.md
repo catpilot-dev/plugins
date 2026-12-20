@@ -102,7 +102,7 @@ Panda ──CAN──► carstate.py (CarState.update)
 |---|---|---|
 | 0 | `PT_CAN` | harness CAN0: engine, brakes, speed, yaw, transmission, cruise status/stalk, temps |
 | 1 | `SERVO_CAN` / `F_CAN` | harness CAN1: Ocelot stepper servo (steering); DCC cruise stalk when DCC is present |
-| 2 | `AUX_CAN` | harness CAN2, the relay's camera-side pair — **unconnected on this car** |
+| 2 | `AUX_CAN` | harness CAN2, the relay's camera-side pair — **unconnected on a stock box**; **K-CAN** (body CAN, 100 kbit/s) on a box modified for it, see *K-CAN on CAN2* below |
 
 Measured 2026-09-30 (routes 4a0, 48c). There is no K-CAN tap on this harness. Bus 2
 is the harness relay's camera-side pair, joined to CAN0 while the relay is at
@@ -115,6 +115,43 @@ relay and no termination.
 network. On this harness it is not one: anything wired to CAN2 is bridged onto
 PT-CAN at every boot and whenever the panda is unpowered, unless the relay path
 is removed first.
+
+#### K-CAN on CAN2 (optional, off by default)
+
+A harness box modified for K-CAN (user hardware work: CAN2 relay contacts removed, no 120 ohm on
+K-CAN, K_CAN_H / K_CAN_L spliced in the driver-footwell loom; KL15 stays wired) makes CAN2 the
+E9x body CAN. K-CAN is 100 kbit/s fault-tolerant CAN, but the panda runs every bus at 500 kbit/s,
+and a non-silent panda at the wrong rate sends error frames that can disturb body modules and set
+fault codes. So bus 2 must run at 100 before K-CAN is connected.
+
+- **Param contract.** `CanSpeedBus2Kbps` is a **catpilot** param (`/data/params/d/`, PERSISTENT,
+  string), not a plugin `data/` file. Valid values: 10, 20, 50, 100, 125, 250, 500, 1000 (kbit/s);
+  absent or anything else = nothing happens (stock 500). pandad reads it **once at start**, sends
+  control `0xde` for bus 2 in `connect()`, and re-sends it from `send_panda_states` before the
+  SILENT -> NO_OUTPUT step whenever `canState2.canSpeed` differs (an MCU reset brings the panda
+  back at 500, still SILENT; no reconnect happens). It only touches bus 2; it never changes
+  `set_can_fd_auto`. A change takes effect after a **reboot**.
+- **Toggle.** Driving panel, **K-CAN on CAN2**, after Fault Code Scan, default OFF. ON opens a
+  confirmation (button *Enable*); confirm writes `CanSpeedBus2Kbps=100`, cancel leaves it off and
+  writes nothing. OFF deletes the key (never writes 500 or 0). A catpilot without the key
+  (`UnknownKeyName`) simply does not show the row.
+- **Relay warning.** On a **stock** box CAN2 is bridged to PT-CAN whenever the relay is at rest
+  (SILENT, NO_OUTPUT, ELM327). Running bus 2 at 100 there puts error frames onto PT-CAN. Never
+  enable the toggle on an unmodified box.
+- **Stale param.** The key is generic and persistent, the toggle only shows for a BMW with this
+  plugin enabled. With the plugin disabled, on a swapped box or another car the 100 kbit/s would
+  stay on a CAN2 that may be bridged to CAN0. Way back: toggle OFF before swapping, or
+  `rm /data/params/d/CanSpeedBus2Kbps` and reboot.
+- **Lost param.** After a fresh install or params reset with K-CAN spliced, bus 2 is back at 500
+  on K-CAN. Way back: switch the toggle on again (reboot).
+- **Python `Panda()` connects** (`pandad.py` before its reset, `tools/scripts/car/*.py`) set every
+  bus to 500. Do not run those with K-CAN spliced while the panda is non-silent; the pandad loop
+  re-applies 100 within a tick.
+- **Not decoded yet.** Nothing reads K-CAN frames. BMW panda safety has no forwarding, but
+  `bmw_rx_hook` reads 0x193/0x200/0x1A0/0x0AA from any bus and 0x22F on bus 2, and the PSA CAN
+  ignition matcher listens to 0x432 on bus 2. Before the first engaged drive with K-CAN spliced,
+  capture ~2 min with ignition on and NOT engaged and check bus 2 for those IDs; if any is
+  present, a `bus == BMW_PT_CAN` filter in `bmw.h` (panda firmware) comes first.
 
 `get_can_parsers` deliberately subscribes to **both** DCC and NCC cruise
 messages (with a `nan` timeout) so a slow-to-wake ECU can't cause `canValid`
@@ -1675,6 +1712,7 @@ Params are **files in the plugin's `data/` dir** (runtime:
 |---|---|---|---|
 | `TemperatureOverlay` | on | yes (read each frame) | coolant temp + fuel consumption on the HUD; Driving-panel toggle "Engine Data Overlay" |
 | `DtcScan` | off | at the next ignition-on | fault-code scan; Driving-panel toggle (off also deletes a queued clear) |
+| `CanSpeedBus2Kbps` | absent | after a reboot | **catpilot param** (not a plugin file): panda bus 2 speed in kbit/s for K-CAN, see *K-CAN on CAN2*; Driving-panel toggle "K-CAN on CAN2" writes `100` / deletes the key |
 | `CruiseCeilingMemory` | on | yes (read on engage) | restore last set-speed ceiling on re-engage within a drive |
 | `SteerAngleOffset` | 0.0 | yes (1 Hz) | persisted steering-angle zero offset; updated from the `steer_angle_offset` plugin-bus topic, **not** a user-facing toggle |
 
