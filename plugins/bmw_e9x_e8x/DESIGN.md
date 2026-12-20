@@ -138,6 +138,19 @@ startup-only. Rule: anything below ~5 Hz or sent on change gets declared.
 - Speed/yaw/temps/cruise are parsed from the plugin's own `bmw_e9x_e8x.dbc`.
 - **Temperatures** aren't in the stock CarState schema, so coolant/oil are
   published on plugin-bus topic `bmw_temps` at 0.2 Hz for the UI overlay.
+- **Fuel consumption** (`bmw/fuel.py`): `EngineData` 0x1D0 `IJV_FU` is the DME's 16-bit
+  injected-fuel counter (wraps about once a minute). Its DBC factor is the calibration, in uL per
+  count (1.0, checked 2026-12-21 against a fill-up: 0.95-0.98 over 345 km); carstate reads the
+  factor from the DBC (no constant in code; unreadable DBC -> no fuel data), recovers raw counts,
+  integrates the wrapped deltas of every frame (`vl_all`) and publishes `bmw_fuel` at 2 Hz:
+  `lph` (1 s window), `l100` (only >= 5 km/h), `drive_l` (since card start). A gap > 1 s re-seeds;
+  a frozen source publishes nothing. The HUD shows `l100` as `6.2 L` (L/100km, capped at 99.9,
+  `-- L` below 5 km/h / no data / stale > 3 s) under the coolant temperature, in a fixed-width block.
+- **Last drive fuel** (`fuel_drive.py`, UI process, `ui.state_tick`): baselines `drive_l` at the
+  first payload after the onroad edge (re-baselines when it drops: card restart / quick key cycle;
+  never negative) and on the offroad edge appends `{'start_time', 'fuel_l'}` to
+  `/data/plugins-runtime/.last_drive_fuel.json` (`{'version': 1, 'drives': [...]}`, newest last,
+  last 20, atomic). Brand-neutral contract read by ui_mod's Last Drive row.
 - **Resume-button repurposing** is implemented here (not in `ui_overlay.py`):
   a rising/falling-edge state machine times the hold. Long press
   (≥ `RESUME_LONG_PRESS_FRAMES` = 49 frames ≈ 500 ms) emits a
@@ -1679,7 +1692,8 @@ cereal schemas):
 | topic | rate | source | payload |
 |---|---|---|---|
 | `bmw_lat_control` | 20 Hz | `bmw/latcontroller.py` | full lateral-controller state — see LATERAL_CONTROLLER.md §9 |
-| `bmw_temps` | 0.2 Hz | `carstate.py` | `coolant`, `oil` (°C) for the HUD overlay |
+| `bmw_temps` | 0.2 Hz | `carstate.py` | `coolant`, `oil` (°C); HUD shows coolant, COD shows both |
+| `bmw_fuel` | 2 Hz | `carstate.py` | `lph` (L/h), `l100` (L/100km or null < 5 km/h), `drive_l` (L since card start) |
 | `speedlimit_cmd_car` | on press | `carstate.py` | `{'action': 'toggle_confirm'}` to speedlimitd |
 | `steer_angle_offset` | in (1 Hz) | consumed by `carstate.py` | live steering-angle offset from any publisher |
 

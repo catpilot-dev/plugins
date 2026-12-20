@@ -104,7 +104,12 @@ ui_mod change. `hooks.py` registers the Driving and Plugins panels.
   shows the model name only.
   Owns the shared `RouteMapRenderer` instance. Last-drive data is read from
   `.last_drive.json`, reloaded only when that file's mtime changes (i.e. after
-  an offroad transition). Weekly stats are fetched from connect-on-device
+  an offroad transition). A fourth cell, the drive's average fuel consumption
+  (`9.1` / `L/100km`), comes from `.last_drive_fuel.json`, written by a car
+  plugin: `{'version': 1, 'drives': [{'start_time', 'fuel_l'}, ...]}` (newest
+  last). It is shown only when an entry's `start_time` is within 2 s of the
+  drive's (both are stamped in the same `ui_state.update()`) and the drive is
+  >= 1 km; otherwise the row keeps three cells. Any brand can write the file. Weekly stats are fetched from connect-on-device
   (COD): `GET http://localhost/v1.1/devices/{DongleId}/stats` on a background
   thread, retried until it succeeds.
 - **`RouteMapWidget`** (left column, `route_map_widget.py`) — thin wrapper that
