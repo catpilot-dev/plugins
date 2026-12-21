@@ -377,8 +377,8 @@ class TestVehicleSettingsRows:
     assert len(self.params.pushed) == 1
     dialog = self.params.pushed[0]
     assert isinstance(dialog, FakeDialog) and dialog.confirm_text == 'Enable'
-    for needle in ('harness box modified for K-CAN', 'relay contacts removed from CAN2', 'bridged to PT-CAN',
-                   'disturbs PT-CAN', 'reboot'):
+    for needle in ('K-CAN wired to CAN2', 'without a CAN2 relay bridge', 'relay pins 3/7 lifted and R7 removed',
+                   'direct USB-C breakout', 'unmodified harness box', 'bridged to PT-CAN', 'disturbs PT-CAN', 'reboot'):
       assert needle in dialog.text, needle
     assert self.params.puts == [] and self.params.removes == []
 

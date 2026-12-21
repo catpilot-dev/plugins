@@ -102,7 +102,7 @@ Panda ──CAN──► carstate.py (CarState.update)
 |---|---|---|
 | 0 | `PT_CAN` | harness CAN0: engine, brakes, speed, yaw, transmission, cruise status/stalk, temps |
 | 1 | `SERVO_CAN` / `F_CAN` | harness CAN1: Ocelot stepper servo (steering); DCC cruise stalk when DCC is present |
-| 2 | `AUX_CAN` | harness CAN2, the relay's camera-side pair — **unconnected on a stock box**; **K-CAN** (body CAN, 100 kbit/s) on a box modified for it, see *K-CAN on CAN2* below |
+| 2 | `AUX_CAN` | harness CAN2, the relay's camera-side pair — **unconnected on a stock box**; **K-CAN** (body CAN, 100 kbit/s) on a harness without the CAN2 relay bridge (modified box or USB-C breakout), see *K-CAN on CAN2* below |
 
 Measured 2026-09-30 (routes 4a0, 48c). There is no K-CAN tap on this harness. Bus 2
 is the harness relay's camera-side pair, joined to CAN0 while the relay is at
@@ -118,9 +118,11 @@ is removed first.
 
 #### K-CAN on CAN2 (optional, off by default)
 
-A harness box modified for K-CAN (user hardware work: CAN2 relay contacts removed, no 120 ohm on
-K-CAN, K_CAN_H / K_CAN_L spliced in the driver-footwell loom; KL15 stays wired) makes CAN2 the
-E9x body CAN. K-CAN is 100 kbit/s fault-tolerant CAN, but the panda runs every bus at 500 kbit/s,
+A harness without a CAN2 relay bridge makes CAN2 usable as the E9x body CAN. Two setups (user
+hardware work): (a) a modified harness box (CAN2 relay pins 3/7 lifted, R7 120 ohm removed, no
+120 ohm on K-CAN), or (b) a bare USB-C breakout instead of the box (no relay; CAN0/1/2 wired
+directly, SBU1 resistor to GND for harness detection, KL15 via an NPN pulling SBU2 low). In both,
+K_CAN_H / K_CAN_L are spliced in the driver-footwell loom and KL15 stays wired. K-CAN is 100 kbit/s fault-tolerant CAN, but the panda runs every bus at 500 kbit/s,
 and a non-silent panda at the wrong rate sends error frames that can disturb body modules and set
 fault codes. So bus 2 must run at 100 before K-CAN is connected.
 
@@ -135,9 +137,10 @@ fault codes. So bus 2 must run at 100 before K-CAN is connected.
   confirmation (button *Enable*); confirm writes `CanSpeedBus2Kbps=100`, cancel leaves it off and
   writes nothing. OFF deletes the key (never writes 500 or 0). A catpilot without the key
   (`UnknownKeyName`) simply does not show the row.
-- **Relay warning.** On a **stock** box CAN2 is bridged to PT-CAN whenever the relay is at rest
-  (SILENT, NO_OUTPUT, ELM327). Running bus 2 at 100 there puts error frames onto PT-CAN. Never
-  enable the toggle on an unmodified box.
+- **Relay warning.** On an **unmodified harness box** CAN2 is bridged to PT-CAN whenever the relay
+  is at rest (SILENT, NO_OUTPUT, ELM327). Running bus 2 at 100 there puts error frames onto PT-CAN.
+  Never enable the toggle on an unmodified box. A direct USB-C breakout has no relay and no
+  bridge; the toggle is safe there once K-CAN is the only thing on CAN2.
 - **Stale param.** The key is generic and persistent, the toggle only shows for a BMW with this
   plugin enabled. With the plugin disabled, on a swapped box or another car the 100 kbit/s would
   stay on a CAN2 that may be bridged to CAN0. Way back: toggle OFF before swapping, or
@@ -149,9 +152,11 @@ fault codes. So bus 2 must run at 100 before K-CAN is connected.
   so after a warm pandad/manager restart the panda can still be non-silent. `pandad.py` therefore
   re-applies `CanSpeedBus2Kbps` to bus 2 right after each of its Python connects
   (`selfdrive/pandad/can_speed.py`); the remaining window is the one control transfer between the
-  library's write and ours (about a millisecond). Param absent = no extra write. The helper
-  scripts in `tools/scripts/car/*.py` are not covered: do not run them with K-CAN spliced while
-  the panda is non-silent.
+  library's write and ours (about a millisecond). Param absent = no extra write. Not
+  covered: any Python `Panda()` outside `pandad.py` (`tools/scripts/car/*.py`,
+  `panda/board/flash.py`, `recover.py`, `panda/scripts/*`, ad-hoc `Panda()` over ssh, e.g. when
+  flashing the BMW F4 firmware) sets bus 2 to 500. Do not run those with K-CAN spliced while the
+  panda is non-silent.
 - **Not decoded yet.** Nothing reads K-CAN frames. BMW panda safety has no forwarding, but
   `bmw_rx_hook` reads 0x193/0x200/0x1A0/0x0AA from any bus and 0x22F on bus 2, and the PSA CAN
   ignition matcher listens to 0x432 on bus 2. Before the first engaged drive with K-CAN spliced,

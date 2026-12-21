@@ -182,8 +182,9 @@ def _on_dtc_toggle(state):
 _KCAN_KEY = 'CanSpeedBus2Kbps'
 _KCAN_SPEED = '100'
 KCAN_CONFIRM_TEXT = (
-  "Only on a harness box modified for K-CAN (relay contacts removed from CAN2). "
-  "On an unmodified box CAN2 is bridged to PT-CAN and this disturbs PT-CAN. "
+  "Only with K-CAN wired to CAN2 on a harness without a CAN2 relay bridge "
+  "(harness box with relay pins 3/7 lifted and R7 removed, or a direct USB-C breakout). "
+  "On an unmodified harness box CAN2 is bridged to PT-CAN and this disturbs PT-CAN. "
   "Takes effect after a reboot."
 )
 _kcan_item = None   # the ListItem, so a cancelled confirmation can flip the switch back
@@ -268,7 +269,8 @@ def on_vehicle_settings(items, CP):
     global _kcan_item
     _kcan_item = toggle_item(
       "K-CAN on CAN2",
-      "Run CAN2 at 100 kbit/s for a harness box modified for K-CAN (BMW body bus). Leave off on a stock box. "
+      "Run CAN2 at 100 kbit/s when K-CAN (BMW body bus) is wired to CAN2 on a harness without a CAN2 relay bridge "
+      "(modified harness box or direct USB-C breakout). Leave off on a stock harness box. "
       "Takes effect after a reboot.",
       kcan,
       callback=_on_kcan_toggle,
