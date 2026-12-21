@@ -419,6 +419,16 @@ class TestVehicleSettingsRows:
     self.params.unknown = True
     row.callback(False)  # must not raise
 
+  def test_kcan_off_remove_failure_reverts_the_switch_to_on(self, mock_deps, monkeypatch, param_dir):
+    """Params().remove failing leaves the key (and 100 kbit/s): the switch must go back to ON."""
+    self.params.store['CanSpeedBus2Kbps'] = '100'
+    row = self._row(monkeypatch, param_dir, 'K-CAN on CAN2')
+    row.action_item.state = False  # the Toggle widget already flipped before calling back
+    self.params.unknown = True  # remove raises
+    row.callback(False)
+    assert row.action_item.set_state_calls == [True] and row.action_item.state is True
+    assert self.params.store['CanSpeedBus2Kbps'] == '100'
+
   def test_unknown_key_hides_row(self, mock_deps, monkeypatch, param_dir):
     """catpilot without CanSpeedBus2Kbps: no K-CAN row, nothing raises, the other vehicle rows stay."""
     self.params.unknown = True

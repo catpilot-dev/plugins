@@ -144,9 +144,14 @@ fault codes. So bus 2 must run at 100 before K-CAN is connected.
   `rm /data/params/d/CanSpeedBus2Kbps` and reboot.
 - **Lost param.** After a fresh install or params reset with K-CAN spliced, bus 2 is back at 500
   on K-CAN. Way back: switch the toggle on again (reboot).
-- **Python `Panda()` connects** (`pandad.py` before its reset, `tools/scripts/car/*.py`) set every
-  bus to 500. Do not run those with K-CAN spliced while the panda is non-silent; the pandad loop
-  re-applies 100 within a tick.
+- **Python `Panda()` connects** set every bus to 500. `pandad.py` makes some (start-up health
+  loop, `panda_ready()`); on the C3 they run without a panda reset (c3_compat removes it on tici),
+  so after a warm pandad/manager restart the panda can still be non-silent. `pandad.py` therefore
+  re-applies `CanSpeedBus2Kbps` to bus 2 right after each of its Python connects
+  (`selfdrive/pandad/can_speed.py`); the remaining window is the one control transfer between the
+  library's write and ours (about a millisecond). Param absent = no extra write. The helper
+  scripts in `tools/scripts/car/*.py` are not covered: do not run them with K-CAN spliced while
+  the panda is non-silent.
 - **Not decoded yet.** Nothing reads K-CAN frames. BMW panda safety has no forwarding, but
   `bmw_rx_hook` reads 0x193/0x200/0x1A0/0x0AA from any bus and 0x22F on bus 2, and the PSA CAN
   ignition matcher listens to 0x432 on bus 2. Before the first engaged drive with K-CAN spliced,

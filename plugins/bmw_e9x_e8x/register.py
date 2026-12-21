@@ -202,11 +202,12 @@ def _kcan_state():
   return bool(value and str(value).strip())
 
 
-def _kcan_revert():
+def _kcan_revert(state=False):
+  """Put the switch back to `state` (the value the param still has)."""
   item = _kcan_item
   if item is not None:
     try:
-      item.action_item.set_state(False)
+      item.action_item.set_state(state)
     except Exception:
       pass
 
@@ -238,7 +239,7 @@ def _on_kcan_toggle(state):
     from openpilot.common.params import Params
     Params().remove(_KCAN_KEY)
   except Exception:
-    pass
+    _kcan_revert(True)   # the key (and 100 kbit/s) stays: do not leave the switch showing OFF
 
 
 def on_vehicle_settings(items, CP):
