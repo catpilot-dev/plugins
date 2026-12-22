@@ -49,7 +49,7 @@ def test_short_traverse_through_mid_gap_contributes_no_samples():
 def test_not_ok_resets_the_sign_hold():
   L = ContactLearner()
   feed(L, 77.6, +0.8, 15)
-  L.observe(77.6, +0.8, 0.0, False)                 # hands on / inactive
+  L.observe(77.6, +0.8, 0.0, False)                 # not ok: pressed / inactive
   feed(L, 77.6, +0.8, HOLD)
   assert L._buf[0] == []
   feed(L, 77.6, +0.8, 1)                            # 0.2 s held: counts

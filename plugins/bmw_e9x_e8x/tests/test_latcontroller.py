@@ -31,11 +31,6 @@ _PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PLUGIN_DIR not in sys.path:
   sys.path.insert(0, _PLUGIN_DIR)
 
-# The shared-plugins-dir sys.path fix (for bmw.latcontroller's module-scope
-# `from config import read_plugin_param`) now lives in test_helpers.py, which
-# every file in this directory that loads bmw.latcontroller already imports
-# — see the comment there (review fix, Minor 10: a fix scoped to only this
-# file left test_hooks.py broken when run in isolation).
 from test_helpers import install_all_mocks
 
 
@@ -230,21 +225,6 @@ class TestNonCancelPaths:
     _call_update(lac, 0.001, v_ego=v)
     assert state['action'] not in _CANCELS
 
-# ============================================================
-# Persistent-lean escape (2026-08-14, route 3f8 on-car verdict). The entry
-# gap (0.001, 0.0015) rejects symmetric noise but also hid a constant
-# road-crown pull (left-hug, slow correction). A second leave-rest condition
-# on the SLOW error bounds the lean latency: escape when the 2 s EMA of
-# delta_err exceeds HOLD_EMA_ESCAPE = 0.0012 (strict >).
-#
-# One _call_update == one deviceMotion tick, so the EMA alpha per call is
-# DT_DEVICE_MOTION / HOLD_EMA_TAU = 0.05 / 2.0 = 0.025. A constant bias E reaches
-# 0.0012 after n ticks where E*(1 - 0.975^n) > 0.0012 -- E=0.0014 needs ~78
-# ticks (~3.9 s), E=0.0012 never (converges from below). The pre-existing
-# hysteresis tests above drive <= 4 ticks, far from any of this.
-# ============================================================
-
-_EMA_ESCAPE = 0.0012   # == HOLD_EMA_ESCAPE in latcontroller.py
 
 # ============================================================
 # STEP_MAX speed schedule (route 39b seg 18, 2026-07-09 — user safety call)
@@ -512,18 +492,9 @@ class TestLkaSpeedBlend:
     assert got == pytest.approx(self.TORQUE - step, abs=1e-6), got
 
 
-def _kappa_for_delta_err(kappa_des, delta_err, L=2.66):
-  """κ_meas that makes δ_err come out exactly `delta_err`.
+class TestRelaxDwellBlend:
+  """Relax-dwell length over [LKA_MAX_V, LKA_BLEND_V]: 0 at 30 km/h, full from 43 km/h."""
 
-  δ_err = atan(κ_des·L) − atan(κ_meas·L), so invert the second atan. Solving
-  it rather than approximating κ_des − δ_err/L matters here: the band is
-  0.0012 rad wide and at the intersection operating point
-  (κ ≈ 0.1) the atan is well off its linear region.
-  """
-  return math.tan(math.atan(kappa_des * L) - delta_err) / L
-
-
-  # --- relax dwell length across the band ---
   def _max_dwell(self, monkeypatch, v, cap=40):
     """Longest dwell the bridge will sustain at speed v, in ticks (0 = it can
     never form). Probed rather than read off RELAX_DWELL_TICKS, which is a
@@ -565,7 +536,7 @@ def _kappa_for_delta_err(kappa_des, delta_err, L=2.66):
 
 
 class TestStepMaxSpeedSchedule:
-  """`step_max = interp(vEgo, STEP_MAX_V=[15, 28], STEP_MAX_BP=[0.10, 0.05])`.
+  """`step_max = interp(v, STEP_MAX_V=[15, 28], STEP_MAX_BP=[0.10, 0.05])`.
 
   Route 39b seg 18 (2026-07-09): a slight highway left produced sudden
   back-and-forth wheel motion. The user's ruling was that aggressive
@@ -579,7 +550,7 @@ class TestStepMaxSpeedSchedule:
   controller run). With measured = 0 and desired = -0.02:
 
       delta_err = delta_des = atan(-0.02 * 2.66)     = -0.0531489 rad
-      kappa_scale = interp(0.02, [0.001, 0.01, 0.02], [1.0, 2.5, 3.0]) = 3.0
+      kappa_scale = interp(0.02, [0.001, 0.01, 0.02], [1.5, 2.5, 3.0]) = 3.0
       target_nm  = 1.0 * 3.0 * v^2 * delta_err        (T_CAP_SLOPE_BASE = 1.0)
       t_cap_nm   = min(12, 2.0 + 3.0 * v^2 * 0.0531489)
 
@@ -744,10 +715,11 @@ class TestLaneChangeYawPredictor:
 
 
 class TestControllerHorizonDecoupled:
-  """2026-10-12: CP.steerActuatorDelay 0.4 -> 0.7 so modeld plans for the
-  measured straight-line loop delay (target -> yaw 0.90-1.0 s on routes
-  4d4/4d5 vs the 0.65 s action point). The controller's own timing must NOT
-  follow: its cadence and ramp spread stay on the field-tuned 0.65 s horizon.
+  """The controller's own timing must NOT follow lat_delay: its cadence and ramp
+  spread stay on the field-tuned 0.65 s horizon. Written when
+  CP.steerActuatorDelay was tried at 0.7 (2026-10-12, route 4d9; back at 0.4
+  since) to plan for the measured straight-line loop delay (target -> yaw
+  0.90-1.0 s on routes 4d4/4d5 vs the 0.65 s action point).
   A 0.95 s horizon would stretch the cadence to ~500 ms (more lag - the 4d8
   lesson)."""
 
@@ -830,15 +802,15 @@ class TestRetiredMechanisms:
 
 # ============================================================
 # LKA low-speed reference (2026-08-16). Below 30 km/h (lateral now runs to
-# standstill in LKA mode) the torque parameters keep 8.5 m/s as their
-# reference — but the MEASUREMENT must not: kappa_meas = yawRate / v_true,
-# else the loop settles at kappa_des * (8.5 / v_true) and cuts inside
-# low-speed turns (~2x over-curvature at 15 km/h).
+# standstill in LKA mode) the torque parameters reference max(v_true,
+# V_GAIN_FLOOR = 2.778 m/s) — but the MEASUREMENT must not:
+# kappa_meas = yawRate / v_true, else the loop settles at kappa_des * (floor / v_true) and cuts inside
+# low-speed turns (~2x over-curvature at 15 km/h with the first floor, 8.5 m/s).
 # ============================================================
 
 class TestLowSpeedLkaReference:
   def test_kappa_meas_uses_true_speed_below_30kph(self, monkeypatch):
-    """kappa_meas divides yawRate by TRUE speed, not the 8.5 m/s gain floor."""
+    """kappa_meas divides yawRate by TRUE speed, not the floored gain reference speed."""
     lac, fake_sm, mod, state = _make_controller(monkeypatch)
     _set_measured(fake_sm, 5.0, 0.02)   # 18 km/h intersection turn
     _call_update(lac, 0.02, v_ego=5.0)
@@ -918,7 +890,7 @@ class TestLowSpeedGainFloor:
 
 # ============================================================
 # Direct Tracking decision path (spec §2/§4): the only law. No rest state; P
-# sign reversals pass the noise guard; the hold-floor in curves is kept.
+# sign reversals pass the noise guard; there is no hold-floor in curves.
 # ============================================================
 
 
@@ -1289,7 +1261,7 @@ class TestDirectTracking:
     _call_update(lac, 0.0, v_ego=25.0, gap_deg=77.6, steer_rate=0.3)
     assert calls[-1] == (77.6, pytest.approx(0.6), 0.3, True)
     _call_update(lac, 0.0, v_ego=25.0, gap_deg=77.6, pressed=True)
-    assert calls[-1][3] is False                # hands on: no sample
+    assert calls[-1][3] is False                # LC button / gas: no sample
     _call_update(lac, 0.0, v_ego=25.0, active=False, gap_deg=77.6)
     assert calls[-1][3] is False                # inactive: no sample
 
@@ -1402,9 +1374,10 @@ class TestDirectTracking:
 
 
   def test_driver_override_mid_takeup_resets_and_resumes_ramp(self, monkeypatch):
-    """Review fix 2 (Focus 3, override half): steeringPressed while still
-    active ends the take-up (driver-driven SZL motion must not hand over
-    against the driver); the held ramp resumes from the take-up level."""
+    """Review fix 2 (Focus 3, override half): steeringPressed (LC button or
+    gas; hands on the wheel are not detected) while still active ends the
+    take-up (SZL motion the driver may cause must not confirm a contact); the
+    held ramp resumes from the take-up level."""
     from bmw.takeup import TAKEUP_NM
     lac, fake_sm, mod, state, _ = self._start_takeup(monkeypatch)
     tu = TAKEUP_NM / 12.0

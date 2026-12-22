@@ -1,4 +1,4 @@
-"""BMW E9x/E8x lateral controller — Direct Tracking of the model's desired curvature.
+"""BMW E9x/E8x lateral controller — Direct Tracking of controlsd's desired curvature.
 
 Hook target for controls.lat_controller_init (plugin.json): always patches
 lac.update with this controller. Reference doc: LATERAL_CONTROLLER.md (current
@@ -15,8 +15,8 @@ Every CONTROL_HORIZON_S/2 a decision takes the demand through t_cap, relax-dwell
 guard and STEP_MAX, and the torque ramps to it over the next half horizon; the
 free-play take-up closes the servo lash on each change of push direction.
 
-Lateral acceleration is bounded by speedlimitd through v, never by draining
-torque here: this controller tracks the commanded curvature and never gives
+Lateral acceleration is bounded by speedlimitd through v and by controlsd's
+clip_curvature on the reference, never by draining torque here: this controller tracks the commanded curvature and never gives
 up in a turn (routes 326, 385, 2ba, 3ce, 3cf: every mid-turn drain ran the car
 wide). The P law reversing on overshoot is the correction.
 
@@ -122,8 +122,8 @@ CF_MAX_NM = 2.0            # cap (Nm); t_cap and STEER_MAX still apply
 
 # Direct Tracking (docs/superpowers/specs/2026-10-18-bmw-direct-tracking-
 # design.md) is the only law: no rest state, sign-guarded reversals, free-play
-# take-up. It tracks controlsd's desired_curvature (the raw model curvature) and
-# installs unconditionally: it depends on no other plugin.
+# take-up. It tracks controlsd's desired_curvature (the model's, after controlsd's
+# clip_curvature) and installs unconditionally: it depends on no other plugin.
 
 
 def on_lat_controller_init(result, lac, CP):
@@ -158,7 +158,7 @@ def on_lat_controller_init(result, lac, CP):
   # Decision cadence (deviceMotion ticks) and CAN-rate ramp spread: both are half
   # of CONTROL_HORIZON_S, so two decision-and-ramp cycles fit one horizon and
   # each ramp completes as the next decision lands (6 ticks = 30 CAN frames =
-  # 300 ms: >= 2.5 tau of the rack's ~130 ms response, so the plant has
+  # 300 ms: ~2.3 tau of the rack's ~130 ms response, so the plant has
   # answered the previous step). Panda enforces wire-rate.
   DT_DEVICE_MOTION = 0.05                   # one deviceMotion tick (s)
   DT_CAN_TICK = 0.01                        # one CAN tick at 100 Hz (s)
@@ -184,7 +184,7 @@ def on_lat_controller_init(result, lac, CP):
   # Per-decision torque step cap (frac): human-style gradual steering, 1.2 Nm
   # per decision up to 54 km/h (~4 Nm/s) tapering to 0.6 Nm at 100 km/h, where
   # lane margin is consumed faster (routes 385 seg 27, 39b seg 18).
-  STEP_MAX_V  = [15.0, 28.0]     # vEgo breakpoints (m/s)
+  STEP_MAX_V  = [15.0, 28.0]     # gain reference speed breakpoints (m/s)
   STEP_MAX_BP = [0.10, 0.05]     # per-decision torque step cap (frac)
   # During a lane change the cap is the flat low-speed value at every speed:
   # the manoeuvre is planned and the model commits to it, and on the taper the
@@ -244,7 +244,7 @@ def on_lat_controller_init(result, lac, CP):
     'ramp_step': 0.0,          # per-frame torque increment = (target − torque) / spread_frames
     'ramp_frames': 0,          # CAN frames left in current ramp
     'tick_count': ACTION_CADENCE_TICKS,  # deviceMotion ticks since the last decision; primed so the first tick decides
-    'action': 'init',          # debug: ramp / relax_dwell / idle / take_up
+    'action': 'init',          # debug: init / ramp / relax_dwell / idle / take_up
     'delta_err': 0.0,          # debug: front-wheel-angle error (rad), what controller acts on
     'lat_pub': None,
     'desired': 0.0, 'measured': 0.0,
@@ -316,8 +316,8 @@ def on_lat_controller_init(result, lac, CP):
     # deviceMotion tick (20 Hz): measured and desired every tick, a decision
     # every ACTION_CADENCE_TICKS. CAN tick (100 Hz): ramp.
     if motion_updated:
-      # No filtering here: desired_curvature is the raw model desired curvature
-      # from controlsd. This controller tracks it faithfully.
+      # No filtering here: desired_curvature is the model's, after controlsd's
+      # clip_curvature. This controller tracks it faithfully.
       state['desired'] = float(desired_curvature)
 
       # Two speeds (user ruling): v_true divides the yaw rate — kappa_meas must
@@ -487,9 +487,9 @@ def on_lat_controller_init(result, lac, CP):
     # the remaining ramp re-aims at target_frac from that level.
     _ramp_held = False
     tu = state['takeup']
-    # Driver override: end the take-up and resume the held ramp (as on
-    # handover) — driver-driven SZL motion must not confirm a contact and
-    # hand over against the driver. No new take-up fires while pressed.
+    # Pressed (LC button or gas, never hands on the wheel: carstate.py): end the
+    # take-up and resume the held ramp (as on handover) — SZL motion the driver
+    # may be causing must not confirm a contact. No new take-up fires while pressed.
     if tu.state == 'taking_up' and _pressed:
       tu.reset()
       if state['ramp_frames'] > 0:
@@ -588,7 +588,7 @@ def on_lat_controller_init(result, lac, CP):
           'tu_fires': int(state['takeup'].fires),             # cumulative take-ups
           'tu_ms': float(state['takeup'].last_ms),            # last take-up duration
           'tu_timeouts': int(state['takeup'].timeouts),       # cumulative take-ups ended by TAKEUP_TIMEOUT_S
-          'tu_guarded': int(state['guard'].suppressed),       # cumulative reversals held at 0 by the noise guard
+          'tu_guarded': int(state['guard'].suppressed),       # cumulative decisions held at 0 by the noise guard
           'kappa_pred': float(state['kappa_pred']),            # yaw predictor, added to measured in the P law (1/m)
           'damp_level': int(state['damp_level']),             # Lateral Damping selector level latched at engagement (0 = Off)
           'damp_td': float(state['damp_td']),                  # its effective derivative time (s)

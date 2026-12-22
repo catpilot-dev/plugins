@@ -2,7 +2,10 @@
 
 This document is the canonical reference for the lateral controller registered by `bmw/latcontroller.py::on_lat_controller_init` (hook: `controls.lat_controller_init`). It describes **what** the controller does, **why** it's shaped this way for the BMW hydraulic rack, **how** the single-knob timing design propagates, and **what was tried and rejected**. Future maintainers should be able to retune without re-litigating the failed experiments.
 
-## Current law (2026-10-20)
+## Current law
+
+Direct Tracking, the only law since 2026-10-20; last changed 2026-12-22 (damping gate
+lowered, reference smoothing retired).
 
 `bmw/latcontroller.py` always installs Direct Tracking as `lac.update`; it
 depends on no other plugin (the reference-smoothing plugin and its readiness
@@ -10,9 +13,13 @@ gate, ruling R10, were retired 2026-12-22). The exact field set of the
 `bmw_lat_control` telemetry is in §9; the code map in §13. Everything below the
 **History** heading is the dated record of how the law got here.
 
-**Signal path.** The reference is controlsd's `desired_curvature`: the raw model
-desired curvature, with no plugin conditioning it. The controller tracks that
-reference with no filtering of its own.
+**Signal path.** The reference is controlsd's `desired_curvature`: the model's
+desired curvature after controlsd's own `clip_curvature`, with no plugin
+conditioning it. `clip_curvature` (openpilot `drive_helpers.py`) limits its rate to
+5 m/s³ of lateral jerk, its size to 3.0 m/s² of lateral acceleration (plus a road-roll
+term) and to 0.2 1/m. Inside those limits the reference is the raw model value; above
+them the reference itself is cut and the car runs wider than the model asked. The
+controller tracks that reference with no filtering of its own.
 
 **Error and gain** (rear-axle bicycle model, `L = CP.wheelbase`):
 
@@ -86,9 +93,15 @@ retired 2026-11-11; its history entry stays in §12.
 `tests/test_takeup.py`; a differential replay against the previous build is the
 proof for every refactor that claims no behaviour change.
 
-**Rollback.** `CF_GAIN = 0` switches the feed-forward off inside this law (P
-alone, no curve hold-floor) — a law no drive has run. The driven baseline is
-`dev` @ 2df1b63 (4ec's law plus the audit); roll back by redeploying it.
+**Rollback.** The build before the reference smoothing was retired is plugins
+189f173 with catpilot ca1cb1a421. Restoring it also needs its `lane_keeping` `data/`
+settings: that build smooths the reference unless `LaneKeepArcSmoothTest` is exactly
+`0`, so a missing file means Arc ON. Builds from before the openpilot 1.0 rebase cannot
+be redeployed on 1.0: their manifest stops at openpilot 0.11.99, so the registry
+rejects the whole BMW plugin, car interface included. That includes `dev` @ 2df1b63,
+the driven baseline of 2026-10-20 that older History entries name. `CF_GAIN = 0`
+switches the feed-forward off inside this law (P alone, no curve hold-floor) — a law no
+drive has run.
 
 ---
 
@@ -1205,14 +1218,14 @@ Published each deviceMotion tick. The exact field set is pinned by
 
 | field | meaning |
 |---|---|
-| `desired` | κ_ref the controller tracks (controlsd's `desired_curvature`, the raw model desired curvature, 1/m) |
+| `desired` | κ_ref the controller tracks (controlsd's `desired_curvature`: the model's, after `clip_curvature`, 1/m) |
 | `measured` | κ_meas = deviceMotion yaw rate / v_true (1/m) |
 | `err` | κ_ref − κ_meas (debug) |
 | `delta_err` | front-wheel angle error (rad) — what the P law acts on |
 | `target_frac` | the decision's target torque fraction (−1..1), after guard, STEP_MAX and caps |
 | `ramp_step` | per-CAN-tick torque increment |
 | `ramp_frames` | CAN frames remaining in the current ramp |
-| `action` | `ramp` / `relax_dwell` / `take_up` / `idle` (§8) |
+| `action` | `init` (before the first decision) / `ramp` / `relax_dwell` / `take_up` / `idle` (§8) |
 | `torque` | commanded torque fraction (−1..1) |
 | `output` | clipped torque fraction returned to controlsd (0 while inactive) |
 | `vEgo` | CS.vEgo |
@@ -1223,16 +1236,16 @@ Published each deviceMotion tick. The exact field set is pinned by
 | `angle` | steering wheel angle (deg, + = LEFT) |
 | `servo_gap` | column − servo angle (deg): slack / windup |
 | `steer_rate` | steering rate (deg/s) |
-| `pressed` | steeringPressed |
+| `pressed` | `steeringPressed`: on this car the lane-change (voice) button OR the gas pedal (`bmw/carstate.py`). Hands on the wheel are not detected |
 | `lat_delay` | as given by controlsd (s) |
 | `tu_state` | `right` / `left` (seated) / `taking_up` / `unknown` |
 | `c_right`, `c_left` | learned contacts (deg); 0.0 = not known yet this drive |
 | `tu_fires`, `tu_ms`, `tu_timeouts` | cumulative take-ups, last duration, cumulative timeouts |
-| `tu_guarded` | cumulative reversals held at 0 by the noise guard |
+| `tu_guarded` | cumulative decisions held at 0 by the noise guard (one flickering reversal can count several times) |
 | `kappa_pred` | yaw-predictor curvature added to `measured` in the P law (1/m); 0 outside lane changes |
 | `damp_level`, `damp_td` | Lateral Damping level (0 = Off) latched at the engagement edge, and its effective derivative time (s) |
-| `d_nm` | Lateral Damping torque in the demand (Nm); 0 at level 0, in lane changes and below the LKA band |
-| `omega_fw_f` | low-passed front-wheel angle rate (rad/s, + = right); 0 at level 0 |
+| `d_nm` | Lateral Damping torque in the demand (Nm); 0 at level 0, in lane changes, while `pressed`, below the LKA band and with the gate shut (`damp_gate` 0) |
+| `omega_fw_f` | low-passed front-wheel angle rate (rad/s, + = right); 0 at level 0 and while `pressed` |
 | `damp_gate` | curvature-gate scale on `d_nm`, 0..1 (`interp(damp_kappa_g, DAMP_GATE_KAPPA, [0, 1])`); 0.0 at level 0, 1.0 when ungated (`damp_gated` False) |
 | `damp_kappa_g` | gate input: low-pass (`DAMP_GATE_TAU_S`) of `abs(desired)` (1/m), also tracked at level 0 |
 | `damp_gated` | hidden switch `data/LateralDampingGate` latched at the engagement edge (False = `'0'` = ungated) |
@@ -1243,9 +1256,9 @@ Multiply `output` or `torque` by `STEER_MAX = 12 Nm` for Nm.
 
 ## 10. Constraints baked into the design
 
-- **Vision-only stack**: catpilot has no HD-map, lidar, radar fusion, or IMU-fusion for κ. All correction must come from `modelV2` outputs. Don't propose external-sensor escape hatches for vision-noise problems.
-- **No reference conditioning**: nothing is registered on `controls.curvature_correction`; this controller gets the raw model desired curvature. This `latcontroller` is a faithful tracker with no noise reasoning of its own on the reference.
-- **lagd never converges for BMW**: `lateralDelay.lateralDelay` is permanently pinned at `SAD + 0.2` because lagd correlates on latcontrol_torque telemetry our controller doesn't produce. `SAD` is the effective knob — not a hint to be overridden.
+- **Vision-only reference**: catpilot has no HD-map, lidar, radar fusion, or IMU-fusion for the reference curvature κ_ref. Any correction of the reference must come from `modelV2` outputs. (The measured curvature κ_meas is not vision: it is the deviceMotion yaw rate over speed.) Don't propose external-sensor escape hatches for vision-noise problems.
+- **No reference conditioning**: nothing is registered on `controls.curvature_correction`; this controller gets the model's desired curvature after controlsd's `clip_curvature` (**Current law**, *Signal path*). This `latcontroller` is a faithful tracker with no noise reasoning of its own on the reference.
+- **lagd has not converged on this car**: `lateralDelay.lateralDelay` has stayed at its initial value `SAD + 0.2` (`SAD` = `CP.steerActuatorDelay`, 0.4): `lat_delay` was 0.600 s in every sample of routes 5cb, 5e7, 5e9 and 5eb. That is an observation, not a guarantee. lagd correlates `controlsState.desiredCurvature`·v² with the deviceMotion yaw rate·v, both of which exist on this car, and a converged estimate would be used, clamped to 0.15–0.65 s. Why it does not converge is not established. While it does not, `SAD` is the effective knob for modeld's look-ahead.
 - **BMW hydraulic rack**: stiction holds δ at zero torque near centre, no self-centering there. Below ~0.3 m/s² of lateral acceleration no steady torque is needed; above it curves need steady torque (routes 4e9–4ec, 440 steady windows: ~1.5 Nm per m/s² beyond ~0.25) — see the 2026-10-20 curve-feed-forward design.
 
 ---
@@ -1279,8 +1292,8 @@ failure mode appears.
   `CP.steerActuatorDelay` in `bmw/interface.py`, a separate knob.
 
 ### To suppress more wobble at near-straight:
-- The reference is the raw model desired curvature, so its wobble comes from the
-  driving model. This controller has no near-straight knob of its own beyond its
+- The reference is the model's desired curvature, unsmoothed, so its wobble comes
+  from the driving model. This controller has no near-straight knob of its own beyond its
   straight gain `T_CAP_SCALE_BP[0]`.
 
 ### If straights feel less smooth than today:
@@ -1304,8 +1317,10 @@ failure mode appears.
 
 ### If lateral acceleration feels too high in curves:
 - Not a lateral-controller tuning problem (2026-07-28). The controller tracks
-  the commanded curvature and does not limit `a_y`. Lower the curve-speed
-  target in **speedlimitd** — it owns `vEgo`, hence `a_y = v²·κ`.
+  the commanded curvature and does not limit `a_y` itself. Lower the curve-speed
+  target in **speedlimitd** — it owns `vEgo`, hence `a_y = v²·κ`. Upstream of this
+  controller, controlsd's `clip_curvature` caps the reference at 3.0 m/s² (plus the
+  roll term): a limit on the path, not a comfort knob.
 
 ### To add a switch that applies mid-drive:
 - A knob read once at each engagement (the pattern the retired
@@ -1359,9 +1374,9 @@ failure mode appears.
 
 | section | where | content |
 |---|---|---|
-| Module constants | top of file | `V_GAIN_FLOOR`, LKA band, `CONTROL_HORIZON_S`, `CF_*` + `curve_ff_nm` |
+| Module constants and helpers | top of file | `V_GAIN_FLOOR` + `gain_reference_speed`, LKA band, `DAMP_LEVELS`, `DAMP_GATE_*`, `_damping_level`, `_damping_gated`, `CONTROL_HORIZON_S`, `CF_*` + `curve_ff_nm` |
 | `on_lat_controller_init` | module | cadence/gain/step/dwell constants, the state dict, `update` closure |
-| Engagement edge | top of `update()` | guard reset, Lateral Damping level latch; inactive zeroes torque/target/ramp |
+| Engagement edge | top of `update()` | guard reset, Lateral Damping level and gate-switch latch, `kappa_g` seed, rate-filter restart; inactive zeroes torque/target/ramp |
 | deviceMotion tick | `update()` | reference, speeds, `delta_err`, `kappa_scale`, `a_ref`/`ff_nm`, `demand_nm`, Lateral Damping `d_nm`, guard observe, relax-dwell |
 | Decision | `update()`, every `ACTION_CADENCE_TICKS` while active | demand → `t_cap` → dwell bridge → guard → `STEP_MAX` |
 | Contact learning, take-up | `update()`, every CAN tick | `ContactLearner.observe`, `FreePlayTakeUp.step`, handover |
@@ -1392,18 +1407,21 @@ ev = list(log.Event.read_multiple_bytes(zstandard.ZstdDecompressor().decompress(
 ```
 
 Key metrics to compute per route:
-- **Reference wobble**: sign-flips per second of `desired` in `bmw_lat_control` (the raw model desired curvature).
+- **Reference wobble**: sign-flips per second of `desired` in `bmw_lat_control` (the model's desired curvature, unsmoothed).
 - **Lane offset**: from `modelV2.laneLines[1].y[0]` and `modelV2.laneLines[2].y[0]` averaged.
 - **δ_err at lane-change end**: `delta_err` at the moment laneChangeState flips back to `off`.
 - **`post_tq_max`**: peak `|output·STEER_MAX|` in the 1.5 s after each lane change ends.
 
-Baselines: the most recent History entries carry the numbers for the current
-law (2026-11-09: routes 530–534). Figures in entries dated before 2026-10-20
-were measured on earlier laws.
+Baselines: there are none yet for the law as it stands. The newest full set in
+History (2026-11-09: routes 530–534) has today's gains, but was driven on the smoothed
+reference (retired 2026-12-22) and before Lateral Damping, so its reference wobble
+and straight sway are not directly comparable with a drive today. Figures in
+entries dated before 2026-10-20 were measured on earlier laws.
 
 > **Design law (user, 2026-07-28): the lateral controller never gives up in
 > curves.** A last-resort measured-a_y backstop (fire only >3.0 m/s² sustained
 > with into-turn torque) was recommended by the removal review and DECLINED —
 > the review's analysis is preserved in the project records should a future
-> incident reopen the question. a_y responsibility rests entirely with
-> speedlimitd's curve capping + panda torque bounds + driver supervision.
+> incident reopen the question. a_y responsibility rests with speedlimitd's
+> curve capping, controlsd's `clip_curvature` on the reference, the panda torque
+> bounds and driver supervision — never with this controller.

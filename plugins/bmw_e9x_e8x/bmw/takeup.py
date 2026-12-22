@@ -1,4 +1,5 @@
-"""Direct Tracking support: servo-column contact learning.
+"""Direct Tracking support: servo-column contact learning (ContactLearner), the
+reversal noise guard (SignGuard) and the free-play take-up (FreePlayTakeUp).
 
 Design: docs/superpowers/specs/2026-10-18-bmw-direct-tracking-design.md.
 
