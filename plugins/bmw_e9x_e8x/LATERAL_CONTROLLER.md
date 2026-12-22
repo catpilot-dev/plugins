@@ -56,7 +56,7 @@ ramp are 0, so every engagement ramps from 0.
 | `LANE_CHANGE_STATES` | laneChangeStarting, laneChangeFinishing | `drivingModelData.meta` states with the flat 0.10 step cap (2026-11-02) |
 | `LKA_MAX_V`, `LKA_BLEND_V`, `UNWIND_STEP_GAIN` | 8.5, 12.0 m/s, 3.0 | LKA regime blend band (dwell length, unwind boost) |
 | `GUARD_PERSIST_S`, `TAKEUP_NM`, `TAKEUP_TIMEOUT_S` | 0.15 s, 0.35 Nm, 0.4 s | noise guard, take-up (bmw/takeup.py) |
-| `DAMP_GATE_KAPPA`, `DAMP_GATE_TAU_S` | [0.00075, 0.00125] 1/m, 1.0 s | Lateral Damping curvature gate (2026-12-19): gate 0 up to k0, 1 from k1, on the low-passed `abs(desired)` |
+| `DAMP_GATE_KAPPA`, `DAMP_GATE_TAU_S` | [0.0005, 0.001] 1/m, 1.0 s | Lateral Damping curvature gate (2026-12-19; lowered 2026-12-22 from [0.00075, 0.00125] after rev 4 drives: fast in-curve releases on gentle bends with the gate shut): gate 0 up to k0, 1 from k1, on the low-passed `abs(desired)` |
 | `DAMP_TD_MAX`, `DAMP_LEVELS`, `DAMP_TAU_S` | 0.20 s, (0, 0.25, 0.5, 1.0), 0.15 s | Lateral Damping (2026-12-16): derivative time of the High level (largest sim-safe value), the Off / Low / Medium / High fractions of it, wheel-rate low-pass |
 
 **Lateral Damping** (2026-12-16, default Off): Driving-panel selector Off / Low / Medium / High, file

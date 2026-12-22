@@ -65,8 +65,9 @@ DAMP_LEVELS = (0.0, 0.25, 0.5, 1.0)
 # scaled by damp_gate = interp(kappa_g, DAMP_GATE_KAPPA, [0, 1]), kappa_g = low-pass (time constant DAMP_GATE_TAU_S, s)
 # of |desired curvature| (1/m). Damping at any level > 0 stays off on straights (Off-level straight accuracy: the rev 3
 # logs put High's sway penalty below ~0.75e-3 and its benefit in the mild-to-tight curves) and is full from the upper
-# breakpoint on. Both numbers are the Task 0 (log occupancy / per-bin effect table) result.
-DAMP_GATE_KAPPA = [0.00075, 0.00125]     # [k0, k1] (1/m): gate 0 at kappa_g <= k0, 1 at kappa_g >= k1, linear between
+# breakpoint on. Task 0 set [0.75e-3, 1.25e-3]; lowered 2026-12-22 to [0.5e-3, 1.0e-3] (user, after rev 4 drives 5e9/5eb:
+# a third of the fast in-curve wheel releases came on gentle bends with the gate shut; ramp width kept at 0.5e-3).
+DAMP_GATE_KAPPA = [0.0005, 0.001]     # [k0, k1] (1/m): gate 0 at kappa_g <= k0, 1 at kappa_g >= k1, linear between
 DAMP_GATE_TAU_S = 1.0                    # low-pass of |desired| (s); holds through S-bends, ~1 s memory after a lane change
 
 
