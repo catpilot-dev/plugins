@@ -14,7 +14,6 @@ device.
 |--------|----------------------|
 | `bmw_e9x_e8x` | Makes BMW E9x/E8x cars (E82/E90 family) drivable with catpilot: cruise control, steering, lane changes — no factory driver-assist needed |
 | `speedlimitd` | Watches the speed limit for you — from offline OpenStreetMap data (optional toggle) and what the camera sees (lane count, road type) — and slows the car for sharp curves and highway ramps |
-| `lane_keeping` | Smooths the model's curvature reference (an arc through its planned path ahead) for the vehicle's lateral controller |
 
 ### On the screen
 
@@ -39,9 +38,8 @@ device.
 - Feature-level switches live in their own panels: for example, the
   **Driving** panel has the BMW steering toggles, and the **Software**
   panel hosts the model selector.
-- A few plugins are marked *enforced* because the car depends on them
-  (for example `lane_keeping` on BMW, whose lateral controller tracks its
-  reference) — those stay on.
+- A few plugins are marked *enforced* because the device depends on them
+  (for example `c3_compat` on a comma three) — those stay on.
 
 ## Updating
 
@@ -53,7 +51,7 @@ brings the matching plugins with it.
 Every plugin has its own `README.md` inside
 [`plugins/`](plugins/) explaining what it does in more detail; the more
 technical ones also carry design docs (for example
-[`lane_keeping/DESIGN.md`](plugins/lane_keeping/DESIGN.md)).
+[`c3_compat/DESIGN.md`](plugins/c3_compat/DESIGN.md)).
 
 Want to build a plugin or understand the framework? Start with
 [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).

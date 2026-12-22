@@ -18,8 +18,6 @@ Harness notes:
     seed state['torque'] directly (bypassing the ramp) to control the
     torque/measured sign relationship precisely, and read back
     state['action'] / state['target_frac'] afterward.
-  - The controller patches lac.update only when plugins.lane_keeping.register
-    is loaded with HOOK_READY (ruling R10); mock_deps installs that stub.
 """
 import math
 import os
@@ -41,14 +39,9 @@ if _PLUGIN_DIR not in sys.path:
 from test_helpers import install_all_mocks
 
 
-_LK_REGISTER = 'plugins.lane_keeping.register'
-
-
 @pytest.fixture(autouse=True)
 def mock_deps(monkeypatch):
   install_all_mocks(monkeypatch)
-  # The controller patches lac.update only with lane_keeping loaded (ruling R10).
-  monkeypatch.setitem(sys.modules, _LK_REGISTER, SimpleNamespace(HOOK_READY=True))
 
 
 class FakeSubMaster:
@@ -969,24 +962,21 @@ class TestDirectTracking:
     _call_update(lac, 0.0, v_ego=v, active=True)
     return lac, fake_sm, mod, state
 
-  def test_no_lane_keeping_means_stock_controller(self, monkeypatch):
-    """lane_keeping not loaded (disabled or failed): the hook does not patch
-    lac.update, so the stock lateral controller runs."""
-    monkeypatch.delitem(sys.modules, _LK_REGISTER)
+  def test_direct_installs_without_lane_keeping(self, monkeypatch):
+    """Direct Tracking is unconditional: it tracks controlsd's desired_curvature and depends on no other
+    plugin. Silently leaving the stock controller in place is the failure this pins."""
+    cloudlog = MagicMock()
+    monkeypatch.setitem(sys.modules, 'openpilot.common', SimpleNamespace())
+    monkeypatch.setitem(sys.modules, 'openpilot.common.swaglog', SimpleNamespace(cloudlog=cloudlog))
+    assert 'plugins.lane_keeping.register' not in sys.modules
     import bmw.latcontroller as mod
-    sentinel = object()
-    lac = SimpleNamespace(update=sentinel); result = SimpleNamespace()
+    stock = object()
+    lac = SimpleNamespace(update=stock); result = SimpleNamespace()
     out = mod.on_lat_controller_init(result, lac, SimpleNamespace(wheelbase=2.66, steerActuatorDelay=0.4))
-    assert lac.update is sentinel and out is result
-
-  def test_half_loaded_lane_keeping_means_stock_controller(self, monkeypatch):
-    """A module the registry left half-executed has no HOOK_READY: same."""
-    monkeypatch.setitem(sys.modules, _LK_REGISTER, SimpleNamespace())
-    import bmw.latcontroller as mod
-    sentinel = object()
-    lac = SimpleNamespace(update=sentinel); result = SimpleNamespace()
-    out = mod.on_lat_controller_init(result, lac, SimpleNamespace(wheelbase=2.66, steerActuatorDelay=0.4))
-    assert lac.update is sentinel and out is result
+    assert out is result
+    assert lac.update is not stock and callable(lac.update)
+    assert 'state' in lac.update.__code__.co_freevars   # Direct's own update closure
+    cloudlog.warning.assert_not_called()
 
   def test_disengage_zeroes_the_ramp_state(self, monkeypatch):
     """While lateral is inactive the law does not run on the state: disengaging

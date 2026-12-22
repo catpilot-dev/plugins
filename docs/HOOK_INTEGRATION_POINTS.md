@@ -19,7 +19,7 @@ call site exists but no current plugin registers on it.
 | Hook | File | Plugin | Signature |
 |------|------|--------|-----------|
 | `controls.lat_controller_init` | `openpilot/selfdrive/controls/controlsd.py` | bmw_e9x_e8x | `(None, LaC, CP) → None` (void, one-shot at init) |
-| `controls.curvature_correction` | `openpilot/selfdrive/controls/controlsd.py` | lane_keeping | `(curvature, model_v2, v_ego, lane_changing, lat_delay=) → curvature` |
+| `controls.curvature_correction` | `openpilot/selfdrive/controls/controlsd.py` | (available) | `(curvature, model_v2, v_ego, lane_changing, lat_delay=) → curvature` |
 | `controls.post_actuators` | `openpilot/selfdrive/controls/controlsd.py` | bmw_e9x_e8x | `(None, actuators, CS, long_plan) → None` (void) |
 | `car.cruise_initialized` | `openpilot/selfdrive/car/card.py` | bmw_e9x_e8x | `(None, v_cruise_helper, CS_prev) → None` (void) |
 | `car.post_fingerprint` | `openpilot/selfdrive/car/card.py` | bmw_e9x_e8x | `(None, CP, can_recv, can_send) → None` (void, result ignored). Runs once in `Car.__init__` after fingerprinting and before `FirmwareQueryDone`, while pandad still holds the panda in ELM327 safety (0x600–0x6FF 11-bit TX allowed). `can_recv(wait_for_one=False) -> list[list[CanData]]`, `can_send(list[CanData])`. Not called when `CI` is injected. bmw_e9x_e8x (`dtc_scan.on_post_fingerprint`) reads the BMW fault memories and runs a queued clear here; capped at 3.0 s, default off (`data/DtcScan`) |
@@ -33,8 +33,6 @@ call site exists but no current plugin registers on it.
 | Hook | File | Plugin | Signature |
 |------|------|--------|-----------|
 | `planner.v_cruise` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | speedlimitd | `(v_cruise, v_ego, sm) → v_cruise` |
-| `planner.e2e_accel` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | pace_lift | `(a_e2e, v_ego, v_cruise, a_cruise, sm) → a_e2e`. Ungated since 1.0: e2e is always a planner candidate (there is no experimental mode); runs after AccelBoost. A non-finite or non-numeric result is discarded |
-| `planner.accel_boost_enabled` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | pace_lift | `(True, sm) → bool`. Only an explicit `False` drops upstream's AccelBoost from the e2e candidate (pace_lift, so the two do not stack); anything else, a raising hook or no plugin leaves it on |
 | `planner.curve_speed_enabled` | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | speedlimitd | `(True, sm) → bool`. Only an explicit `False` drops upstream's CurveSpeed offset (speedlimitd owns curve speed while its Driving-panel toggle is ON and its daemon vouches for its caps); anything else leaves it on |
 
 ### Device Health
@@ -104,7 +102,7 @@ catpilot itself has no call site:
 
 | Hook | Dispatched by | Provider | Signature |
 |------|--------------|----------|-----------|
-| `ui.vehicle_settings` | ui_mod (Driving panel) | bmw_e9x_e8x, lane_keeping, speedlimitd | `(items, CP) → items` |
+| `ui.vehicle_settings` | ui_mod (Driving panel) | bmw_e9x_e8x, speedlimitd | `(items, CP) → items` |
 
 This is the pattern for car-specific settings: ui_mod owns the panel, car
 plugins contribute rows. speedlimitd contributes its brand-independent

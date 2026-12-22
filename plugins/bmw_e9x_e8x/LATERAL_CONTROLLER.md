@@ -4,16 +4,15 @@ This document is the canonical reference for the lateral controller registered b
 
 ## Current law (2026-10-20)
 
-`bmw/latcontroller.py` installs Direct Tracking as `lac.update` when the
-`lane_keeping` plugin is loaded (`HOOK_READY`); without it the stock lateral
-controller runs and a warning is logged. The exact field set of the
+`bmw/latcontroller.py` always installs Direct Tracking as `lac.update`; it
+depends on no other plugin (the reference-smoothing plugin and its readiness
+gate, ruling R10, were retired 2026-12-22). The exact field set of the
 `bmw_lat_control` telemetry is in §9; the code map in §13. Everything below the
 **History** heading is the dated record of how the law got here.
 
-**Signal path.** `lane_keeping` turns the model's curvature into the reference:
-an arc through the planned path 1.5–2.5 s ahead (by speed, pulled back to 1.5 s
-when a bend is coming), low-passed 0.15 s. The controller tracks that reference
-with no filtering of its own.
+**Signal path.** The reference is controlsd's `desired_curvature`: the raw model
+desired curvature, with no plugin conditioning it. The controller tracks that
+reference with no filtering of its own.
 
 **Error and gain** (rear-axle bicycle model, `L = CP.wheelbase`):
 
@@ -1206,7 +1205,7 @@ Published each deviceMotion tick. The exact field set is pinned by
 
 | field | meaning |
 |---|---|
-| `desired` | κ_ref the controller tracks (the lane_keeping Arc reference, 1/m) |
+| `desired` | κ_ref the controller tracks (controlsd's `desired_curvature`, the raw model desired curvature, 1/m) |
 | `measured` | κ_meas = deviceMotion yaw rate / v_true (1/m) |
 | `err` | κ_ref − κ_meas (debug) |
 | `delta_err` | front-wheel angle error (rad) — what the P law acts on |
@@ -1245,7 +1244,7 @@ Multiply `output` or `torque` by `STEER_MAX = 12 Nm` for Nm.
 ## 10. Constraints baked into the design
 
 - **Vision-only stack**: catpilot has no HD-map, lidar, radar fusion, or IMU-fusion for κ. All correction must come from `modelV2` outputs. Don't propose external-sensor escape hatches for vision-noise problems.
-- **Reference conditioning**: `lane_keeping` is registered on `controls.curvature_correction` — it hands this controller an arc through the model's planned path, low-passed. This `latcontroller` is a faithful tracker with no noise reasoning of its own; the controller requires the plugin (R10).
+- **No reference conditioning**: nothing is registered on `controls.curvature_correction`; this controller gets the raw model desired curvature. This `latcontroller` is a faithful tracker with no noise reasoning of its own on the reference.
 - **lagd never converges for BMW**: `lateralDelay.lateralDelay` is permanently pinned at `SAD + 0.2` because lagd correlates on latcontrol_torque telemetry our controller doesn't produce. `SAD` is the effective knob — not a hint to be overridden.
 - **BMW hydraulic rack**: stiction holds δ at zero torque near centre, no self-centering there. Below ~0.3 m/s² of lateral acceleration no steady torque is needed; above it curves need steady torque (routes 4e9–4ec, 440 steady windows: ~1.5 Nm per m/s² beyond ~0.25) — see the 2026-10-20 curve-feed-forward design.
 
@@ -1280,16 +1279,14 @@ failure mode appears.
   `CP.steerActuatorDelay` in `bmw/interface.py`, a separate knob.
 
 ### To suppress more wobble at near-straight:
-- The reference is conditioned in `lane_keeping`: the arc look-ahead schedule
-  (`ARC_H_SPEED_V` / `ARC_H_SPEED`, pulled back by `ARC_K_AHEAD_BP`) and the
-  low-pass `LaneKeepKappaFilterTau` (0.15 s). Longer removes more wander and
-  adds delay or early turn-in. This controller has no near-straight knob of its
-  own beyond its straight gain `T_CAP_SCALE_BP[0]`.
+- The reference is the raw model desired curvature, so its wobble comes from the
+  driving model. This controller has no near-straight knob of its own beyond its
+  straight gain `T_CAP_SCALE_BP[0]`.
 
 ### If straights feel less smooth than today:
-- Compare `kappa_ref` against `kappa_in` in the `lane_keeping` topic first (the
-  reference's share of the model wobble), then the noise guard's `tu_guarded`
-  rate and the take-ups per minute in `bmw_lat_control`.
+- Compare `desired` against `measured` in `bmw_lat_control` first (how much of
+  the wobble is already in the model's reference), then the noise guard's
+  `tu_guarded` rate and the take-ups per minute.
 
 ### If lane-change swings reappear:
 - The lane-change specifics here are the flat 0.10 step cap
@@ -1362,8 +1359,8 @@ failure mode appears.
 
 | section | where | content |
 |---|---|---|
-| Module constants | top of file | `V_GAIN_FLOOR`, LKA band, `CONTROL_HORIZON_S`, `CF_*` + `curve_ff_nm`, the lane_keeping readiness check (R10) |
-| `on_lat_controller_init` | module | R10 guard, cadence/gain/step/dwell constants, the state dict, `update` closure |
+| Module constants | top of file | `V_GAIN_FLOOR`, LKA band, `CONTROL_HORIZON_S`, `CF_*` + `curve_ff_nm` |
+| `on_lat_controller_init` | module | cadence/gain/step/dwell constants, the state dict, `update` closure |
 | Engagement edge | top of `update()` | guard reset, Lateral Damping level latch; inactive zeroes torque/target/ramp |
 | deviceMotion tick | `update()` | reference, speeds, `delta_err`, `kappa_scale`, `a_ref`/`ff_nm`, `demand_nm`, Lateral Damping `d_nm`, guard observe, relax-dwell |
 | Decision | `update()`, every `ACTION_CADENCE_TICKS` while active | demand → `t_cap` → dwell bridge → guard → `STEP_MAX` |
@@ -1395,7 +1392,7 @@ ev = list(log.Event.read_multiple_bytes(zstandard.ZstdDecompressor().decompress(
 ```
 
 Key metrics to compute per route:
-- **Reference-smoothing efficacy** (lives in `lane_keeping`): `kappa_in` vs `kappa_ref` sign-flips per second from the `lane_keeping` telemetry topic.
+- **Reference wobble**: sign-flips per second of `desired` in `bmw_lat_control` (the raw model desired curvature).
 - **Lane offset**: from `modelV2.laneLines[1].y[0]` and `modelV2.laneLines[2].y[0]` averaged.
 - **δ_err at lane-change end**: `delta_err` at the moment laneChangeState flips back to `off`.
 - **`post_tq_max`**: peak `|output·STEER_MAX|` in the 1.5 s after each lane change ends.

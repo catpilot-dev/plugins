@@ -1,7 +1,7 @@
 """speedlimitd's Curve Speed toggle against the real catpilot LongitudinalPlanner (openpilot 1.0).
 
-Upstream's CurveSpeed puts a negative offset on the e2e ask in a curve; planner.e2e_accel sees
-the ask right after it. These tests drive the real planner with speedlimitd's real hook to prove
+Upstream's CurveSpeed puts a negative offset on the e2e ask in a curve; planner.accel_boost.update
+is the next and last step on that ask. These tests drive the real planner with speedlimitd's real hook to prove
 the neutralisation is wired end to end and fails safe. Skipped without the catpilot tree.
 """
 import importlib.util
@@ -45,7 +45,7 @@ def env(tmp_path, monkeypatch):
 
 
 def e2e_ask(reg, curve=True):
-  """The e2e ask as it reaches planner.e2e_accel, i.e. after upstream's CurveSpeed offset."""
+  """The e2e ask as AccelBoost returns it (the planner's e2e candidate), i.e. after upstream's CurveSpeed offset."""
   CP = car.CarParams.new_message(openpilotLongitudinalControl=True, steerRatio=15.0, wheelbase=2.7,
                                  longitudinalActuatorDelay=0.2)
   planner = LongitudinalPlanner(CP, init_v=V_EGO, init_a=0.0)
@@ -58,7 +58,12 @@ def e2e_ask(reg, curve=True):
   m.velocity.x = [V_EGO] * N
   m.orientationRate.z = [0.2 if curve else 0.0] * N   # 20 m/s * 0.2 rad/s = 4 m/s^2 >= CurveSpeed's 2.8
   seen = []
-  reg.register('planner.e2e_accel', 'observer', lambda a, *args: seen.append(a) or a, 10)
+  upstream_update = planner.accel_boost.update
+
+  def observe(sm, e2e_in, curve_offset):
+    seen.append(upstream_update(sm, e2e_in, curve_offset))
+    return seen[-1]
+  planner.accel_boost.update = observe
   planner.update(sm)
   assert len(seen) == 1
   return seen[0], planner

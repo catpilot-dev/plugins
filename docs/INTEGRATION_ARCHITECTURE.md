@@ -32,13 +32,12 @@ Hooks-only plugins. No framework code, no overlays. Works on both C3 and RK3588 
 ```
 plugins/
   install.sh              # Deploy plugins to /data/plugins-runtime/; install cereal slots
-  install.d/              # Helpers sourced by install.sh (mapd_migration.sh)
+  install.d/              # Helpers sourced by install.sh (mapd_migration.sh, retire_plugins.sh, ...)
   plugins/
     config.py             # Shared path config; deployed to /data/plugins-runtime/config.py
     bmw_e9x_e8x/          # BMW E8x/E9x car interface (monkey-patch registration)
     bus_logger/           # Plugin bus capture for logging
     c3_compat/            # Comma 3 AGNOS compatibility (boot patches, venv_sync)
-    lane_keeping/         # AC wander damper on controls.curvature_correction
     model_selector/       # Runtime driving model swapping
     screen_capture/       # Tap-to-capture screenshots
     speedlimitd/          # Speed limit fusion (process + hook); reads OSM data from local tiles
@@ -73,7 +72,6 @@ Web app for device management. Served on port 8082 (redirected from port 80 via 
   bmw_e9x_e8x/
   bus_logger/
   c3_compat/
-  lane_keeping/
   model_selector/
   screen_capture/
   speedlimitd/

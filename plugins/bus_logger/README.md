@@ -4,7 +4,7 @@ Records logs and messages from plugins to rlog.
 
 ## What it does
 
-Several plugins (speedlimitd, lane_keeping, and others) publish their internal
+Several plugins (speedlimitd, bmw_e9x_e8x, and others) publish their internal
 state onto a lightweight local "plugin bus" — small JSON messages used for
 inter-plugin communication and on-screen overlays.
 

@@ -45,6 +45,9 @@ err()  { echo "[install] ERROR: $*" >&2; exit 1; }
 # overlay_cereal below). Function definitions only.
 # shellcheck source=install.d/mapd_migration.sh
 source "$SCRIPT_DIR/install.d/mapd_migration.sh"
+# Removal of retired plugins' runtime dirs (retire_plugins, called after install_plugins).
+# shellcheck source=install.d/retire_plugins.sh
+source "$SCRIPT_DIR/install.d/retire_plugins.sh"
 # pyzmq delivery for the plugin bus (ensure_pyzmq, called before the final restart signal).
 # shellcheck source=install.d/pyzmq_check.sh
 source "$SCRIPT_DIR/install.d/pyzmq_check.sh"
@@ -244,8 +247,8 @@ install_plugins() {
       rm -rf "$dest"
       cp -r "$plugin_dir" "$dest"
       if $had_data; then
-        # The repo copy may ship a data/ skeleton (e.g. lane_keeping); the
-        # preserved params must replace it, not nest inside it.
+        # The repo copy may ship a data/ skeleton; the preserved params must
+        # replace it, not nest inside it.
         rm -rf "$dest/data"
         mv "/tmp/_plugin_data_$$" "$dest/data"
       fi
@@ -287,6 +290,9 @@ overlay_opendbc() {
 overlay_ui
 overlay_opendbc
 install_plugins
+# pace_lift and lane_keeping were removed from the repo (2026-12-22). Neither had
+# cereal slots or services, so their runtime dirs can go before the cereal step.
+retire_plugins || warn "retired plugins not removed"
 
 # Mark enforced plugins (always-on, greyed-out in Plugins panel)
 #
@@ -305,20 +311,6 @@ if [[ -f /TICI ]] && [[ -d "$PLUGINS_DEST/c3_compat" ]]; then
     echo "  ENFORCE c3_compat (touch .enforced)"
   else
     touch "$PLUGINS_DEST/c3_compat/.enforced"
-  fi
-fi
-# lane_keeping is required by the BMW lateral controller: it tracks the Arc
-# reference, and without the plugin the hook leaves the stock lateral
-# controller in place (ruling R10). Enforced always-on; no on/off control. The
-# only knob is the BMW-only Arc Smooth toggle (default ON; OFF = raw curvature,
-# supervised use only; kept 2026-11-20 to evaluate new upstream models). Clear any stale .disabled — the registry loader honors it even when
-# enforced.
-if [[ -d "$PLUGINS_DEST/lane_keeping" ]]; then
-  if $DRY_RUN; then
-    echo "  ENFORCE lane_keeping (touch .enforced, rm .disabled)"
-  else
-    touch "$PLUGINS_DEST/lane_keeping/.enforced"
-    rm -f "$PLUGINS_DEST/lane_keeping/.disabled"
   fi
 fi
 # The mapd plugin was removed from the repo (2026-11-21; OSM data now comes only

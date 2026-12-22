@@ -19,8 +19,7 @@ try:
 except Exception:
   pytest.skip('catpilot v1.0 tree / raylib_nb not importable', allow_module_level=True)
 
-EXPECTED = {'bmw-e9x-e8x', 'bus_logger', 'c3-compat', 'lane_keeping', 'model_selector', 'pace_lift',
-            'screen_capture', 'speedlimitd', 'ui_mod'}
+EXPECTED = {'bmw-e9x-e8x', 'bus_logger', 'c3-compat', 'model_selector', 'screen_capture', 'speedlimitd', 'ui_mod'}
 
 
 @pytest.fixture(scope='module')
@@ -50,12 +49,10 @@ def test_ui_hooks_run_without_exceptions(smoke):
 
 def test_vehicle_rows_include_the_new_curve_speed_toggle(smoke):
   assert 'Curve Speed (speedlimitd)' in smoke['vehicle_rows']
-  assert 'Arc Smooth' in smoke['vehicle_rows']
 
 
 def test_every_new_planner_hook_is_registered(smoke):
   h = smoke['hooks']
-  assert h['planner.accel_boost_enabled'] == ['pace_lift']
   assert h['planner.curve_speed_enabled'] == ['speedlimitd']
   assert 'ui.onroad_exp_button' not in h
 

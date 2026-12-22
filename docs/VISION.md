@@ -67,7 +67,7 @@ These are the minimal touch points in upstream code:
 | File | Hook(s) | Lines added |
 |------|---------|-------------|
 | `openpilot/selfdrive/controls/controlsd.py` | `controls.lat_controller_init`, `controls.curvature_correction`, `controls.post_actuators` | 6 |
-| `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | `planner.v_cruise`, `planner.e2e_accel`, `planner.accel_boost_enabled`, `planner.curve_speed_enabled` | ~14 |
+| `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | `planner.v_cruise`, `planner.curve_speed_enabled` | ~14 |
 | `openpilot/selfdrive/selfdrived/selfdrived.py` | `selfdrived.events_filter`, `selfdrived.not_running_filter` | 6 |
 | `openpilot/selfdrive/car/card.py` | `car.cruise_initialized` | 2 |
 | `openpilot/selfdrive/ui/onroad/augmented_road_view.py` | `ui.render_overlay` | 2 |
@@ -139,7 +139,6 @@ lines of unmaintainable diff.
 Proven on Comma 3 (AGNOS 12.8) and Orange Pi 5 Plus (RK3588):
 - bmw_e9x_e8x (car interface + safety + DCC control)
 - c3_compat (AGNOS 12.8 compat: DRM display, venv_sync, boot patches, watchdog)
-- lane_keeping (AC wander damper on the curvature hook — vehicle-agnostic)
 - speedlimitd (speed limit fusion + curve speed control; OSM data from its local
   tile reader. The separate mapd plugin was removed on 2026-11-21)
 - model_selector (runtime model swapping)

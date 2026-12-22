@@ -1,9 +1,8 @@
-"""BMW E9x/E8x lateral controller — Direct Tracking of the Arc reference.
+"""BMW E9x/E8x lateral controller — Direct Tracking of the model's desired curvature.
 
-Hook target for controls.lat_controller_init (plugin.json): patches lac.update
-with this controller when the lane_keeping plugin (the Arc reference) is
-loaded; otherwise the stock lateral controller stays in place. Reference doc:
-LATERAL_CONTROLLER.md (current law at the top, dated history below).
+Hook target for controls.lat_controller_init (plugin.json): always patches
+lac.update with this controller. Reference doc: LATERAL_CONTROLLER.md (current
+law at the top, dated history below).
 
 The law, per deviceMotion tick (20 Hz) and per CAN tick (100 Hz):
   delta_err = atan(kappa_ref*L) - atan(kappa_meas*L)        front-wheel angle (rad)
@@ -123,20 +122,8 @@ CF_MAX_NM = 2.0            # cap (Nm); t_cap and STEER_MAX still apply
 
 # Direct Tracking (docs/superpowers/specs/2026-10-18-bmw-direct-tracking-
 # design.md) is the only law: no rest state, sign-guarded reversals, free-play
-# take-up. It tracks the Arc reference from lane_keeping; raw kappa_des on a
-# deadzone-free tracker is the documented-unsafe case, so without that plugin
-# the hook leaves the stock controller in place (ruling R10). The only path to
-# raw is the Arc Smooth toggle (default ON; lane_keeping stays loaded, HOOK_READY
-# True; OFF = supervised use only; kept 2026-11-20 to evaluate new upstream
-# driving models). The registry
-# inserts a module into sys.modules BEFORE executing it and leaves it there
-# when the import raises, so presence alone is not enough: HOOK_READY is the
-# module's last statement, set only when it loaded fully.
-_LK_REGISTER_MODULE = 'plugins.lane_keeping.register'
-
-
-def _lane_keeping_ready():
-  return getattr(sys.modules.get(_LK_REGISTER_MODULE), 'HOOK_READY', False) is True
+# take-up. It tracks controlsd's desired_curvature (the raw model curvature) and
+# installs unconditionally: it depends on no other plugin.
 
 
 def on_lat_controller_init(result, lac, CP):
@@ -167,16 +154,6 @@ def on_lat_controller_init(result, lac, CP):
   from openpilot.cereal import messaging
   from bmw.values import CarControllerParams as CCP
   from bmw.takeup import SignGuard, ContactLearner, FreePlayTakeUp
-
-  # Ruling R10: Direct needs the Arc reference. Without lane_keeping the stock
-  # lateral controller stays in place.
-  if not _lane_keeping_ready():
-    try:
-      from openpilot.common.swaglog import cloudlog
-      cloudlog.warning("bmw latcontroller: lane_keeping not loaded, stock lateral controller in use")
-    except Exception:
-      pass
-    return result
 
   # Decision cadence (deviceMotion ticks) and CAN-rate ramp spread: both are half
   # of CONTROL_HORIZON_S, so two decision-and-ramp cycles fit one horizon and
@@ -339,8 +316,8 @@ def on_lat_controller_init(result, lac, CP):
     # deviceMotion tick (20 Hz): measured and desired every tick, a decision
     # every ACTION_CADENCE_TICKS. CAN tick (100 Hz): ramp.
     if motion_updated:
-      # No filtering here: desired_curvature is already the lane_keeping Arc
-      # reference, low-passed upstream. This controller tracks it faithfully.
+      # No filtering here: desired_curvature is the raw model desired curvature
+      # from controlsd. This controller tracks it faithfully.
       state['desired'] = float(desired_curvature)
 
       # Two speeds (user ruling): v_true divides the yaw rate — kappa_meas must
@@ -413,8 +390,9 @@ def on_lat_controller_init(result, lac, CP):
       state['guard'].observe(state['demand_nm'])
 
       # Relax-dwell: the model's reference dips mid-hairpin while the measured
-      # curvature holds (route 3a0 seg 8: 40-50 % for ~1 s; on the Arc
-      # reference, 4e9-4ec: 9-21 % for 0.15-0.55 s). Following the dip sheds
+      # curvature holds (route 3a0 seg 8, raw model desired curvature: 40-50 %
+      # for ~1 s; 4e9-4ec, on the smoothed reference retired 2026-12-22: 9-21 %
+      # for 0.15-0.55 s). Following the dip sheds
       # the curve torque — the feed-forward is at its cap in a hairpin and P
       # drops by kappa_scale·v²·L·Δκ — and SAT flings the wheel out of the
       # turn; the rebuild under STEP_MAX takes 1-2 s. So while deep in a
