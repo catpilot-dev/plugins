@@ -2946,7 +2946,6 @@ class TestHardAskMinus5:
     import bmw.carcontroller as mod
     cc, _ = _make_cc()
     v0, sp_true = 80.0, 78.0     # cluster 80 -> minus5 drops 10
-    bias = -self.HARD / mod.K_DCC
     t, szl, tobs, sp_obs = 0.0, 0, 0.0, sp_true
     queued, slot_acts, sent = [], set(), []
     for _ in range(int(6.0 / self.STEP)):

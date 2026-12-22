@@ -51,24 +51,10 @@ if not hasattr(common, "PandaCarSafetyTest"):
               allow_module_level=True)
 from opendbc.safety.tests.common import CANPackerPanda, RT_INTERVAL
 
-# REMOVED: SAMPLING_FREQ = 100 - only needed for angle control tests
-
-# Constants from BMW safety implementation (bmw.h)
-MS_TO_KPH = 3.6
-KPH_TO_MS = 1.0 / MS_TO_KPH
-
-# BMW E90 uses torque-controlled steering only
-# REMOVED: Angle control constants not needed for torque-only systems
-# ANGLE_MAX_BP, ANGLE_MAX, ANGLE_RATE_BP, etc. removed
-
-TORQUE_RATE_BP = [0., 5., 15.]      # m/s
-TORQUE_RATE_MAX = [16., 8., 1.]     # Nm/10ms
-
 # BMW CAN message IDs (from bmw.h)
 BMW_ENGINE_AND_BRAKE = 0xA8
 BMW_ACC_PEDAL = 0xAA
 BMW_SPEED = 0x1A0
-BMW_STEERING_WHEEL_ANGLE_SLOW = 0xC8
 BMW_CRUISE_CONTROL_STATUS = 0x200
 BMW_DYNAMIC_CRUISE_CONTROL_STATUS = 0x193
 BMW_CRUISE_CONTROL_STALK = 0x194
@@ -95,30 +81,8 @@ BMW_RX_FREQS = {
     STEPPER_SERVO_STATUS: 100,
 }
 
-TX_MSGS = [[0x194, 0],[0x194, 1], [0xFA, 2]]
-
 CAN_BMW_SPEED_FAC = 0.1
-# REMOVED: CAN_BMW_ANGLE_FAC = 0.04395 - not used for torque-only control
-# REMOVED: CAN_ACTUATOR_POS_FAC = 0.125 - angle positioning not used
 CAN_ACTUATOR_TQ_FAC = 0.125
-
-MODE_OFF = 0
-MODE_TORQUE = 1
-# REMOVED: MODE_ANGLE = 2 - BMW E90 uses torque control only
-
-
-def twos_comp(val, bits):
-  if val >= 0:
-    return val
-  else:
-    return (2**bits) + val
-
-
-def sign(a):
-  if a > 0:
-    return 1
-  else:
-    return -1
 
 
 class TestBmwSafety(common.PandaCarSafetyTest, common.MotorTorqueSteeringSafetyTest):
@@ -278,15 +242,6 @@ class TestBmwSafety(common.PandaCarSafetyTest, common.MotorTorqueSteeringSafetyT
     """BMW uses stepper servo command message for torque commands"""
     return self._stepper_command_msg(torque, steer_req=steer_req)
 
-  # REMOVED: _angle_meas_msg - BMW E90 uses torque-controlled steering only
-  # Angle measurement messages not used in production BMW torque control systems
-
-  # REMOVED: _set_prev_angle - BMW E90 uses torque-controlled steering only
-  # Angle control state management not needed for torque-only systems
-
-  # REMOVED: _actuator_angle_cmd_msg - BMW E90 uses torque-controlled steering only
-  # Angle command generation not used in production BMW torque control systems
-
   def _speed_msg(self, speed):
     speed_raw = int(speed / CAN_BMW_SPEED_FAC)
     data = bytearray(8)
@@ -344,9 +299,6 @@ class TestBmwSafety(common.PandaCarSafetyTest, common.MotorTorqueSteeringSafetyT
     data[2] = buttons_bitwise
 
     return libsafety_py.make_CANPacket(404, 0, bytes(data))
-
-  # REMOVED: test_angle_cmd_when_enabled - BMW E90 uses torque-controlled steering only
-  # Angle control mode (MODE_ANGLE) is not used in production BMW E90 systems
 
   # ========== NEW CRITICAL BMW SAFETY TESTS ==========
 
@@ -588,9 +540,6 @@ class TestBmwSafety(common.PandaCarSafetyTest, common.MotorTorqueSteeringSafetyT
         "STEER_TORQUE": torque_physical
     }
     return self.stepper_packer.make_can_msg_panda("STEERING_COMMAND", BMW_F_CAN, values)
-
-  # REMOVED: test_angle_cmd_when_disabled - BMW E90 uses torque-controlled steering only
-  # Angle control mode (MODE_ANGLE) is not used in production BMW E90 systems
 
   def test_brake_disengage(self):
     """LKA mode: brake never disengages at the panda level — brake means
