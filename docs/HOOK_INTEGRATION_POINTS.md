@@ -130,6 +130,9 @@ Removed because no plugin registered on them: `desire.post_update`,
 1.0 rebase: `ui.onroad_exp_button` (openpilot 1.0 deleted the experimental-mode
 buttons; e2e is always on). `planner.e2e_accel` lost its experimental-mode gate.
 
+Removed 2026-12-22 with the pace_lift plugin, their only user: `planner.accel_boost_enabled`
+and `planner.e2e_accel`. Upstream's AccelBoost is always applied.
+
 ---
 
 ## Plugin Manifest Hook Declaration
