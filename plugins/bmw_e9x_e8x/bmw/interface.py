@@ -36,11 +36,8 @@ class CarInterface(CarInterfaceBase):
   def _get_params(ret, candidate, fingerprint, car_fw, alpha_long, is_release, docs):
     ret.brand = "bmw"
 
-    # Detect cruise type by ECU status messages first (authoritative),
-    # then fall back to stalk bus location if ECU is slow to wake.
-    #   NCC ($540): CruiseControlStatus 0x200 on PT_CAN
-    #   DCC ($544): CruiseControlStatus 0x193 on PT_CAN
-    # Stalk (0x194) can appear on both buses, so it's only used as fallback.
+    # Cruise type by ECU status message (NCC 0x200, DCC 0x193). The stalk (0x194) can appear
+    # on both buses, so it is only the fallback. DESIGN.md: "Fingerprinting — VIN only".
     has_ncc_ecu = 0x200 in fingerprint.get(CanBus.PT_CAN, {})
     has_dcc_ecu = 0x193 in fingerprint.get(CanBus.PT_CAN, {})
     stalk_on_fcan = 0x194 in fingerprint.get(CanBus.F_CAN, {})
@@ -81,35 +78,22 @@ class CarInterface(CarInterfaceBase):
       ret.minEnableSpeed = CruiseSettings.MIN_ENABLE_SPEED_KPH * CV.KPH_TO_MS
 
     ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.bmw)]
-    # Without a servo the panda neither RX-checks its status nor allows steering
-    # commands, so longitudinal-only engagement still works.
+    # No servo bit: the panda allows longitudinal only. DESIGN.md: "Panda safety".
     ret.safetyConfigs[0].safetyParam = 0
     if ret.flags & BmwFlags.STEPPER_SERVO_CAN:
       ret.safetyConfigs[0].safetyParam |= BmwSafetyFlags.STEPPER_SERVO.value
 
     ret.steerControlType = structs.CarParams.SteerControlType.torque
-    # BMW-specific: lagd never converges for our curvature/front-wheel-angle
-    # controller (lagd correlates on latcontrol_torque telemetry that our
-    # plant-inversion path doesn't produce), so lateralDelay.lateralDelay is
-    # permanently pinned at initial_lag = steerActuatorDelay + 0.2 (lagd.py).
-    # 0.4 → lateralDelay = 0.6 s → modeld's lat_action_t = 0.675 s. Route 4d9
-    # (2026-10-12) tried 0.7 to match the measured straight-line loop delay
-    # (target → yaw 0.90-1.0 s, routes 4d4/4d5) and was "hardly driveable":
-    # the model's own corrections overshot, ~2x the sway-band oscillation.
-    # That 0.9-1.0 s is mostly rack stiction on small corrections, not a pure
-    # delay, so do not feed it to the model. The BMW controller's own timing
-    # does not follow lat_delay (latcontroller CONTROL_HORIZON_S = 0.65).
+    # modeld's look-ahead only: lagd never converges here, so lateralDelay stays at this + 0.2.
+    # 0.7 was "hardly driveable" (route 4d9); do not raise it to the measured straight-line
+    # loop delay. DESIGN.md: "Known issues / notes".
     ret.steerActuatorDelay = 0.4
     ret.steerLimitTimer = 0.4
 
     CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning, steering_angle_deadzone_deg=0.0)
 
-    # DCC stalk-emulation pipeline (publish → command gate → stalk presses →
-    # DCC setpoint → internal brake controller) has a measured
-    # aTarget→aEgo lag of ~0.7s (route 311, 13 decel windows). Set the delay
-    # so action_t (= this + DT_MDL) compensates it. Variable in practice
-    # (0s in-burst, up to ~1.9s fresh) so this is a conservative central
-    # value — re-measure and iterate, don't chase the worst case.
+    # s — measured aTarget -> aEgo lag of the DCC path; action_t = this + DT_MDL.
+    # DESIGN.md: "DCC cruise-stalk control" (Longitudinal delay).
     ret.longitudinalActuatorDelay = 0.7
 
     ret.centerToFront = ret.wheelbase * 0.44

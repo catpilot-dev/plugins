@@ -15,8 +15,7 @@ class CarControllerParams:  # steer torque limits; controls run at 100 Hz
   STEER_MAX = 12  # Nm
   STEER_DELTA_UP = 0.1       # Nm/10ms
   STEER_DELTA_DOWN = 0.1     # Nm/10ms
-  # No distance-to-measured limit in apply_dist_to_meas_limits: the panda's
-  # check is mirrored by CarController._servo_ceiling instead.
+  # No limit here: CarController._servo_ceiling mirrors the panda's check instead.
   STEER_ERROR_MAX = 999
 
   def __init__(self, CP):
@@ -40,19 +39,16 @@ class BmwFlags(IntFlag):
 
 class CruiseSettings:
   CLUSTER_OFFSET = 2 # kph
-  # km/h above minEnableSpeed for the lowest setpoint openpilot commands:
-  # 31 raw = 33 on the dash, 3 above DCC's minimum of 30.
+  # km/h above minEnableSpeed for the lowest setpoint openpilot commands (31 raw).
   MIN_SPEED_BUFFER = 1.0
   MIN_ENABLE_SPEED_KPH = 30.  # CC and DCC both refuse to engage below this
 
 class CanBus:
   # Panda bus = harness CAN pair: CAN0 PT-CAN, CAN1 F-CAN. DESIGN.md: "CAN bus layout".
   PT_CAN = 0
-  SERVO_CAN = 1  # required for steering (STEPPER_SERVO can be on this bus)
+  SERVO_CAN = 1  # required for steering
   F_CAN = 1  # required for DYNAMIC_CRUISE_CONTROL or optional for logging
-  # Alternative bus for STEPPER_SERVO messages (matches BMW_AUX_CAN in bmw.h).
-  # CAN2 is the harness relay's camera-side pair: it mirrors PT-CAN whenever the
-  # relay is at rest, so it is a standalone servo bus only with that path removed.
+  # Matches BMW_AUX_CAN in bmw.h. A servo here is detected only, not driven.
   AUX_CAN = 2
 
 

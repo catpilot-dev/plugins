@@ -41,7 +41,9 @@ reads VIN positions 4–6 (`vin[3:6]`) as the BMW model code and maps it:
 
 Within a platform, `interface.py::_get_params` further reads the live CAN
 fingerprint to detect **which cruise ECU** is present and set feature flags
-(`BmwFlags`):
+(`BmwFlags`). The ECU status messages are authoritative. The stalk (`0x194`) can
+appear on both buses, so its presence on F-CAN is only the fallback for an ECU
+that is slow to wake:
 
 | Flag | Meaning | Detected from |
 |---|---|---|
@@ -223,7 +225,9 @@ startup-only. Rule: anything below ~5 Hz or sent on change gets declared.
 - `is_metric` is auto-detected from the ratio of set-speed to vEgo the first
   time cruise is engaged above 5 m/s.
 
-## DCC cruise-stalk control (`carcontroller.py`)
+## DCC cruise-stalk control
+
+Code: `bmw/carcontroller.py`.
 
 openpilot has no direct set-speed channel on this car, so longitudinal
 control is done by **emulating cruise-stalk (0x194) presses** — `plus1`,
@@ -269,6 +273,11 @@ current speed and the DCC set-speed, and issues stalk pulses:
   until an A/B drive says otherwise. The early calibration table (PLUS1+HOLD
   ≈ +0.4 m/s², PLUS5+HOLD ≈ +1.2, MINUS1 ≈ −0.6, MINUS5 ≈ −1.2) predates the
   gap model; read it as history.
+- **Longitudinal delay** — `longitudinalActuatorDelay` = 0.7 s (`interface.py`)
+  is the measured `aTarget` → `aEgo` lag of the whole path (route 311, 13 decel
+  windows); the planner's `action_t` is this + `DT_MDL` and compensates it. The
+  lag varies, 0 s inside a burst and up to ~1.9 s from a fresh start, so 0.7 is a
+  conservative central value: re-measure and iterate, don't chase the worst case.
 
 ### The setpoint is a torque request, not a speed
 
@@ -346,7 +355,7 @@ Three things to keep straight:
   replaces it: it asks whether a whole step of setpoint is worth moving, and
   is what keeps a noisy `accel` from churning commands.
 
-**Hold offset for small asks (2026-11-13).** A setpoint at vEgo is not a zero
+**Hold offset for small asks** (2026-11-13)**.** A setpoint at vEgo is not a zero
 ask: DCC already brakes about −0.12 m/s² there (`DCC_HOLD_OFFSET_KMH` = 1.17
 below the zero-accel gap). Aimed at vEgo, a near-zero braking ask therefore got
 more braking than requested, and the error reopened the gate. Route 53a seg
@@ -936,7 +945,8 @@ decel, the 0x194 +1 rate.
 ### ±5 needs no threshold
 
 Because the landing point is computable, the overshoot guard is exact rather
-than statistical:
+than statistical. `STEP5_MIN_USEFUL_KMH` = 2: a smaller drop is `minus1`'s job
+anyway.
 
 ```python
 land = minus5_landing_kmh(setpoint - pending)
@@ -1021,14 +1031,15 @@ cured.
 The plus5 landing guard is independent of all this and stays. *(plus5 itself
 was removed 2026-11-10, see "±5 needs no threshold".)*
 
-### The accel side inverts the plant (0.11.2)
+### The accel side inverts the plant
 
-The section above was measured on 0.11.1, whose `vTarget` was the MPC plan at
+Since openpilot 0.11.2. The section above was measured on 0.11.1, whose `vTarget` was the MPC plan at
 `action_t` and ran well ahead of the car (515: vTarget − vEgo p90 +4.0 km/h).
 catpilot's 0.11.2 `vTarget` never implies more acceleration than `aTarget`
 (it is capped at the speed `aTarget`'s own slope reaches), so it sits a median
 ~1 km/h ahead — **inside DCC's dead band**. The refit plant is
-`a = 0.107 × (readback − vEgo − 1.17 km/h)`: route 530 measured 0.03–0.04 m/s²
+`a = 0.107 × (readback − vEgo − 1.17 km/h)`, fitted over 518 / 52c / 529 / 51b:
+route 530 measured 0.03–0.04 m/s²
 at a 0–2 km/h gap, 0.22 at 3–4, 0.33 at 4–6. POP's `aTarget` was unchanged
 from 0.11.1 (530 p50/p90 0.16/0.36 vs 515 0.09/0.28); what changed is the
 destination the setpoint chased, and the car crept.
@@ -1040,7 +1051,8 @@ So while accelerating the setpoint chases the gap that delivers `aTarget`, or
 sp_target = max(v_target, vEgo + min(accel / K_DCC_UP + DCC_HOLD_OFFSET_KMH, ACCEL_BIAS_MAX))
 ```
 
-Small asks fade the lift in (see "Small-ask lift fade" below).
+`ACCEL_BIAS_MAX` = 12 km/h is the same bound as the decel side's. Small asks fade
+the lift in (see "Small-ask lift fade" below).
 
 The `max` keeps the 45c lesson — the destination is never capped at the ask —
 and the lift applies only while `v_error > V_ERROR_DEADZONE`, the same gate
@@ -1238,7 +1250,9 @@ the failure the ledger exists to prevent.
 Do **not** add lead compensation: `longitudinalActuatorDelay` is 0.7 for this
 car, so the planner already computes vTarget/aTarget at that horizon.
 
-**The debt ledger.** The restore branch only runs while openpilot is driving,
+#### The debt ledger
+
+The restore branch only runs while openpilot is driving,
 so every exit that stops us commanding parks the bias in DCC's setpoint memory:
 the driver resumes expecting their set speed and gets one up to 12 km/h low,
 braking into it. `setpoint_debt` is how many km/h the setpoint is still
@@ -1284,7 +1298,9 @@ anything driven so far; the longest healthy hold on record is 6.28 s on route
 44b. **Check the merged +1 rate on the first drive** — it should stay in the
 94% band, not the 55% that flagged the slot law.
 
-### How DCC accepts 0x194 — read this before touching the counter
+### How DCC accepts 0x194
+
+**Read this before touching the counter.**
 
 > **The rule.** DSC/DCC ignores the stock SZL frame when an emulated frame
 > arrives a few milliseconds ahead of it. **Suppression is by TIMING, not by
@@ -1328,7 +1344,7 @@ Evidence — merged 0x194 stream after timing suppression, fraction of +1 steps:
 | 44c | 16-per-slot counter | 55.9% | **5ECE + CD95** |
 | 450 | 16-per-slot counter | 54.8% | **5ECE + CD95** |
 
-#### The counter machinery in `carcontroller.py`
+#### The counter machinery
 
 Everything below is field-proven and is the part of the file that still needs
 on-car verification before any change (`cruise_cmd`, `cruise_burst_release_safe`,
@@ -1379,9 +1395,9 @@ by `apply_dist_to_meas_limits` against the measured EPS torque
 disengage it issues `SoftOff` then `Off` frames. `bmwcan.SteeringModes` also
 defines an `AngleControl` mode, but only torque control is used.
 
-### Driver-spin hold (2026-10-25)
+### Driver-spin hold
 
-**Failure it removes.** The servo is a voltage-mode FOC actuator with a
+**Failure it removes** (2026-10-25)**.** The servo is a voltage-mode FOC actuator with a
 no-load speed of ~210 deg/s at its output, ~143 deg/s at the column through
 the 17:25 printed gears. When the driver spins the wheel *along* the command
 faster than that, the voltage limit collapses the motor's output and
@@ -1402,8 +1418,10 @@ fixed in firmware because the limit is the motor's back-EMF.
 **Mechanism** (`CarController._spin_hold`). After the normal
 `apply_dist_to_meas_limits` rate limiter, while `steeringRateDeg` has the
 command's sign and exceeds `SPIN_HOLD_ON_DPS` (150 deg/s column, released
-below `SPIN_HOLD_OFF_DPS` 100), the command is capped at
-`max(sign · steeringTorqueEps, 0)`: at or below what the servo itself reports.
+below `SPIN_HOLD_OFF_DPS` 100, so a rate hovering at the threshold does not
+toggle it), the command is capped at
+`max(sign · steeringTorqueEps, 0)`: at or below what the servo itself reports,
+and at zero when the report has the opposite sign.
 The drop is instant (the panda allows any decrease); the rise afterwards runs
 through the normal `STEER_DELTA_UP` limiter because `apply_torque_last` takes
 the held value. The hold only lowers — a report above the command changes
@@ -1425,9 +1443,9 @@ model violations into 0; 180/120 fires 23 frames and misses it; 120/80 fires
 hold; the test is zero `steerFaultTemporary` and zero src-193 bursts outside
 startup/stop on drives with fast hand steering.
 
-### Servo re-arm after soft-off (2026-10-26)
+### Servo re-arm after soft-off
 
-**The latch.** When the servo misses the command stream for 5 frames
+**The latch** (2026-10-26)**.** When the servo misses the command stream for 5 frames
 (`CAN_rx_validate_tick`, firmware `main.c`) it enters `SOFT_TORQUE_OFF`: it
 ramps its output to zero at 2 Nm/s, sets `CONTROL_STATUS` bit2, and from then
 on ignores every `TorqueControl` frame. Only an `Off` frame clears the latch
@@ -1471,9 +1489,9 @@ burst, and the servo soft-off bit (`CONTROL_STATUS` bit2; the field is the
 upper nibble of 0x22F byte 1, so frame byte 1 bit 6) to last at most 3 status
 frames.
 
-### Servo torque ceiling (2026-11-02)
+### Servo torque ceiling
 
-The panda's `TorqueMotorLimited` check (`dist_to_meas_check`) allows a servo
+Added 2026-11-02. The panda's `TorqueMotorLimited` check (`dist_to_meas_check`) allows a servo
 command of at most `max(reported over the last 6 STEERING_STATUS samples, 0) +
 max_torque_error` (1 Nm) — and the mirror image for negative commands. The
 carcontroller's `apply_dist_to_meas_limits` never mirrored it
@@ -1481,7 +1499,7 @@ carcontroller's `apply_dist_to_meas_limits` never mirrored it
 the command the panda was the first to notice.
 
 Route 511 seg 1 (~22 km/h, tight turn, wheel −100..−143°): the controller ramped
-to 9.6 Nm while the servo saturated at 8.4–8.8 Nm (no report on 4f7–511 exceeds
+to 9.6 Nm while the servo reported 6.4–8.8 Nm, saturated at 8.4–8.8 (no report on 4f7–511 exceeds
 8.8 Nm). Seven frames were rejected, the servo soft-offed, the re-arm sent an
 Off and re-ramped from 0, and the wheel sprang back ~16° in 0.25 s; it repeated
 1 s later. Lateral stayed active, but each cycle is a visible kick.
@@ -1498,9 +1516,9 @@ A servo that tracks the command never meets the ceiling: a replay over routes
 soft-offs from before the spin hold. The spin hold stays: while the driver
 spins the wheel along the command it holds at the report itself (margin 0).
 
-## Panda safety (`safety/bmw.h`)
+## Panda safety
 
-Compiled C, safety model id **37** (`bmw`), declared in `plugin.json`'s
+`safety/bmw.h`: compiled C, safety model id **37** (`bmw`), declared in `plugin.json`'s
 `cereal.safety_models`. Enforced independently on the Panda:
 
 - **safetyParam `BMW_PARAM_STEPPER_SERVO` (bit 0)**: set by `interface.py` when
@@ -1561,6 +1579,74 @@ Compiled C, safety model id **37** (`bmw`), declared in `plugin.json`'s
   firmware needs no change: the stalk latch still sets `controls_allowed`, but
   with openpilot disengaged the heartbeat clears it within 3 s, the servo param
   blocks 0x22E, and carcontroller sends no 0x194 while DCC is off.
+
+## LKA mode
+
+`lka_mode.py`, hook `selfdrived.events_filter`. DCC's 30 km/h minimum makes
+intersection turns fully manual in stock form. The filter keeps lateral engaged
+when DCC drops (cancel press, brake press, or DCC's own min-speed cutout), so the
+driver owns gas and brake while the servo keeps steering:
+
+```
+FULL (lat+long, DCC on) --cancel/brake/DCC drop--> LKA (lat only) --cancel--> OFF
+```
+
+The panda side is in *Panda safety* (LKA mode, No servo).
+
+- **Stage 2 keys on the cancel press's rising edge.** `buttonCancel` fires on both
+  the press and the release edge, and the stage-1 release lands after DCC has
+  already dropped, so acting on the release would cascade straight to OFF.
+- **openpilot must not claim longitudinal authority in LKA.** The path is
+  physically inert there (carcontroller sends stalk commands only while
+  `cruiseState.enabled`), but checks that key off `carControl` would still
+  believe it is driving. The filter strips `pedalPressed`, which was the only
+  event that dropped `CC.longActive` on this car, so it adds
+  `gasPressedOverride`: `ET.OVERRIDE_LONGITUDINAL` clears `CC.longActive`. Without
+  it, on route 411 seg 5 (09:59:33) a 0.85 g driver brake in LKA ran
+  `ExcessiveActuationCheck`'s longitudinal branch against the driver's own
+  deceleration and latched an "Excessive Actuation" soft-disable that blocked
+  re-engagement for the rest of the drive. `State.overriding` keeps `latActive`
+  (it is in `ACTIVE_STATES`) and still yields to `USER_DISABLE`, so the stage-2
+  cancel is unaffected.
+- **Sub-30 stalk engage on a fresh boot** (route 418 seg 0, 2026-08-22). `card.py`
+  calls `initialize_v_cruise` only on the `carControl.enabled` rising edge, so
+  `carState.vCruise` is 255 (unset) until openpilot has engaged once in the
+  drive. Stock refuses entry on any `accelCruise`/`resumeCruise` event while
+  `vCruise` > 250 (`resumeBlocked`), a guard against resuming a cruise that was
+  never set. Below `minEnableSpeed` this port's own engage gesture *is* an
+  `accelCruise` release (`carstate.should_button_enable`), so request and block
+  land on the same frame and LKA could never be entered. The filter clears
+  `resumeBlocked` on exactly those frames: DCC off, below `minEnableSpeed`,
+  `accelCruise`/`decelCruise` release. Nothing the guard protects is at risk:
+  card initializes `v_cruise` on the enable edge either way, and LKA holds no
+  longitudinal authority. A resume press, any press at DCC speeds and every other
+  `NO_ENTRY` alert keep stock behaviour.
+- **`startupCruiseCanceled`** (openpilot 1.0: "Cruise Canceled: Cruise was on at
+  startup", permanent, with the disengage chime) fires when
+  `cruiseState.enabled` is already true on selfdrived's first valid frame. Here
+  that is DCC's `CruiseActive` and openpilot never cancels DCC for it, so the
+  alert is false. It can happen when selfdrived restarts mid-drive with DCC
+  engaged, so it is stripped in every state.
+- **Gears** (route 3fb seg 2, user ruling 2026-08-16). Any definite gear other than
+  Drive disengages at once, FULL or LKA, through `pcmDisable` (`USER_DISABLE` with
+  the normal chime; it never occurs otherwise on this car with a servo, since
+  `pcmCruise` is false) instead of `wrongGear`'s "Gear not D" countdown.
+  `unknown`, a transient CAN glitch, stays with the stock soft-disable so one bad
+  frame cannot disengage. Entry gating is stock's `wrongGear` `NO_ENTRY`.
+- **Everything else passes through** and still fully disengages: driver
+  monitoring escalation, doors, seatbelt, steering faults, soft disables.
+  Stripping `pedalPressed` while engaged also neutralizes
+  `DisengageOnAccelerator` on this car.
+- **No servo, no LKA.** openpilot then follows DCC: any DCC drop disengages, brake
+  and cancel are stock, and the sub-30 stalk engage is off. Route 4ac (servo
+  unplugged) had sat in LKA for 14 s with nothing steering. Unreadable `CarParams`
+  count as no servo: that fails toward stock disengagement, never toward a
+  phantom LKA.
+- **Duplicated constants.** `MIN_ENABLE_SPEED` and `STEPPER_SERVO_CAN` are copies
+  of the values in `bmw/values.py`, because this module runs inside selfdrived,
+  whose import graph must stay clear of the car interface. The filter is built on
+  the first hook call: the hook passes no `CarParams`, and selfdrived blocks on
+  the `CarParams` param before its first update.
 
 ## Fault code scan (`dtc_scan.py`, `kwp.py`, `dtc_ui.py`)
 
@@ -1809,8 +1895,14 @@ bmw_e9x_e8x/
 - **`lagd` never converges** for this car (it correlates on
   `latcontrol_torque` telemetry the custom controller doesn't produce), so
   `lateralDelay.lateralDelay` is permanently pinned at `steerActuatorDelay + 0.2`.
-  `steerActuatorDelay` is modeld's look-ahead knob; the controller's own
-  cadence is `CONTROL_HORIZON_S` — see LATERAL_CONTROLLER.md §10 and §12.
+  `steerActuatorDelay` is modeld's look-ahead knob: 0.4 → `lateralDelay` 0.6 s →
+  modeld's `lat_action_t` 0.675 s. Route 4d9 (2026-10-12) tried 0.7, to match
+  the measured straight-line loop delay (target → yaw 0.90–1.0 s, routes 4d4 and
+  4d5), and was "hardly driveable": the model's own corrections overshot, about
+  twice the sway-band oscillation. That 0.9–1.0 s is mostly rack stiction on small
+  corrections, not a pure delay, so do not feed it to the model. The controller's
+  own cadence is `CONTROL_HORIZON_S` (0.65 s) and does not follow it — see
+  LATERAL_CONTROLLER.md §10 and §12.
 - **The panda's speed-scaled torque limit is inert** (see *Panda safety*):
   `bmw.h` never updates `vehicle_speed`, so the limit is 12 Nm at every speed.
   Fixing it needs a firmware change with on-car validation.

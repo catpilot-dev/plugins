@@ -1,35 +1,11 @@
 """BMW LKA mode — two-stage disengagement via the selfdrived.events_filter hook.
 
-DCC's minimum engagement speed (30 km/h) makes intersection turns fully manual
-in stock form. This filter keeps openpilot's lateral control engaged when DCC
-drops (cancel press, brake press, or DCC's own min-speed cutout), so the driver
-owns gas/brake while the StepperServo keeps steering:
-
   FULL (lat+long, DCC on) --cancel/brake/DCC drop--> LKA (lat only) --cancel--> OFF
 
-The longitudinal path is physically inert in LKA — carcontroller only emits
-stalk-emulation commands while cruiseState.enabled — but openpilot must also
-stop *claiming* longitudinal authority, or checks that key off carControl
-believe it is driving. See the gasPressedOverride note below.
-
-Stage-2 detection keys on the cancel press's RISING edge: buttonCancel fires on
-both press and release edges, and the stage-1 release lands after DCC has
-already dropped — acting on the release would cascade straight to OFF.
-
-On the entry side the filter clears resumeBlocked on the sub-30 stalk engage
-gesture (see the note in filter()) and, in every state, openpilot 1.0's
-startupCruiseCanceled, whose "Cruise Canceled" message is false on this car.
-
-Everything else (DM escalation, doors, seatbelt, steering faults, soft
-disables) passes through untouched and still fully disengages. Stripping
-pedalPressed while engaged also neutralizes DisengageOnAccelerator on this car.
-
-Without a stepper servo there is nothing for LKA to steer with, so the mode is
-bypassed completely: openpilot follows DCC — any DCC drop disengages, brake and
-cancel disengage as stock — and the sub-30 stalk engage is off (carstate). Route
-4ac (2026-10-01, servo unplugged) sat in LKA for 14 s with nothing steering.
-
-Brief: .superpowers/sdd/2026-08-14-bmw-lka-mode/lka-mode-brief.md
+Strips only pedalPressed, buttonCancel, resumeBlocked, wrongGear and
+startupCruiseCanceled, each under its own condition; every other event passes
+through and still disengages. Without a stepper servo there is no LKA:
+openpilot follows DCC. DESIGN.md: "LKA mode".
 """
 
 
@@ -72,18 +48,13 @@ class LkaModeFilter:
     from opendbc.car.structs import car
     EventName = log.OnroadEvent.EventName
 
-    # openpilot 1.0 startupCruiseCanceled ("Cruise Canceled: Cruise was on at startup", PERMANENT,
-    # with the disengage chime) fires when cruiseState.enabled is already true on selfdrived's first
-    # valid frame. Here cruiseState.enabled is DCC's CruiseActive and openpilot never cancels DCC, so
-    # the alert is false. It can still happen (selfdrived restarting mid-drive with DCC engaged), so
-    # strip it in every state, before the early returns below.
+    # False alert on this car; stripped in every state, so keep it before the early returns.
     startup = getattr(EventName, 'startupCruiseCanceled', None)
     if startup is not None and startup in events.events:
       events.events[:] = [e for e in events.events if e != startup]
 
     if not self.servo:
-      # No LKA: openpilot follows DCC. Brake and cancel already disengage as
-      # stock; a DCC drop on its own (min-speed cutout, DSC) needs pcmDisable.
+      # No LKA: brake and cancel disengage as stock, a DCC drop on its own needs pcmDisable.
       if op_enabled and not CS.cruiseState.enabled:
         events.add(EventName.pcmDisable)
       self._gear_disengage(events, CS, op_enabled)
@@ -96,22 +67,8 @@ class LkaModeFilter:
         self.cancel_press_in_lka = op_enabled and not dcc_on
 
     if not op_enabled:
-      # Fresh-start engage block (route 418 seg 0, 2026-08-22). card.py only
-      # calls initialize_v_cruise on the carControl.enabled rising edge, so
-      # carState.vCruise sits at V_CRUISE_UNSET (255) until openpilot has
-      # engaged once in the drive. Stock then refuses entry on any
-      # accelCruise/resumeCruise event while vCruise > 250 — a guard against
-      # resuming a cruise that was never set. But below minEnableSpeed this
-      # port's own engage gesture IS an accelCruise release edge
-      # (carstate.should_button_enable source 2), so the request and the block
-      # land on the same frame and LKA can never be entered on a fresh boot.
-      #
-      # Nothing the guard protects is at risk here: card initializes v_cruise
-      # on the enable edge either way, and LKA holds no longitudinal authority
-      # at all. So clear it on exactly the frames the port calls an engage
-      # gesture — DCC off, below minEnableSpeed, accel/decelCruise release —
-      # and leave it standing everywhere else, including a resume press and
-      # any press at DCC speeds. Every other NO_ENTRY alert passes through.
+      # The sub-30 stalk engage gesture lands on the same frame as stock's resumeBlocked on a
+      # fresh boot. Clear it on exactly those frames, never for resume or at DCC speeds.
       if not dcc_on and CS.vEgo < MIN_ENABLE_SPEED and any(
           be.type in (ButtonType.accelCruise, ButtonType.decelCruise) and not be.pressed
           for be in CS.buttonEvents):
@@ -123,16 +80,8 @@ class LkaModeFilter:
       strip.add(EventName.buttonCancel)
 
     if not dcc_on:
-      # LKA holds no longitudinal authority — carcontroller gates every stalk
-      # send on cruiseState.enabled — so openpilot must not claim any either.
-      # ET.OVERRIDE_LONGITUDINAL is what clears CC.longActive; nothing else
-      # does here, since stripping pedalPressed removed the only event that
-      # dropped it on this car. Route 411 seg 5 (09:59:33): a 0.85 g driver
-      # brake in LKA ran ExcessiveActuationCheck's longitudinal branch against
-      # the driver's own deceleration, latching an "Excessive Actuation"
-      # soft-disable that then blocked re-engagement for the rest of the drive.
-      # State.overriding keeps latActive (it is in ACTIVE_STATES) and still
-      # yields to USER_DISABLE, so stage-2 cancel is unaffected.
+      # The only thing that clears CC.longActive in LKA. Without it ExcessiveActuationCheck
+      # judges the driver's own braking and locks openpilot out (route 411 seg 5).
       events.add(EventName.gasPressedOverride)
 
     events.events[:] = [e for e in events.events if e not in strip]
@@ -140,13 +89,8 @@ class LkaModeFilter:
 
   @staticmethod
   def _gear_disengage(events, CS, op_enabled):
-    # Only Drive permits engagement (route 3fb seg 2, user ruling 2026-08-16):
-    # any other definite gear — FULL or LKA — disengages directly instead of
-    # wrongGear's soft-disable "Gear not D" countdown. pcmDisable =
-    # USER_DISABLE with the normal disengage chime; it never occurs otherwise
-    # on this car (pcmCruise=False). `unknown` (transient CAN glitch) is left
-    # to the stock soft-disable so a one-frame dropout can't instantly
-    # disengage. Entry-side gating is stock wrongGear NO_ENTRY, untouched.
+    # Any definite gear but Drive disengages at once. `unknown` (a CAN glitch) stays with
+    # stock's soft-disable, so a one-frame dropout cannot disengage.
     from openpilot.cereal import log
     from opendbc.car.structs import car
     EventName = log.OnroadEvent.EventName
