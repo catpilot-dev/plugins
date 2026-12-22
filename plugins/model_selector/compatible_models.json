@@ -34,10 +34,8 @@
         "vision": "6a7d09ad-bcc9-43bc-916d-29287e60cee2/200",
         "policy": "05a58a51-e0e3-4e9b-8e27-e644685f2c50/100"
       },
-      "verified_on": [
-        "1.0"
-      ],
-      "notes": "POP driving model (#37727) converted to the supercombo layout by tools/legacy_policy_swap.py (policy + retrained hidden-state summarizer); test driven on 0.11.2 (BMW E90, routes 517-534, 2026-11-04..09); compiles and runs on openpilot 1.0's ModelState with tinygrad 9ae5c0bd3 (C3 spike 2026-12-16); on-car check on 1.0 pending"
+      "verified_on": [],
+      "notes": "POP driving model (#37727) converted to the supercombo layout by tools/legacy_policy_swap.py (policy + retrained hidden-state summarizer); test driven on 0.11.2 (BMW E90, routes 517-534, 2026-11-04..09); compiles and runs on openpilot 1.0's ModelState with tinygrad 9ae5c0bd3 (C3 spike 2026-12-16) but not test driven on 1.0, so not offered there"
     }
   ],
   "dm": [

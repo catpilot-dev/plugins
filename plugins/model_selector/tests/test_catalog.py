@@ -299,7 +299,7 @@ class TestShippedCatalog:
     for t in ('driving', 'dm'):
       assert [e['id'] for e in c[t] if '1.0' in e.get('baseline_for', [])] == [f"stock_{'' if t == 'driving' else 'dm_'}1.0"]
       assert all('0.11.2' not in e.get('verified_on', []) for e in c[t])
-      assert all(e.get('verified_on') and set(e['verified_on']) == {'1.0'} for e in c[t])
+      assert all(set(e['verified_on']) <= {'1.0'} for e in c[t])   # empty = not test driven here, not offered
 
   def test_stock_driving_is_scarab_with_the_tag_hash(self, cat):
     """v1.0 ships Scarab (Crumbly Cheddar weights, LFS oid 962396e7...) as driving_supercombo.onnx;
@@ -331,13 +331,12 @@ class TestShippedCatalog:
       m = re.search(r'oid sha256:([0-9a-f]{64})\nsize (\d+)', f.read_text())
       assert m and (m.group(1), int(m.group(2))) == (e['sha256'], e['size'])
 
-  def test_shipped_catalog_lists_pop_as_converted_and_verified(self, cat):
-    """POP was test driven on 0.11.2 (routes 517-534); the v1.0 spike showed it compiles and runs on
-    v1.0's ModelState with the new tinygrad, so it stays offered. Never the baseline: the release's
-    own model stays the fallback."""
+  def test_shipped_catalog_keeps_pop_but_does_not_offer_it(self, cat):
+    """POP was test driven on 0.11.2 only (routes 517-534). It compiles and runs on 1.0's ModelState, but
+    without a test drive on 1.0 it is not offered there. The entry stays, so one drive can re-enable it."""
     c = cat.load_catalog()
     pop = next(e for e in c['driving'] if e['id'] == 'pop_supercombo_37727')
-    assert pop['source'] == 'converted' and pop['verified_on'] == ['1.0']
+    assert pop['source'] == 'converted' and pop['verified_on'] == []
     assert pop.get('baseline_for', []) == []
     f = pop['files'][0]
     assert f['name'] == 'driving_supercombo.onnx'
