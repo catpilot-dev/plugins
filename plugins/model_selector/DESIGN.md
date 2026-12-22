@@ -167,7 +167,7 @@ date heuristics it replaced (`MIN_MODEL_DATE`, the revert-name filter) are gone.
 
 - **Catalog** — `compatible_models.json`, at the plugin root so every deploy
   overwrites it. `data/` is preserved across reinstalls and would freeze a
-  catalog placed there. Entries carry `verified_on: ["0.11.2", …]`; one entry per
+  catalog placed there. Entries carry `verified_on: ["1.0", …]`; one entry per
   type per version also carries `baseline_for`, marking the known-good fallback.
 - **Version** — read from `/data/openpilot/openpilot/common/version.h`, falling back to
   `manifest.OPENPILOT_VERSION`.
@@ -200,7 +200,7 @@ rewritten to name it. So is a tracker naming a model with no recorded sha256
 DM directory has the same `dmonitoring_model.onnx` name, cannot be checked
 against the running file, and stock is what runs. A tracker naming a model with
 a recorded hash is left alone; a mismatch there is drift (below). Legacy split
-models are not loadable on 0.11.2; they are hidden from SELECT, so they stay on
+models are not loadable since 0.11.2; they are hidden from SELECT, so they stay on
 disk until deleted over ssh.
 
 ### Converted models and the release asset
@@ -219,7 +219,8 @@ catpilot-dev/plugins), and the entry's `url`, `sha256` and `size` pin exactly
 those bytes: the catalog, not the release page, is the trust root. The asset
 name is stable, so the URL is known before publishing. Entries ship with
 `verified_on: []` until a test drive on that version. POP passed its 0.11.2 test drive
-(routes 517–534, 2026-11-04..09) and is `verified_on: ["0.11.2"]`; the
+(routes 517–534, 2026-11-04..09); its state on the current version is the entry's
+`verified_on` and `notes`. The
 release asset must be published before the catalog that lists it ships, or a
 download on a fresh install fails.
 
@@ -285,9 +286,9 @@ model installable.
 | `ui.software_settings_extend` | `on_software_settings_extend` | 50 | Injects the model-selector rows into Settings → Software |
 | `device.health_check` | `on_health_check` | 50 | Accumulator hook; opportunistically caches freshly compiled PKLs for both active models, imports the stock model, publishes `/data/models/.drift`, returns `{…, "model_selector": {"status": "ok"}}` |
 
-The manifest declares `"min_openpilot": "0.11.2"` (read by catpilot's
-`check_compatibility`), so the plugin does not load on a release with the split
-model layout.
+The manifest's `min_openpilot` / `max_openpilot` (read by catpilot's
+`check_compatibility`) keep the plugin on openpilot 1.0, so it does not load on
+a release with the split model layout.
 
 ## Config / paths
 
@@ -334,10 +335,9 @@ Settings → Plugins toggle. The moving parts are file locations:
 
 ## Notes / rough edges
 
-- `add_model_from_pr` references a `registry` name that isn't loaded in that
-  function's scope before use — the dedup loop over `registry.items()` looks
-  like it would raise `NameError`. The primary path (`update-registry`) does not
-  hit this. Documented as-is; not verified on device.
-- The CLI "Next steps" hints in `download_model` point at an old
-  `selfdrive/modeld/model_swapper.py` path; the actual swapper is this plugin's
-  `model_swapper.py`.
+- `update-registry` still queries the pre-nesting directory
+  (`selfdrive/modeld/models`), and `add-model`, `add-from-pr` and
+  `update-registry` record new driving models with the split
+  `driving_vision.onnx` / `driving_policy.onnx` file names, which this version
+  cannot load. The maintainer CLI therefore does not pick up current models by
+  itself; the CI watch (above) uses the right path and file names.

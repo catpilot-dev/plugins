@@ -14,7 +14,7 @@ Serves the catpilot installer binary to comma devices, replacing
 
 The device setup app passes any dotted URL through unmodified and requires the
 response to be an aarch64 ELF, which it saves to `/tmp/installer` and executes
-(see catpilot `system/ui/tici_setup.py`). The installer binary embeds a
+(see catpilot `openpilot/system/ui/tici_setup.py`). The installer binary embeds a
 `?`-terminated, space-padded git URL and branch — a format comma designed for
 fork installers. The Worker bundles the padded template binaries as static
 assets and rewrites those two fields per request; the branch comes from the URL
@@ -47,7 +47,8 @@ curl -s -A "AGNOSSetup-12.8" -o assets/installer-template-legacy \
   "https://installer.comma.ai/commaai/release3"
 file assets/installer-template*   # both: ELF 64-bit LSB, ARM aarch64
 
-printf 'v0.11.1' > assets/stable   # stable pointer
+# stable pointer: the BRANCH name, with its release- prefix (served verbatim)
+printf 'release-v0.11.2' > assets/stable
 
 wrangler deploy          # creates the custom domain + DNS + cert automatically
 ```
@@ -55,20 +56,20 @@ wrangler deploy          # creates the custom domain + DNS + cert automatically
 Smoke test (any machine):
 
 ```bash
-curl -s https://install.catpilot.dev/v0.11.1 -o /tmp/inst
+curl -s https://install.catpilot.dev/v0.11.2 -o /tmp/inst
 file /tmp/inst                                  # aarch64 ELF
 strings -a /tmp/inst | grep catpilot.git        # patched URL
-strings -a /tmp/inst | grep '^v0\.11\.1?'       # patched branch
+strings -a /tmp/inst | grep '^release-v0\.11\.2?'   # patched branch
 curl -s -o /dev/null -w '%{http_code}\n' https://install.catpilot.dev/v9.9.9   # 409
 ```
 
 ## Per release
 
-1. Push the release branch `vX.Y.Z` in the catpilot repo (and the matching
+1. Push the release branch `release-vX.Y.Z` in the catpilot repo (and the matching
    branch in the plugins repo; cut the COD GitHub release).
 2. Move the stable pointer and redeploy:
    ```bash
-   printf 'vX.Y.Z' > assets/stable
+   printf 'release-vX.Y.Z' > assets/stable
    wrangler deploy
    ```
 

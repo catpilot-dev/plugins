@@ -8,8 +8,9 @@ no required process dependencies (`dependencies: []`) — it reads pre-downloade
 offline OSM tiles directly (`osm_query.OsmTileReader`). That tile reader is
 speedlimitd's **sole OSM source**: road identity, highway class and posted
 `maxspeed` all come from it, and no OSM data arrives over a cereal service.
-speedlimitd subscribes only to stock services (`modelV2`,
-`gpsLocationExternal`, `deviceMotion`).
+speedlimitd subscribes only to stock services: `modelV2`,
+`gpsLocationExternal`, `deviceMotion`, `carState` (the driver's set speed and the
+blinkers) and `deviceState` (the onroad session id for the persistent mode).
 
 The governing constraint is **vision-only by default in China**: OSM
 *maxspeed* and OSM *geometry* are treated as unreliable there (roads stack in
@@ -47,9 +48,8 @@ message, draws MAX and its source label, and handles the mode tap (see
 
 ## Source fusion — "lowest valid reading wins"
 
-Despite the plugin.json description, which still mentions a three-tier
-OSM/YOLO/inference *priority*, the live logic (`update()`) is a
-**`min()` over candidate speeds**, not a priority cascade. Each candidate is
+The live logic (`update()`) is a **`min()` over candidate speeds**, not a
+priority cascade. Each candidate is
 `(speed_kph, source_id, confidence)`; the lowest speed wins:
 
 | Candidate | source id | confidence | Included when |
@@ -196,11 +196,10 @@ Outside China, OSM replaces the base only when **all** of:
 - the toggle (`osm_integration_enabled`) is on,
 - `last_osm_speed_kph >= 30.0` — the same 30 km/h floor as `MIN_SPEED_LIMIT`,
   rejecting implausible tags,
-- `now - last_osm_speed_t <= 2.0 * self._osm_query_interval` — **two query
-  intervals**; the freshness window is an absolute `OSM_SPEED_FRESH_S = 10 s`
-  (decoupled from the query cadence 2026-08-18 when queries moved 5 s → 1 s)
-  window. One missed/`None` query keeps the limit; a sustained loss (two
-  consecutive misses) falls back to vision.
+- `now - last_osm_speed_t <= OSM_SPEED_FRESH_S` (10 s, absolute; decoupled from
+  the query cadence on 2026-08-18, when queries moved 5 s → 1 s). A few
+  missed/`None` queries keep the limit; no reading for more than 10 s falls
+  back to vision.
 
 In China — and until the first GPS fix has *resolved* a country — two further
 conditions apply on top of these. All of it is now one predicate, `_osm_gate`;
@@ -392,7 +391,7 @@ defense lives here**. It low-passes measured `|a_y| = |v·yawRate|` from
 only **moves down or holds** (never chases a_y up), floored at `REACT_MIN_SPEED`.
 Release ramps back up at `REACT_RELEASE_RATE = 1 m/s²` after
 `REACT_QUIET_S = 2 s` below `threshold − 0.3`, or immediately if `deviceMotion` goes
-stale (`REACT_LIVEPOSE_STALE_S = 1 s`) — a stalled localizer must not latch a
+stale (`REACT_MOTION_STALE_S = 1 s`) — a stalled localizer must not latch a
 cap forever.
 
 Both curve caps enter the same `min()` as **safety-class** (source 4) sources:
@@ -665,15 +664,17 @@ in the rlog.
 | Hook | Module.function | Role |
 |---|---|---|
 | `planner.v_cruise` | `planner_hook.on_v_cruise` | Target MAX in speedlimitd mode (may raise above the set speed while the card-hook heartbeat is fresh; lower-only otherwise); curve cap only in manual mode |
+| `planner.curve_speed_enabled` | `planner_hook.on_curve_speed_enabled` | Switch upstream's CurveSpeed off while this plugin's curve caps are confirmed running (see [Curve speed ownership on 1.0](#curve-speed-ownership-on-10)) |
+| `car.v_cruise_update` | `cruise_hook.on_v_cruise_update` | Before the stock set-speed step: keep the set speed at MAX in speedlimitd mode, seed vEgo on a switch to manual, publish the `speedlimit_seed_alive` heartbeat |
+| `car.v_cruise_updated` | `cruise_hook.on_v_cruise_updated` | After the stock step: notice a driver change of the set speed and ask the daemon for manual mode |
+| `ui.vehicle_settings` | `ui_overlay.on_vehicle_settings` | Add the "Curve Speed (speedlimitd)" toggle to ui_mod's Driving panel |
 | `ui.render_overlay` | `ui_overlay.on_render_overlay` | Draw the MAX source label and handle the MAX-box tap, only while longitudinal control is active (not LKA mode, not disengaged) |
 | `ui.hud_set_speed_override` | `ui_overlay.on_hud_set_speed_override` | Put `maxKph` (display units) in the stock MAX box while cruise is set; stock otherwise |
 | `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive |
 
 The process itself (`speedlimitd`, `only_onroad`) is declared under
 `processes`. `ui_overlay.on_state_subscriptions` exists but is a no-op and is
-**not** registered in `plugin.json` (speedLimitState moved to the plugin bus);
-there is **no** `planner.subscriptions` / `ui.state_subscriptions` registration
-— *(both corrections to the old README's hook table).*
+**not** registered in `plugin.json` (speedLimitState is on the plugin bus).
 
 ## MAX block (UI)
 
@@ -715,14 +716,23 @@ The round sign is gone; the stock MAX box is the one speed block. `ui_overlay.py
 
 ## `speedLimitState` telemetry (plugin bus dict, 5 Hz)
 
-Published by `_sl_pub.send({...})`. `slot0.capnp` reserves `CustomReserved0`
-with an older subset; the live dict is the authoritative payload:
+Published by `_sl_pub.send({...})`; this dict is the authoritative payload.
+`cereal/slot0.capnp` is not part of it: it is the schema of the cereal message
+(slot 0) used until 2026-05-26, kept to decode old rlogs. `plugin.json` does not
+declare it, so it is not injected and slot 0 is free.
 
 | Field | Meaning |
 |---|---|
-| `speedLimit` | displayed limit (km/h, snapped, post display-ladder) |
+| `speedLimit` | fused limit (km/h, CN-ladder snapped, or rounded to 5 km/h when the OSM base is the source), before offset and VISION hold |
 | `source` | winning source id: 1 = YOLO, 2 = base inference, 4 = safety cap |
 | `confirmed` | mode as a bool (True = speedlimitd mode; sticky) |
+| `mode` | the same as a word: `speedlimitd` or `manual` |
+| `maxSeq` | +1 on every mode change (the card hook's acknowledgement) |
+| `maxKph`, `maxLabel` | what the screen shows and the planner targets, see [MAX rule](#max-rule-daemon) (0 / `MANUAL` = nothing to show) |
+| `roadLimit`, `roadLabel` | the road limit after the VISION hold, without offset or curve cap, and its label (`OSM` / `VISION`) |
+| `nameGuard` | seconds of same-name guard left on a VISION drop (0 = not holding) |
+| `nameGuardRelease` | why the guard last let a drop through (shown for 5 s): `lane_change`, `name_change`, `empty_name`, `expiry` |
+| `curveCaps` | this daemon's curve caps are running (`CurveSpeedEnabled`); `planner.curve_speed_enabled` keys on it |
 | `confidence` | winning candidate's confidence (0–1) |
 | `inferenceMode` | `'osm'` (OSM maxspeed base), `'gs_osm'` (expressway promote), or `'lane_count'` |
 | `yoloSpeed` | YOLO reading (km/h; placeholder, 0) |
@@ -732,8 +742,8 @@ with an older subset; the live dict is the authoritative payload:
 | `wayRef` | matched OSM ref (e.g. `G2`) |
 | `roadName` | matched OSM road name |
 | `laneCount` | `lane_count_stable` (debounced) |
-| `laneWidth` | smoothed lane width (m) from `lane_centering` plugin |
-| `laneWidthClass` | road-class hint from lane width |
+| `laneWidth` | smoothed lane width (m) from the plugin-bus topic `lane_centering_state`; always 0, no current plugin publishes that topic |
+| `laneWidthClass` | road-class hint from lane width; always `''` for the same reason |
 | `curvatureCap` | snapped proactive curve cap (km/h, 0 = none) |
 | `safetyCapped` | a safety cap is the active/binding source |
 | `safetyCap` | lowest safety-class candidate, snapped (km/h, 0 = none), published even when a guessed limit is lower; bounds the lead override |
@@ -758,24 +768,23 @@ restart.
 | `MapdCurveTargetLatAccel` | `1.5` | Proactive vision curve-cap target a_y (m/s²), clamp [1.0, 3.0] |
 | `MapdReactLatAccel` | `2.5` | Reactive measured-a_y threshold (m/s²), clamp [1.8, 3.0]; **0 disables** the reactive cap |
 | `CurveSpeedEnabled` | `1` (only an explicit `0` is off) | Driving-panel toggle "Curve Speed (speedlimitd)" (openpilot 1.0): ON = both curve caps run and upstream's CurveSpeed is neutralised; OFF = both caps off, upstream CurveSpeed is the only curve slow-down. See [Curve speed ownership on 1.0](#curve-speed-ownership-on-10) |
+| `OsmDataIntegration` | `'0'` (China) / `'1'` (elsewhere), region-resolved once on first GPS fix | Use OSM `maxspeed` as the base speed source when fresh — see [OSM Data Integration](#osm-data-integration-opportunistic-base-source) |
+| `OsmTilesMissing` | daemon-written only, no default file | Last `OsmTileReader.tile_missing` reading; consumed by ui_mod's Driving-panel warning, not read back by speedlimitd |
 
 The two lateral-accel params keep a legacy `Mapd` prefix: they tune the vision
 and reactive curve caps only, and renaming them would orphan the values already
 stored on devices.
-| `OsmDataIntegration` | `'0'` (China) / `'1'` (elsewhere), region-resolved once on first GPS fix | Use OSM `maxspeed` as the base speed source when fresh — see [OSM Data Integration](#osm-data-integration-opportunistic-base-source) |
-| `OsmTilesMissing` | daemon-written only, no default file | Last `OsmTileReader.tile_missing` reading; consumed by ui_mod's Driving-panel warning, not read back by speedlimitd |
 
 The whole plugin is enabled/disabled from **Settings → Plugins** (framework
-toggle), not a param. *(The old README's `MapdSpeedLimitControlEnabled` param
-is dead — it is read nowhere in the code.)*
+toggle), not a param.
 
 ## Per-country speed tables
 
 `speed_tables/*.toml` — `cn` (China, GB 5768), `de` (Germany, StVO), `au`
 (Australia). Selected by GPS `bbox` (`country_from_gps`); default is China. Each
 holds `urban`/`nonurban` road-class → `{multi, single}` limits, a
-`default_fallback`, a `lane_width_class` table (lane width → road-class vote),
-and the country `bbox`. Adding a country is a new TOML, no code change.
+`default_fallback` and the country `bbox`. `cn` also has a `lane_width_class` table (lane width →
+road-class vote), which has no effect today (see `laneWidth` above). Adding a country is a new TOML, no code change.
 
 Only `cn` is road-validated (Shanghai). `de` and `au` ship as reasonable
 table values but have never been driven — treat them as starting points, not
@@ -791,10 +800,12 @@ tuned configurations, and say so if anyone reports behavior there.
   hold cost outweighed the protection.
 - **Edge-lane vs middle-lane counts.** From an edge lane the far side of the
   road is hard to see, so the raw count under-reads; the edge boost compensates
-  but a sustained edge-lane *misread* on a genuine expressway (base 2 for ≥3 s)
-  can release a 100/120 G/S hold to 40 — an accepted trade for the counter
-  reporting what vision actually sees on narrow roads, damped by the 3 s narrow
-  accumulator and the display ladder.
+  but only from a base of 3 lines, so a sustained edge-lane misread (base 2 for
+  ≥3 s) on an ordinary wide road still gives a spurious 40 — an accepted trade
+  for the counter reporting what vision actually sees on narrow roads, damped by
+  the 3 s narrow accumulator and the VISION hold. On an expressway it no longer
+  releases a 100/120 G/S hold while the tile reader still matches the G/S way
+  (2026-11-09, see *Narrow section* above).
 - **Stacked/elevated OSM geometry.** Offline tiles carry no layer/bridge/
   altitude, so the matched way flickers among vertically-stacked roads; this is
   exactly why ordinary-road inference is lane-count-first and OSM road-type is

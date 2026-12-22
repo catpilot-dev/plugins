@@ -14,18 +14,18 @@
 
 Fork of openpilot with the plugin framework built-in. Contains:
 
-- `selfdrive/plugins/hooks.py` — HookRegistry: register, run, fail-safe
-- `selfdrive/plugins/registry.py` — PluginRegistry: manifest scanning, enable/disable, lazy per-process load
-- `selfdrive/plugins/manifest.py` — plugin.json parsing/validation
-- `selfdrive/plugins/plugind.py` — Boot-time plugin manager process (also dispatches `device.health_check`)
-- `selfdrive/plugins/builder.py` — Boot-time capnp/services/events injection
-- `selfdrive/plugins/plugin_bus.py` — ZMQ IPC pub/sub (PluginPub/PluginSub)
-- `selfdrive/plugins/api.py`, `update_checker.py` — localhost REST API for COD (plugin list, enable/disable), plugins-repo update check
-- Hook call sites in: controlsd, selfdrived, card, longitudinal_planner, ui layouts, ui_state, hud/onroad renderers, application — 19 in total, listed in `HOOK_INTEGRATION_POINTS.md`
+- `openpilot/selfdrive/plugins/hooks.py` — HookRegistry: register, run, fail-safe
+- `openpilot/selfdrive/plugins/registry.py` — PluginRegistry: manifest scanning, enable/disable, lazy per-process load
+- `openpilot/selfdrive/plugins/manifest.py` — plugin.json parsing/validation
+- `openpilot/selfdrive/plugins/plugind.py` — Boot-time plugin manager process (also dispatches `device.health_check`)
+- `openpilot/selfdrive/plugins/builder.py` — Boot-time capnp/services injection and param defaults
+- `openpilot/selfdrive/plugins/plugin_bus.py` — ZMQ IPC pub/sub (PluginPub/PluginSub)
+- `openpilot/selfdrive/plugins/api.py`, `update_checker.py` — localhost REST API for COD (plugin list, enable/disable), plugins-repo update check
+- Hook call sites in: controlsd, selfdrived, card, longitudinal_planner, ui layouts, ui_state, hud/onroad renderers, application — listed in `HOOK_INTEGRATION_POINTS.md`
 
 No `plugins/` directory — all plugin code lives in the plugins repo.
 
-### plugins (`~/catpilot-dev/plugins/` → `catpilot-dev/plugins`, branches `dev`/`main`)
+### plugins (`~/catpilot-dev/plugins/` → `catpilot-dev/plugins`, branches `dev`, `main` and one `release-vX.Y.Z` per catpilot release)
 
 Hooks-only plugins. No framework code, no overlays. Works on both C3 and RK3588 via `device_filter`.
 
@@ -35,6 +35,9 @@ plugins/
   install.d/              # Helpers sourced by install.sh (mapd_migration.sh, retire_plugins.sh, ...)
   plugins/
     config.py             # Shared path config; deployed to /data/plugins-runtime/config.py
+    fonts.py              # Shared font helper; deployed next to config.py
+    custom_capnp.py       # Injects plugin schemas into catpilot's cereal (run by install.sh)
+    services.py           # Injects plugin services into cereal/services.py (run by install.sh)
     bmw_e9x_e8x/          # BMW E8x/E9x car interface (monkey-patch registration)
     bus_logger/           # Plugin bus capture for logging
     c3_compat/            # Comma 3 AGNOS compatibility (boot patches, venv_sync)
@@ -42,6 +45,9 @@ plugins/
     screen_capture/       # Tap-to-capture screenshots
     speedlimitd/          # Speed limit fusion (process + hook); reads OSM data from local tiles
     ui_mod/               # Custom UI panels: Driving, Plugins, drive stats, route map
+  infra/installer/        # install.catpilot.dev Worker
+  logos/                  # Car brand emblems and icons
+  tools/                  # Maintainer tools (PC only)
   docs/                   # This documentation
 ```
 
@@ -53,30 +59,26 @@ runtime dir).
 
 ### connect-on-device (`~/catpilot-dev/connect-on-device/` → `catpilot-dev/connect-on-device`)
 
-Web app for device management. Served on port 8082 (redirected from port 80 via iptables in `setup_service.sh`). Works on both C3 and RK3588.
+Web app for device management. Served directly on port 80 (`setup_service.sh` gives Python `cap_net_bind_service`); port 8082 also answers, for old bookmarks. Works on both C3 and RK3588.
 
 ---
 
 ## Runtime Layout on Device
 
 ```
-/data/openpilot/            # catpilot (git clone, branch rk3588 or dev)
-  selfdrive/plugins/        # Hook system + plugind (built-in to catpilot)
+/data/openpilot/            # catpilot (git clone, branch release-vX.Y.Z or dev)
+  openpilot/selfdrive/plugins/  # Hook system + plugind (built-in to catpilot)
 
-/data/plugins/              # Plugins source repo (git clone, branch dev)
+/data/plugins/              # Plugins source repo (git clone, same branch as catpilot)
   plugins/
     config.py               # Source; copied to /data/plugins-runtime/config.py
 
 /data/plugins-runtime/      # Deployed plugin runtime (written by install.sh)
   config.py                 # Shared path config — importable by all plugins
-  bmw_e9x_e8x/
-  bus_logger/
-  c3_compat/
-  model_selector/
-  screen_capture/
-  speedlimitd/
-  ui_mod/
-    data/                   # Plugin-specific param storage (plugin_data_dir())
+  fonts.py                  # Shared font helper
+  <plugin id>/              # One directory per plugin in plugins/
+    data/                   # Plugin-specific param storage (plugin_data_dir()); kept across reinstalls
+    .disabled / .enforced   # Markers: user switched it off / locked on
 
 /data/connect-on-device/    # COD repo (git clone)
 ```
@@ -105,6 +107,7 @@ This import works in both:
 | `PLUGINS_RUNTIME_DIR` | `/data/plugins-runtime` |
 | `PLUGINS_REPO_DIR` | `/data/plugins` |
 | `PARAMS_DIR` | `/data/params/d` |
+| `MEDIA_DIR` | `/data/media` |
 
 **Helpers**: `plugin_data_dir(plugin_id)` → `Path(PLUGINS_RUNTIME_DIR) / plugin_id / "data"`
 
@@ -118,10 +121,10 @@ Plugin params are **NOT** in `params_keys.h`. Using `Params().get()` for unknown
 from config import read_plugin_param, write_plugin_param
 
 # Read: returns '' if not set
-value = read_plugin_param("speedlimitd", "SpeedLimitConfirmed")
+value = read_plugin_param("speedlimitd", "CurveSpeedEnabled")
 
 # Write
-write_plugin_param("speedlimitd", "SpeedLimitConfirmed", "1")
+write_plugin_param("speedlimitd", "CurveSpeedEnabled", "1")
 ```
 
 Files are stored at `/data/plugins-runtime/<id>/data/<key>`.
@@ -130,13 +133,16 @@ Files are stored at `/data/plugins-runtime/<id>/data/<key>`.
 
 ## Plugin Manifest Format
 
+speedlimitd's manifest, shortened:
+
 ```json
 {
   "id": "speedlimitd",
-  "name": "Speed Limit Middleware",
+  "name": "Speed Limit Daemon",
   "version": "1.0.0",
   "type": "hybrid",
-  "device_filter": ["tici", "tizi", "mici", "rk3588"],
+  "min_openpilot": "1.0.0",
+  "max_openpilot": "1.0.99",
   "hooks": {
     "planner.v_cruise": {
       "module": "planner_hook",
@@ -145,50 +151,72 @@ Files are stored at `/data/plugins-runtime/<id>/data/<key>`.
     }
   },
   "processes": [
-    {"name": "speedlimitd", "module": "speedlimitd", "condition": "only_onroad"}
+    {"name": "speedlimitd", "module": "speedlimitd", "condition": "only_onroad", "requires": {}}
   ],
-  "cereal": {
-    "slots": [0],
-    "services": {
-      "speedLimitState": [true, 1.0, 1]
-    },
-    "event_names": ["speedLimitActive", "speedLimitConfirmRequired"]
-  },
   "params": {
-    "SpeedLimitConfirmed": {"type": "string", "default": "0", "desc": null}
+    "CurveSpeedEnabled": {"type": "bool", "default": true, "label": "...", "desc": "..."}
+  }
+}
+```
+
+A plugin that publishes its own cereal message adds two more top-level keys
+(bus_logger's, shortened):
+
+```json
+{
+  "cereal": {
+    "slots": {
+      "1": {
+        "struct_name": "PluginBusLog",
+        "event_field": "pluginBusLog",
+        "schema_file": "cereal/slot1.capnp"
+      }
+    }
+  },
+  "services": {
+    "pluginBusLog": [true, 5.0, 1]
   }
 }
 ```
 
 Key fields:
-- **device_filter**: `["tici"]` for C3-only, `["rk3588"]` for RK3588-only, omit for all devices
+- **min_openpilot / max_openpilot**: the plugin does not load on a catpilot outside this range
+- **device_filter**: device types the plugin loads on (`tici` comma three, `tizi` comma 3X, `mici` comma four); omit for all devices
 - **processes**: daemons plugind spawns and supervises. `condition` is `always_run` (default), `only_onroad` (started when the device goes onroad, stopped when it goes offroad) or `only_offroad`; `requires` lists cereal services that must exist before the process is started
-- **cereal.slots**: Custom capnp struct slots 0-19 (must be unique per plugin)
-- **cereal.event_names**: Injected into `log.capnp` EventName enum at boot by `builder.py`
-- **params**: `desc` non-null = shown in Settings UI; `desc` null = internal only
+- **cereal.slots**: an object keyed by custom capnp slot number, 0-19 (must be unique per plugin). `schema_file` holds the struct's fields only, without the `struct` line
+- **cereal.standalone_schema**: file with supporting types, appended to `custom.capnp`
+- **cereal.safety_models**: `{name: ordinal}` added to `car.capnp`'s SafetyModel enum by install.sh
+- **cereal.event_names**: `{name: ordinal}`, meant for the `log.capnp` EventName enum. No plugin uses it, and on openpilot 1.0 install.sh adds no new entry (the line it inserts after has moved)
+- **services**: `{name: [should_log, frequency, decimation]}`, added to `cereal/services.py`
+- **params**: `default` is written to the plugin's `data/` dir when the file is missing. A param with a `desc` is listed in Connect-on-Device; the on-device Settings show only the rows a plugin adds itself
 
 ---
 
 ## Boot Flow
 
 ```
-continue.sh
+launch_chffrplus.sh
+  └─ apply a finished openpilot update, if one is staged
+  └─ /data/plugins/install.sh
+       └─ copy plugins to /data/plugins-runtime/
+       └─ inject plugin schemas and services into cereal
+  └─ first_boot_setup.sh   (only until it completes: clone plugins, download COD)
+  └─ c3_compat/boot_patch.sh   (comma three only)
   └─ /data/connect-on-device/setup_service.sh
-       └─ iptables: 80 → 8082 (PREROUTING + OUTPUT, idempotent)
-       └─ python server.py &   (COD web app)
-
-openpilot manager
-  └─ plugind (first process)
-       └─ builder.py
-            └─ patch custom.capnp with plugin cereal slots
-            └─ inject EventName entries into log.capnp
+       └─ python server.py &   (COD web app, port 80)
+  └─ build.py (scons)
+  └─ openpilot manager
+       └─ manager_init() → builder.py, before any process imports cereal
+            └─ patch custom.capnp / log.capnp with plugin cereal slots
             └─ register services in services.py
-            └─ write param defaults to /data/params/d/
-       └─ start plugin processes (speedlimitd, phone_watchdog, ...)
-  └─ controlsd, plannerd, card, ui, ...
-       └─ hooks._ensure_loaded() on first hooks.run() call
-            └─ PluginRegistry.discover() + load_enabled()
-            └─ plugin hook callbacks registered in this process
+            └─ write missing param defaults to /data/plugins-runtime/<id>/data/
+       └─ plugind
+            └─ start and supervise plugin processes (speedlimitd, bus_logger)
+            └─ health checks, REST API, update check, .needs_restart
+       └─ controlsd, plannerd, card, ui, ...
+            └─ hooks._ensure_loaded() on first hooks.run() call
+                 └─ PluginRegistry.discover() + load_enabled()
+                 └─ plugin hook callbacks registered in this process
 ```
 
 ---
@@ -215,7 +243,7 @@ Details per section: `plugins/c3_compat/DESIGN.md`.
 
 ## COD Integration
 
-- **Port 80**: iptables PREROUTING + OUTPUT redirect from 80 → 8082, applied by `setup_service.sh` on every boot. Uses `iptables-legacy` on C3/AGNOS, falls back to `iptables` on other platforms.
+- **Port 80**: COD binds it directly; `setup_service.sh` grants the venv's Python `cap_net_bind_service` on every boot (no iptables redirect).
 - **Plugin API**: plugind serves REST on `127.0.0.1:8083` — plugin list, enable/disable
 - **Software panel**: CHECK → DOWNLOAD → INSTALL flow matching stock openpilot
 
@@ -225,10 +253,10 @@ Details per section: `plugins/c3_compat/DESIGN.md`.
 
 ```bash
 # Verify COD running
-ssh comma@c3 "curl -s http://localhost:8082/api/health"
+ssh comma@c3 "curl -s http://localhost/health"
 
-# Verify iptables redirect
-ssh comma@c3 "sudo iptables-legacy -t nat -L PREROUTING | grep 8082"
+# Verify the plugin API (plugind)
+ssh comma@c3 "curl -s http://127.0.0.1:8083/v1/plugins"
 
 # Verify plugins deployed
 ssh comma@c3 "ls /data/plugins-runtime/"
@@ -246,5 +274,5 @@ print('Hook system OK')
 \""
 
 # Check plugin logs
-ssh comma@c3 "cat /tmp/plugin_logs/speedlimitd.log"
+ssh comma@c3 "cat /tmp/plugin_logs/plugin_speedlimitd.log"
 ```

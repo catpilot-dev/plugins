@@ -3,9 +3,9 @@
 Browse, download, and switch between openpilot driving and driver-monitoring
 models.
 
-This version targets **catpilot 0.11.2 onwards**. openpilot 0.11.2 loads a
+This version targets **catpilot 1.0**. openpilot loads a
 single combined driving model (`driving_supercombo.onnx`), so driving models
-saved on 0.11.1, which were split into separate vision and policy files, are not
+saved on 0.11.1 or older, which were split into separate vision and policy files, are not
 loadable here. They stay on disk but are hidden from **SELECT**, so the panel
 cannot delete them either; remove them over ssh (they live under
 `/data/models/driving/`).
@@ -36,8 +36,8 @@ Everything lives in **Settings → Software**. The plugin adds three rows:
 - **Driver Monitoring** — same, for the DM model.
 - **Tested Models** — tap **CHECK**. It lists the models that have been test
   driven on your openpilot version and aren't installed yet, and lets you
-  download one. The list ships with the plugin, so it updates when catpilot
-  does. The row shows status (`checking…`, `N available`, `downloading`,
+  download one. The list ships with the plugin, so it changes with plugin
+  updates. The row shows status (`checking…`, `N available`, `downloading`,
   `download complete`, `up to date`).
 
 When you activate a model, the plugin stages it and asks you to **Reboot** —

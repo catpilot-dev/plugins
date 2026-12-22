@@ -30,7 +30,7 @@ A plugin architecture that turns forks into composable, drop-in modules:
 
 ## Hook Points
 
-19 hook call sites implemented across controls, car, planning, device
+Hook call sites exist across controls, car, planning, device
 health, and UI — plus plugin-dispatched hooks (e.g. car plugins populate
 ui_mod's Driving panel). See `docs/HOOK_INTEGRATION_POINTS.md` for the
 authoritative list.
@@ -47,14 +47,18 @@ authoritative list.
 For true plug-and-play, a small set of changes would need to exist in upstream
 openpilot. These fall into two categories.
 
-### 1. Plugin framework (~30 lines, one-time)
+### 1. Plugin framework (new files, one-time)
 
-These files enable plugin discovery and hook dispatch:
+A self-contained package, `openpilot/selfdrive/plugins/`, plus its entries in the
+manager (`manager.py`, `process_config.py`):
 
-| File | Lines | Purpose |
-|------|-------|---------|
-| `openpilot/selfdrive/plugins/hooks.py` | ~20 | HookRegistry: register callbacks, dispatch with fail-safe |
-| `openpilot/selfdrive/plugins/registry.py` + `manifest.py` | ~10 (core) | Scan `plugins/`, parse plugin.json, lazy-load hook callbacks |
+| File | Purpose |
+|------|---------|
+| `hooks.py` | HookRegistry: register callbacks, dispatch with fail-safe |
+| `registry.py` + `manifest.py` | Scan `/data/plugins-runtime/`, parse plugin.json, lazy-load hook callbacks |
+| `builder.py` | Boot-time cereal injection (see below) |
+| `plugind.py`, `api.py`, `update_checker.py` | Plugin process supervision, health checks, REST API, update check |
+| `plugin_bus.py` | ZMQ pub/sub between plugins |
 
 Zero overhead when no plugins installed — `hooks.run()` returns the default
 value immediately if no callbacks are registered (~50ns).
@@ -69,7 +73,7 @@ These are the minimal touch points in upstream code:
 | `openpilot/selfdrive/controls/controlsd.py` | `controls.lat_controller_init`, `controls.curvature_correction`, `controls.post_actuators` | 6 |
 | `openpilot/selfdrive/controls/lib/longitudinal_planner.py` | `planner.v_cruise`, `planner.curve_speed_enabled` | ~14 |
 | `openpilot/selfdrive/selfdrived/selfdrived.py` | `selfdrived.events_filter`, `selfdrived.not_running_filter` | 6 |
-| `openpilot/selfdrive/car/card.py` | `car.cruise_initialized` | 2 |
+| `openpilot/selfdrive/car/card.py` | `car.post_fingerprint`, `car.v_cruise_update`, `car.cruise_initialized`, `car.v_cruise_updated` | ~8 |
 | `openpilot/selfdrive/ui/onroad/augmented_road_view.py` | `ui.render_overlay` | 2 |
 | `openpilot/selfdrive/ui/onroad/hud_renderer.py` | `ui.hud_set_speed_override` | 3 |
 | `openpilot/selfdrive/ui/ui_state.py` | `ui.state_subscriptions`, `ui.state_tick` | 4 |
@@ -79,15 +83,13 @@ These are the minimal touch points in upstream code:
 | `openpilot/selfdrive/ui/layouts/home.py` | `ui.home_extend` | 2 |
 | `openpilot/system/ui/lib/application.py` | `ui.pre_end_drawing`, `ui.post_end_drawing` | 4 |
 | `openpilot/selfdrive/plugins/plugind.py` | `device.health_check` (dispatched by the framework itself) | — |
-| `cereal/custom.capnp` | (schema definitions, injected at boot by builder.py) | ~50 |
-| `cereal/services.py` | (service registration, injected at boot) | ~5 |
+| `openpilot/cereal/custom.capnp`, `log.capnp`, `services.py` | (plugin schemas and services, injected on the device, not committed) | — |
 
-**Total upstream diff: ~90 lines** across ~14 files for the full 22-hook
-ecosystem. cereal changes are injected at boot by `builder.py` — no static
-upstream patch needed. Car interfaces register by monkey-patching at plugin
-load, so opendbc needs **zero** changes. (The 0.11 rebase retired the
-earlier `selfdrived.*`, `webrtc.*`, extra `desire.*`, and `car_helpers`
-hooks — the surface shrank rather than grew.)
+That is the hook part of the diff; catpilot's own `DESIGN.md` lists everything
+else the fork changes. Plugin cereal changes are injected on the device — no static upstream patch needed. Car interfaces
+register by monkey-patching at plugin load, so opendbc needs **zero** changes.
+Hooks nobody uses are removed again; see *Removed hooks* in
+`docs/HOOK_INTEGRATION_POINTS.md`.
 
 ### What stays outside upstream
 
@@ -98,34 +100,37 @@ Everything else lives in `plugins/` and requires zero upstream changes:
 - Plugin documentation (README.md per plugin)
 - Plugin-specific params defaults and configuration
 
-### Boot-Time JIT Builder (plugind)
+### Boot-Time JIT Builder (`builder.py`)
 
-Instead of maintaining ~85 lines of upstream patches, the **plugin-aware build
-step at boot** reduces the upstream diff to a single line — running
-`plugind` before other processes.
+Instead of carrying cereal patches in the fork, a **plugin-aware build step at
+boot** reduces them to one call: `manager_init()` runs `builder.build()` before
+any process imports cereal.
 
 #### How it works
 
 ```
-Boot → plugind scans enabled plugins → patch + build → start openpilot
+Boot → install.sh → scons → manager_init: builder → plugind + openpilot processes
 ```
 
-1. `plugind` reads `plugins/*/plugin.json`, checks which are enabled (Params toggle)
-2. **capnp schemas**: Merges field definitions from enabled plugins into
-   `custom.capnp` reserved structs → `scons cereal/` to recompile
-3. **services.py**: Appends service registrations from plugin manifests
-4. **params**: Writes default values directly to `/data/params/d/`
-5. **hook call sites**: Generates wrapper modules from plugin manifest declarations
-6. Normal openpilot processes start with everything in place
+1. The builder reads `/data/plugins-runtime/*/plugin.json`; a plugin is enabled
+   unless its directory holds a `.disabled` marker file
+2. **capnp schemas**: writes the enabled plugins' slot structs into the reserved
+   structs of `custom.capnp` and renames their event fields in `log.capnp`
+   (`install.sh` does the same earlier in the boot, before scons)
+3. **services.py**: appends service registrations from plugin manifests
+4. **params**: writes missing defaults to `/data/plugins-runtime/<id>/data/`
+5. openpilot processes start with everything in place; `plugind` starts the
+   plugins' own processes, and each process loads its hook callbacks on its
+   first `hooks.run()` call
 
-Enable/disable a plugin → toggle a param → reboot → plugind rebuilds →
+Enable/disable a plugin → `.disabled` marker → reboot → the builder rebuilds →
 next drive runs with the new configuration.
 
 ### Adoption path
 
-1. **Today**: Maintain ~85 lines as a thin patch on top of upstream ✅
-2. **After C3 validation**: Implement boot-time JIT builder to eliminate patches ✅ (plugind exists)
-3. **Proven at scale**: Propose plugind + hook call sites (~25 lines) to comma
+1. **Thin patch**: Maintain the hook call sites on top of upstream ✅
+2. **After C3 validation**: Boot-time JIT builder to eliminate the cereal patches ✅ (`builder.py`)
+3. **Proven at scale**: Propose the framework + hook call sites to comma
 4. **If accepted**: Zero upstream diff — `git clone commaai/openpilot && cp -r plugins/ .` and drive
 
 The key selling point to comma: these hook points cost nothing when unused,
@@ -150,5 +155,5 @@ Validated:
 - ✅ Overnight stability (10+ hours continuous operation)
 - ✅ scons build on AGNOS 12.8 and RK3588 (Ubuntu 22.04)
 - ✅ venv_sync for automatic Python package management
-- ✅ connect_on_device integration (port 80 via iptables, OTA updates, plugin management)
-- ✅ catpilot diff is minimal (~20 files: plugin framework + hook call sites only)
+- ✅ connect_on_device integration (port 80, OTA updates, plugin management)
+- ✅ catpilot diff stays small (plugin framework, hook call sites and what its `DESIGN.md` lists)

@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "type": "hybrid",
   "author": "catpilot",
-  "description": "Speed limit middleware: fuses OSM maxspeed, YOLO detection, and road-type inference into speedLimitState via plugin_bus. Enforces confirmed speed limits via cruise speed reduction.",
+  "description": "Works out the maximum speed for the road from the camera's lane count and offline OpenStreetMap data, shows it in the MAX box with its source, sets the cruise speed to it, and slows the car for curves.",
   "min_openpilot": "1.0.0",
   "max_openpilot": "1.0.99",
   "dependencies": [],

@@ -2,7 +2,7 @@
 
 ## Quick Reference
 
-- **24 hook call sites** in catpilot (selfdrive + system) on openpilot 1.0, plus plugin-dispatched hooks (see below)
+- Every hook call site in catpilot (selfdrive + system) on openpilot 1.0 is in the tables below, plus the plugin-dispatched hooks
 - **Zero overhead** when no plugins registered (~50ns per call)
 - **Fail-safe**: plugin exceptions revert to default value, log error, skip remaining plugins
 - **Lazy loading**: each process loads plugins on first `hooks.run()` call
@@ -48,7 +48,7 @@ plugin health report.
 
 | Hook | File | Plugin | Signature |
 |------|------|--------|-----------|
-| `ui.render_overlay` | `openpilot/selfdrive/ui/onroad/augmented_road_view.py` | speedlimitd, ui_mod, bmw_e9x_e8x, screen_capture | `(None, content_rect) → None` (void) |
+| `ui.render_overlay` | `openpilot/selfdrive/ui/onroad/augmented_road_view.py` | speedlimitd, ui_mod, bmw_e9x_e8x, screen_capture, c3_compat | `(None, content_rect) → None` (void) |
 | `ui.hud_set_speed_override` | `openpilot/selfdrive/ui/onroad/hud_renderer.py` | speedlimitd | `(None, max_color, set_speed_color, set_speed, is_metric) → override` |
 
 `ui.render_overlay` is called each frame inside scissor mode, after HUD
@@ -66,7 +66,7 @@ render and before the alert renderer. Render pipeline order:
 | Hook | File | Plugin | Signature |
 |------|------|--------|-----------|
 | `ui.state_subscriptions` | `openpilot/selfdrive/ui/ui_state.py` | ui_mod | `(services_list) → services_list` (one-shot at init) |
-| `ui.state_tick` | `openpilot/selfdrive/ui/ui_state.py` | ui_mod | `(None, sm) → None` (void, every UI frame) |
+| `ui.state_tick` | `openpilot/selfdrive/ui/ui_state.py` | ui_mod, bmw_e9x_e8x | `(None, sm) → None` (void, every UI frame) |
 | `ui.pre_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture, c3_compat, bmw_e9x_e8x | `(None) → None` (void, before `rl.end_drawing()`; the CPU framebuffer is complete) |
 | `ui.post_end_drawing` | `openpilot/system/ui/lib/application.py` | screen_capture | `(None) → None` (void, after `rl.end_drawing()`) |
 

@@ -54,7 +54,7 @@ def main():
         mono_ns = int(time.monotonic() * 1e9)
         buffer.append((topic, data, mono_ns))
 
-    # Publish buffered entries at 1 Hz
+    # Publish buffered entries (every cycle, 5 Hz)
     if buffer:
       msg = messaging.new_message('pluginBusLog')
       log = msg.pluginBusLog

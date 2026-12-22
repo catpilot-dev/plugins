@@ -821,7 +821,7 @@ def main():
     parser.add_argument('model_id', nargs='?',
                        help='Model ID to download/add, or PR number for add-from-pr')
     parser.add_argument('--output', '-o', type=Path,
-                       help='Output directory (default: /data/models/ or /data/dm-models/)')
+                       help='Output directory (default: /data/models/driving/<id> or /data/models/dm/<id>)')
     parser.add_argument('--unlocked', action='store_true',
                         help='Maintainer: allow installing a model the catalog has not verified')
 
@@ -851,8 +851,8 @@ def main():
             print("❌ --type required for download (driving or dm)")
             print()
             print("Examples:")
-            print("  python download_openpilot_models.py download --type driving cool_people_3c957c6")
-            print("  python download_openpilot_models.py download --type dm medium_fanta_cc8f6ea")
+            print("  python model_download.py download --type driving cool_people_3c957c6")
+            print("  python model_download.py download --type dm medium_fanta_cc8f6ea")
             return 1
 
         model_type = ModelType.DRIVING if args.type == 'driving' else ModelType.DM
@@ -864,7 +864,7 @@ def main():
             print("❌ add-model requires: model_id, --type, --name, --commit, --date, --description")
             print()
             print("Example:")
-            print("  python download_openpilot_models.py add-model cool_people_3c957c6 \\")
+            print("  python model_download.py add-model cool_people_3c957c6 \\")
             print("    --type driving \\")
             print("    --name \"The Cool People's Model 😎\" \\")
             print("    --commit 3c957c6e9d8f05138b8a80523d50db5b5ca2cb73 \\")
@@ -881,8 +881,8 @@ def main():
             print("❌ PR number required for add-from-pr")
             print()
             print("Example:")
-            print("  python download_openpilot_models.py add-from-pr 36849")
-            print("  python download_openpilot_models.py add-from-pr 36849 --type dm")
+            print("  python model_download.py add-from-pr 36849")
+            print("  python model_download.py add-from-pr 36849 --type dm")
             return 1
 
         # Extract PR number (handle URLs or plain numbers)

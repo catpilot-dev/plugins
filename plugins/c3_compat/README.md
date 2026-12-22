@@ -61,10 +61,10 @@ upstream: no engagement, and an engaged drive soft-disables.
 > Release note: C3: a logging failure (loggerd / SSD) no longer blocks or ends
 > engagement; an icon shows instead.
 
-## Updating to openpilot 0.11.2
+## First boot after an update
 
-openpilot 0.11.2 removed the comma three's camera sensor and panda USB code, so
-on a comma three catpilot 0.11.2 builds that support on the device. The first
+Upstream openpilot no longer carries the comma three's camera sensor and panda
+USB code, so catpilot builds that support on the device. The first
 boot after installing or updating takes noticeably longer than usual while
 it builds and syncs the Python environment. Keep the device powered until the
 home screen appears; later boots are normal.

@@ -14,9 +14,10 @@ Three repos, two cadences:
   branch (`/` → stable pointer, `/vX.Y.Z`, `/dev`). The catpilot repo only
   moves at upstream pace; there are no rolling catpilot updates.
 - **plugins**: `first_boot_setup.sh` clones the plugins branch matching the
-  installed catpilot branch (`v0.11.1` ⇄ `v0.11.1`). From then on, plugind's
-  update checker fetches that same branch — **the release branch is the update
-  channel**. A rolling release is simply a push to the channel branch, tagged
+  installed catpilot branch (`release-v0.11.2` ⇄ `release-v0.11.2`). From then on, plugind's
+  update checker fetches that same branch and shows that an update is waiting
+  (it installs only when the user taps UPDATE) — **the release branch is the
+  update channel**. A rolling release is simply a push to the channel branch, tagged
   with the date.
 - **COD**: always a **pre-built tarball** attached to a GitHub release —
   COD requires a local build step, so devices never clone its repo. The
@@ -50,9 +51,11 @@ Three repos, two cadences:
 
 1. Rebase catpilot on the upstream tag; verify on-car.
 2. Push catpilot branch `release-vX.Y.Z`; bump `OPENPILOT_VERSION` in
-   `selfdrive/plugins/manifest.py` as part of the rebase.
+   `openpilot/selfdrive/plugins/manifest.py` as part of the rebase.
 3. Push plugins branch `release-vX.Y.Z` (from dev, hook-contract-matched to
-   the new base); set every `plugin.json` version to `X.Y.Z`. Carry
+   the new base); set every `plugin.json` version to `X.Y.Z` and
+   its `min_openpilot` / `max_openpilot` to the new base (a plugin outside that
+   range does not load). Carry
    `.github/workflows/` onto it (identical to dev's copies) and make it the
    repository's **default branch** on GitHub: `schedule` triggers fire only from
    the default branch, so the upstream watches silently stop otherwise.
@@ -69,7 +72,7 @@ Three repos, two cadences:
 ## Cutting a rolling release (plugins / COD)
 
 1. Land and field-verify the work on `dev`.
-2. Merge (or cherry-pick) onto the current channel branch `vX.Y.Z`.
+2. Merge (or cherry-pick) onto the current channel branch `release-vX.Y.Z`.
 3. Bump `plugin.json` `version` to `YYYY.MM.DD` — **only for plugins that
    changed**. The version field feeds the schema-rebuild hash and the UI, so
    it should reflect when that plugin last changed.

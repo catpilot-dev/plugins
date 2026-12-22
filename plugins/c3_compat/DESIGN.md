@@ -59,7 +59,7 @@ and grayed out in the Plugins panel — see **Enforcement** below.
 ## Enforcement
 
 On TICI hardware `install.sh` touches `plugins-runtime/c3_compat/.enforced`. The
-device does not run catpilot correctly without these patches (no panda, no audio,
+device does not run catpilot correctly without these patches (no panda, no cameras,
 no UI, or an OOM reset in ~60 s on-road), so the plugin is treated as
 must-stay-on. There is no user toggle. The `.disabled` escape hatch exists for
 recovery/bring-up only and is honored by the launcher even when enforced. On
@@ -414,7 +414,7 @@ diagnostic tool, not an always-running service, unless it is wired up elsewhere.
 
 ```
 c3_compat/
-  plugin.json      # manifest: type=hook, device_filter=[tici], device.health_check
+  plugin.json      # manifest: type=hook, device_filter=[tici], the hook table above
   boot_patch.sh    # all boot-time patches (sourced by launch_chffrplus.sh)
   venv_sync.py     # uv.lock → AGNOS 12.8 venv synchronizer
   compat.py        # device.health_check hook + startup logging + SSD state

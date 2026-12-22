@@ -1,14 +1,14 @@
 // install.catpilot.dev — serves the catpilot installer binary.
 //
 // Paths:
-//   /            -> latest stable release (branch name read from R2 object "stable")
+//   /            -> latest stable release (branch name read from the bundled asset "stable")
 //   /dev         -> dev branch
-//   /vX.Y.Z      -> that release branch (e.g. /v0.11.1)
+//   /vX.Y.Z      -> branch release-vX.Y.Z (e.g. /v0.11.2 -> release-v0.11.2)
 //
 // Bundled static assets (assets/ directory, served via the ASSETS binding):
 //   installer-template         padded aarch64 ELF for current AGNOS (3X, comma four)
 //   installer-template-legacy  padded ELF built for old AGNOS (comma three on 12.8)
-//   stable                     plain-text branch name the root path serves (e.g. "v0.11.1")
+//   stable                     plain-text branch name the root path serves (e.g. "release-v0.11.2")
 //
 // One build covers all device types (tici/tizi/mici branch at runtime); only the
 // AGNOS generation matters, so the template is chosen from the setup app's own
@@ -16,7 +16,7 @@
 // same BuildID for tici/tizi/mici at a given AGNOS, different build for 12.8.
 //
 // The template embeds two '?'-terminated space-padded fields (see openpilot
-// selfdrive/ui/installer/installer.cc — "Leave some extra space for the fork
+// openpilot/selfdrive/ui/installer/installer.cc — "Leave some extra space for the fork
 // installer"). We rewrite them per request, exactly like installer.comma.ai does.
 
 const GIT_URL = "https://github.com/catpilot-dev/catpilot.git";

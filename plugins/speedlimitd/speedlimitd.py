@@ -18,9 +18,11 @@ NOT WIRED — do not read these as live inputs:
   - YOLO sign reading: self.yolo_speed is never assigned (permanently 0), so
     the tier-1 branch in update() is unreachable. Sign vision is in
     development; assigning yolo_speed is the only hook it needs.
-  - cereal/slot0.capnp: out of sync with what is published (speedLimitState
-    goes over the plugin bus). Its 'mapdSuggested' field and enum value are
-    dead capnp ordinals, kept only so old rlogs still parse.
+  - Lane-width fusion: no current plugin publishes lane_centering_state, so
+    lane_width stays 0 and lane_width_class stays ''.
+  - cereal/slot0.capnp: the schema of the cereal message used before
+    speedLimitState moved to the plugin bus. plugin.json does not declare it, so
+    it is not injected; kept only to decode old rlogs.
 """
 import json
 import math
@@ -1013,7 +1015,7 @@ class SpeedLimitMiddleware:
     Returns (trusted, reason). reason is '' when trusted, otherwise the FIRST
     failing condition in the fixed order below, so telemetry is deterministic.
 
-    Freshness is 2 query intervals (~10 s): one missed/None query keeps the
+    Freshness is OSM_SPEED_FRESH_S (10 s): a few missed/None queries keep the
     limit, a sustained loss falls back to vision inference. 30 km/h floor
     rejects implausible tags (same floor as MIN_SPEED_LIMIT in update()).
 
@@ -1765,8 +1767,8 @@ class SpeedLimitMiddleware:
     else:
       self._displayed_speed_limit = snap_to_standard_speed(int(speed_limit))
 
-    # Safety cap override — clamp displayed limit immediately (bypass gradual
-    # transition) so a tightening curve cap takes effect without lag. Both the
+    # Safety cap override — clamp the published limit to the snapped cap, so a
+    # tightening curve cap takes effect without lag. Both the
     # proactive curve cap and the reactive measured-a_y cap are safety-critical.
     if self.curvature_cap >= MIN_SPEED_LIMIT:
       cap_snapped = snap_to_standard_speed(self.curvature_cap)
@@ -1779,8 +1781,7 @@ class SpeedLimitMiddleware:
 
     # safetyCapped: True whenever a safety cap (proactive curve OR reactive
     # measured-a_y) is the active (lowest) source OR is at/below the displayed
-    # limit (i.e., the limit IS being constrained by a safety cap, regardless of
-    # gradual-transition state). planner_hook uses this to skip the comfort
+    # limit (i.e., the limit IS being constrained by a safety cap). planner_hook uses this to skip the comfort
     # offset AND to keep the cap in the lead-override-protected class.
     safety_capped = source == 4 or (
       self.curvature_cap >= MIN_SPEED_LIMIT

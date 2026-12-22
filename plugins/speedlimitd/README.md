@@ -28,8 +28,7 @@ It works out the limit from what it can see and what it knows about the road:
   comfortable speed for the curve, then starts easing the cap down *before* you
   reach it so the slowdown is gradual, not a last-second lurch. A second,
   faster safeguard reacts to how hard the car is actually cornering and tightens
-  the cap if a curve turns out sharper than it looked. On G/S expressways it can
-  optionally look much further ahead using the map (see below).
+  the cap if a curve turns out sharper than it looked.
 
 Whatever these sources suggest, the car always obeys the **lowest** of them.
 
@@ -87,9 +86,9 @@ Two things you control while driving:
 The small white label under the MAX box names where the number came from:
 
 - **OSM** — a posted speed limit read from OpenStreetMap map data.
-- **VISION** — inferred from what the camera sees (lane count, road type) or
-  lowered by a curve/lateral-acceleration safety cap. This is the normal label
-  on ordinary roads.
+- **VISION** — worked out by speedlimitd itself, from the lane count the camera
+  sees or from the map saying you are on a G/S expressway. This is the normal
+  label on ordinary roads.
 - **CURVE** — a curve or cornering safety cap is lower than the road limit.
 - **MANUAL** — you are in manual mode; the number is your own set speed.
 

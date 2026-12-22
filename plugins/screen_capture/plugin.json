@@ -5,6 +5,8 @@
   "min_openpilot": "1.0.0",
   "max_openpilot": "1.0.99",
   "type": "hook",
+  "author": "catpilot",
+  "description": "Tap the camera icon to save a screenshot of the screen.",
   "hooks": {
     "ui.pre_end_drawing": {
       "module": "capture",

@@ -16,7 +16,7 @@ From `plugin.json`, all handlers in `hooks.py` unless noted:
 | `ui.home_extend` | `on_home_extend` | Sets the home screen's left widget (`RouteMapWidget`) and right widget (`DriveStatsWidget`), and registers the eco/update-badge counter. |
 | `ui.main_extend` | `on_main_extend` | Makes **Driving** the default Settings panel; wires the home "plugins" affordance to open the Plugins panel. |
 | `ui.state_tick` | `on_state_tick` | Ticks the `DriveTracker` each UI frame; throttles target FPS (20 offroad, 60 onroad) on `started` transitions. |
-| `ui.state_subscriptions` | `on_state_subscriptions` | Appends `pluginBusLog` to the UI's cereal subscriptions (used for replay of plugin-bus topics). |
+| `ui.state_subscriptions` | `on_state_subscriptions` | Appends `pluginBusLog` to the UI's cereal subscriptions. Nothing on the live UI reads it; Connect-on-Device's headless replay renderer (`render_clip_headless.py`) does, to feed the overlays from an rlog. |
 | `ui.render_overlay` (prio 40) | `on_render_overlay` | One callback per hook per plugin, so it runs both overlays: `brand_emblem.on_render_overlay` (white brand icon on a 30 % black circle, 192 px, top-right of the content rect at the old experimental-button spot: x = right - 30 - 192, y = top + 30; CarParams retried every 1 s until known, icon loaded once; priority 40 keeps it under c3_compat's SSD pill at 70, which shares the corner) and `road_info_overlay.on_render_overlay` (current road name / highway ref at the bottom of the onroad HUD). |
 | `device.health_check` (prio 50) | `on_health_check` | Reports `{"ui_mod": {"status": "ok"}}`. |
 
@@ -44,8 +44,9 @@ installed/removed plugins appear). The rows, in order:
    below.
 4. **Look Ahead Steering** — if `look_ahead` present; toggles
    `LookAheadEnabled`.
-5. **Cruise Speed Memory** — display-only row (rendered disabled; describes
-   catpilot core behavior, no param written).
+5. **Cruise Speed Memory** — display-only row, always drawn ON and disabled, for
+   every car. The feature is the BMW plugin's (`CruiseCeilingMemory` in its data
+   dir); this row neither reads nor writes that param.
 6. **Live Torque** / **Lateral Delay** — status text rows, only for
    torque-tuned brands in `torqued.ALLOWED_CARS`; poll `lateralTorqueParameters`
    / `lateralDelay` (10 s cache).
@@ -88,8 +89,8 @@ items = hooks.run('ui.vehicle_settings', items, CP)
 
 Each car plugin registers a `ui.vehicle_settings` handler that appends its own
 `toggle_item` / `multiple_button_item` widgets to `items` and returns the
-list. The BMW plugin (`bmw_e9x_e8x`) is the current producer — its
-`on_vehicle_settings` adds BMW-specific rows. This keeps car-specific UI in the
+list. The BMW plugin (`bmw_e9x_e8x`) adds its BMW-specific rows this way, and
+speedlimitd its brand-independent "Curve Speed (speedlimitd)" toggle. This keeps car-specific UI in the
 car plugin while ui_mod controls placement and styling, so the Driving panel
 gains a vehicle section automatically for whatever car is detected, with no
 ui_mod change. `hooks.py` registers the Driving and Plugins panels.
@@ -98,7 +99,7 @@ ui_mod change. `hooks.py` registers the Driving and Plugins panels.
 
 - **`DriveStatsWidget`** (right column, `drive_stats.py`) — draws the brand
   emblem + model name, the **Last Drive** row, and the **Past 7 Days** row. The emblem is a plain logo
-  (`logos/emblems/<brand>.png`, 180 px; no click handler, no params). openpilot 1.0 builds the home layout
+  (`logos/emblems/<brand>.png`, drawn at 260 px; no click handler, no params). openpilot 1.0 builds the home layout
   before `ui_state.CP` has been read (a params thread starts with the first UI frame), so the widget retries the
   CarParams lookup once a second from `_render` until it has the car; an unknown brand or a missing asset
   shows the model name only.
@@ -235,9 +236,9 @@ ui_mod/
   plugins_panel.py     # PluginsLayout — plugin enable/disable + updates
   drive_stats.py       # DriveStatsWidget — home right column, COD stats
   drive_tracker.py     # DriveTracker — live drive-stats accumulator + COD POST
-  route_map.py         # RouteMapRenderer — CartoDB dark tiles + GPS trace
+  route_map.py         # RouteMapRenderer — darkened OSM tiles + GPS trace
   route_map_widget.py  # RouteMapWidget — home left column wrapper
   brand_emblem.py      # ui.render_overlay — brand icon in the top-right corner (old exp-button spot)
   road_info_overlay.py # ui.render_overlay — road name/ref from speedlimitd
-  tests/               # test_brand_emblem.py, test_drive_tracker.py, test_driving_panel_osm.py, test_road_info_overlay.py, test_route_map.py
+  tests/
 ```

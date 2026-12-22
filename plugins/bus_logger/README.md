@@ -29,6 +29,4 @@ post-drive debugging.
 - It only captures what plugins choose to publish on the plugin bus — it
   has no visibility into plugins that don't use that bus.
 - It adds a small, constant background load (polling + a 5 Hz cereal
-  publish). The manifest asks for it to run only onroad, but the plugin
-  framework does not yet act on that request, so it runs offroad too —
-  harmless, since only onroad messages reach a drive's rlog.
+  publish) while driving. It runs only onroad; plugind stops it offroad.

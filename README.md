@@ -1,10 +1,9 @@
 # catpilot plugins
 
 Plugins for [catpilot](https://github.com/catpilot-dev/catpilot) — the
-features that ride on top of stock openpilot. They come pre-installed with
-every catpilot release and are versioned with it (release `0.11.2` ships
-plugins `0.11.2`): flash catpilot, and everything below is already on the
-device.
+features that ride on top of stock openpilot. catpilot installs them by itself:
+its first boot (with network) fetches the plugins branch that matches the
+installed catpilot release.
 
 ## What you get
 
@@ -43,8 +42,10 @@ device.
 
 ## Updating
 
-Plugins update together with catpilot. Nothing to do — a catpilot update
-brings the matching plugins with it.
+Plugins update separately from catpilot, and only when you ask. A small dot on
+the home screen means an update is waiting; install it in **Settings → Plugins →
+Plugin Updates** (tap CHECK, then UPDATE, then reboot) or from Connect-on-Device.
+Updates stay on the release branch your catpilot is on.
 
 ## Learn more
 

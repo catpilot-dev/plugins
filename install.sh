@@ -2,14 +2,20 @@
 #
 # install.sh — Install openpilot-plugins onto a device or local openpilot tree.
 #
-# Three operations:
-#   1. Overlay overlays/selfdrive/ → openpilot tree (framework + UI modules)
-#   2. Overlay overlays/cereal/ → openpilot tree (schema extensions)
+# What it does:
+#   1. Check out the plugins branch that matches catpilot's, if there is one
+#   2. Copy each plugins/*/ → /data/plugins-runtime/ (runtime plugin packages),
+#      keeping data/, .disabled and .enforced, and remove retired plugins
+#   3. Inject the plugins' cereal schemas and services into the openpilot tree
+#   4. Leave .needs_restart, so plugind restarts plugin processes and the UI offroad
+#
+# The repo has no overlays/ directory any more, so the overlay_ui / overlay_opendbc
+# steps find nothing to copy; restore_removed_overlays only cleans up a device that
+# still has a manifest of files an old version overlaid.
 #
 # openpilot >= 0.11.2 keeps its sources under <root>/openpilot/ (cereal, selfdrive,
 # system, ...); older trees have them at <root>/. $OP_PKG points at whichever
 # layout is present and every tree path below goes through it.
-#   3. Copy each plugins/*/ → /data/plugins-runtime/ (runtime plugin packages)
 #
 # Usage:
 #   bash install.sh                  # Auto-detect openpilot location
