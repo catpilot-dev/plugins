@@ -10,7 +10,8 @@ lowered, reference smoothing retired).
 `bmw/latcontroller.py` always installs Direct Tracking as `lac.update`; it
 depends on no other plugin (the reference-smoothing plugin and its readiness
 gate, ruling R10, were retired 2026-12-22). The exact field set of the
-`bmw_lat_control` telemetry is in §9; the code map in §13. Everything below the
+`bmw_lat_control` telemetry is in §9; the code map in §13. The reasons behind each part are in the titled sections from
+*Low-speed gain and the two speeds* to *Lateral Damping*. Everything below the
 **History** heading is the dated record of how the law got here.
 
 **Signal path.** The reference is controlsd's `desired_curvature`: the model's
@@ -31,7 +32,7 @@ controller tracks that reference with no filtering of its own.
     a_ref     = v_true² · kappa_ref                          reference lateral accel (m/s²)
     ff_nm     = clip(CF_GAIN · sign(a_ref) · max(|a_ref| − CF_AY0, 0), ±CF_MAX_NM)
     demand    = ff_nm + P_nm                                every deviceMotion tick
-                + d_nm                                      Lateral Damping selector above Off only (default Off), see below
+                + d_nm                                      Lateral Damping selector above Off only (default Off), see *Lateral Damping*
 
 **Decision**, every `CONTROL_HORIZON_S / 2` (6 deviceMotion ticks, 300 ms) while active, in order:
 the demand on the full error (no on-target band — a sub-friction target is a
@@ -60,33 +61,15 @@ ramp are 0, so every engagement ramps from 0.
 | `STEP_MAX_V` / `_BP` | [15, 28] m/s → [0.10, 0.05] frac | per-decision step cap |
 | `YAW_PRED_TICKS`, `YAW_PRED_SR` | 6 deviceMotion ticks (0.3 s), 25 | lane-change yaw predictor window and wheel/front-wheel ratio (2026-11-02) |
 | `LANE_CHANGE_STATES` | laneChangeStarting, laneChangeFinishing | `drivingModelData.meta` states with the flat 0.10 step cap (2026-11-02) |
-| `LKA_MAX_V`, `LKA_BLEND_V`, `UNWIND_STEP_GAIN` | 8.5, 12.0 m/s, 3.0 | LKA regime blend band (dwell length, unwind boost) |
+| `LKA_MAX_V`, `LKA_BLEND_V`, `UNWIND_STEP_GAIN` | 8.5, 12.0 m/s, 3.0 | LKA regime blend band (dwell length, unwind boost, Lateral Damping fade-in) |
 | `GUARD_PERSIST_S`, `TAKEUP_NM`, `TAKEUP_TIMEOUT_S` | 0.15 s, 0.35 Nm, 0.4 s | noise guard, take-up (bmw/takeup.py) |
+| `CONTACT_TOL_DEG`, `CONTACT_WIDTH_RANGE` | 1.5°, (3, 25)° | how close to a learned contact counts as seated; plausible lash width |
+| `ANGLE_QUANTUM_DEG`, `SZL_CONFIRM_QUANTA` | 0.04395°, 3 | wheel-angle resolution; column motion in quanta that confirms a contact |
+| `LEARN_MIN_SAMPLES`, `LEARN_TAU_S`, `LEARN_TQ_NM`, `LEARN_RATE_DPS`, `LEARN_HOLD_S` | 200, 60 s, 0.45 Nm, 1.0°/s, 0.2 s | contact learner: samples for the first median, averaging time after it, minimum torque, maximum wheel rate, torque-sign hold |
 | `DAMP_GATE_KAPPA`, `DAMP_GATE_TAU_S` | [0.0005, 0.001] 1/m, 1.0 s | Lateral Damping curvature gate (2026-12-19; lowered 2026-12-22 from [0.00075, 0.00125] after rev 4 drives: fast in-curve releases on gentle bends with the gate shut): gate 0 up to k0, 1 from k1, on the low-passed `abs(desired)` |
 | `DAMP_TD_MAX`, `DAMP_LEVELS`, `DAMP_TAU_S` | 0.20 s, (0, 0.25, 0.5, 1.0), 0.15 s | Lateral Damping (2026-12-16): derivative time of the High level (largest sim-safe value), the Off / Low / Medium / High fractions of it, wheel-rate low-pass |
 
-**Lateral Damping** (2026-12-16, default Off): Driving-panel selector Off / Low / Medium / High, file
-`data/LateralDamping` = level index `0`..`3` (absent, unparsable or out of range = Off), read once at each
-engagement. `DAMP_TD = DAMP_TD_MAX · DAMP_LEVELS[level]`, and
-`d_nm = −T_CAP_SLOPE_BASE · kappa_scale · v² · DAMP_TD · ω_fw_f`, added to `demand_nm`; `ω_fw_f` is the first-order
-low-passed (`DAMP_TAU_S`) rate of the measured steering-column angle as a front-wheel angle
-(`−rad(steeringAngleDeg) / YAW_PRED_SR`, + = right like `delta_err`). Rate of the measurement only; the reference is never
-differentiated. Zero in a steady curve, opposes the wheel's motion. Off in lane changes (`kappa_pred` already feeds the
-wheel motion there), while the driver presses (`steeringPressed`; the rate filter is zeroed, so the release has no kick) and faded in over the LKA band (0 at `LKA_MAX_V`, full at `LKA_BLEND_V`). At level 0 the output is
-unchanged (bit-identical to the pre-damping build); only the gate input `kappa_g` is tracked there.
-
-*Curvature gate* (2026-12-19; plan `docs/superpowers/plans/2026-12-19-bmw-damping-curvature-gate.md`): the user finds Off
-more accurate on straights and High steadier in curves, and the rev 3 logs agree (High costs sway on gentle curvature,
-benefits from the mild band up). So `d_nm` is multiplied by `damp_gate = interp(kappa_g, DAMP_GATE_KAPPA, [0, 1])`, with
-`kappa_g` the low-pass (`DAMP_GATE_TAU_S` = 1.0 s, coefficient `DT/(tau+DT)`) of `abs(desired)`: seeded with the engagement's
-first `abs(desired_curvature)`, updated on every deviceMotion tick while engaged (presses, lane changes, below the fade band
-and level 0 included, so it is current whenever damping applies). Straights: the wheel is as free as at Off; moderate and
-tight curves: the damping as before. After a lane change `kappa_g` decays over ~1 s, so the gate stays briefly open on the
-following straight. Hidden switch `data/LateralDampingGate` (no UI, latched at the engagement edge like the level): `'0'` =
-ungated (exactly the pre-gate law, `damp_gate` 1.0 at level > 0); absent or anything else = gated. At level 0 `damp_gate`
-is 0.0 and the output is bit-identical to before.
-
-**Switches**: Lateral Damping above. Slope Compensation (`SlopeCompensation`, default off) was
+**Switches**: Lateral Damping (below). Slope Compensation (`SlopeCompensation`, default off) was
 retired 2026-11-11; its history entry stays in §12.
 
 **Verification.** Unit tests in `tests/test_latcontroller.py` and
@@ -102,6 +85,209 @@ rejects the whole BMW plugin, car interface included. That includes `dev` @ 2df1
 the driven baseline of 2026-10-20 that older History entries name. `CF_GAIN = 0`
 switches the feed-forward off inside this law (P alone, no curve hold-floor) — a law no
 drive has run.
+
+The sections below hold the reasons and evidence behind each part of the law. The code
+cites them by title.
+
+### Low-speed gain and the two speeds
+
+Two speeds are used on purpose (user ruling). `v_true` divides the yaw rate and gives
+`a_ref`: κ_meas needs the real speed, or the loop settles at the wrong curvature at low
+speed, and the feed-forward would invent 0.39 m/s² at walking pace from a floored one.
+`v = max(v_true, V_GAIN_FLOOR)` is the reference for P, `t_cap` and `STEP_MAX`, so the
+v² gain stops collapsing toward zero at low speed. The floor is 10 km/h; walking-pace
+commands still stay below the ~2.75 Nm breakaway of a turned wheel (routes 411 and 413
+seg 2, user ruling). `v_true` itself is never taken below 1 m/s, and falls back to
+`CS.vEgo` until deviceMotion has been seen.
+
+### LKA speed band
+
+DCC cannot engage below 30 km/h, so `v_true < LKA_MAX_V` is lateral-only driving. Three
+behaviours change there and all fade over [`LKA_MAX_V`, `LKA_BLEND_V`] = 30–43 km/h
+(upper edge: user choice): the relax-dwell length and Lateral Damping fade in, the unwind
+boost fades out. They are blended because the plant does not step at 30 km/h; a hard
+threshold switched the law in the middle of a turn (route 41b).
+
+### Timing
+
+`CONTROL_HORIZON_S` is fixed and does not follow `lat_delay`: a 0.95 s horizon stretched
+the cadence to ~500 ms, which is added lag (route 4d8). The cadence and the ramp spread
+are each half of it, so two decision-and-ramp cycles fit one horizon and each ramp ends as
+the next decision lands. Rounded to deviceMotion ticks that is 6 ticks = 30 CAN frames =
+300 ms, ~2.3 time constants of the rack's ~130 ms response, so the plant has answered the
+previous step before the next is chosen. The panda enforces the wire rate
+(`STEER_DELTA_UP`) downstream.
+
+### P gain and authority cap
+
+The gain inverts the plant in the linear tire regime (`τ = slope · v² · δ`) and drives both
+the target and `t_cap`. `kappa_scale` raises it from 1.5 on straights and gentle bends to
+3.0 at `|kappa_ref|` ≥ 0.02, where the planner has to be chased. Near centre the rack breaks
+free at ~0.45 Nm, so the curvature error needed to move it goes with 1/gain: 1.0 → 1.25
+(route 4ed), → 1.5 (routes 530/531, where mild bends still ran ~0.4e-3 wide; the closed-loop
+bench cut that by 0.05e-3 with no added 0.1–0.3 Hz straight sway). A feed-forward or
+integral term on the reference does add sway. 1.5 rang near-straight on route 326 under
+the pre-Direct controller, so straight sway and torque reversals are the on-car check.
+
+`t_cap` stays near `T_CAP_BASE_NM` on straights; in tight turns it reaches `STEER_MAX`, the
+panda limit. That can be over the comfort envelope for a moment, while speedlimitd bleeds
+speed.
+
+No torque is ever drained to limit lateral acceleration. Every mid-turn drain ran the car
+wide (routes 326, 385, 2ba, 3ce, 3cf; the 2026-07-28 History entry has the table). P
+reversing on overshoot is the correction. A target below the breakaway torque is
+commanded as it is: on this hydraulic rack a torque too small to move the column is, in
+effect, a hold.
+
+### Curve feed-forward
+
+Design: `docs/superpowers/specs/2026-10-20-bmw-curve-feedforward-and-audit-design.md`.
+Above ~0.3 m/s² a curve needs steady torque that the rack's stiction does not supply: ~1.5 Nm
+per m/s² beyond ~0.25 (440 steady windows, routes 4e9–4ec). P alone paid for it with a
+standing error (4ec seg 22: 0.8 m to the outside of a 1 m/s² bend). Below the deadband
+`CF_AY0` stiction holds the angle at zero torque.
+
+The feed-forward stays below the measured need on purpose: P closes the rest and rarely has
+to remove feed-forward torque. With the first values (1.0 Nm per m/s², deadband 0.3) the
+replay of 4e9–4ec asked P for that in 14 % of steady windows, by at most 0.8 Nm. Those values
+supplied only ~45 % of the need at 0.6 m/s², so mild curves and lane changes waited on P's
+standing error (car ~0.7 s behind, 0.6–0.9 m outward on mild curves). The need measured on
+route 50f, after the clamped column gear took the lash from 21° to 3.4°, is 1.43 Nm per
+m/s² − 0.16 (4f7: 1.38 − 0.22). Today's 1.4 / 0.2 gives ~80 % of it at 0.6 m/s² and stays
+under it at every `a_ref`. `t_cap` and `STEER_MAX` still apply on top of `CF_MAX_NM`.
+
+### Step cap
+
+Human-style gradual steering: move at most `STEP_MAX` toward the target, let the plant
+respond for one cadence, measure again, step again. 0.10 is 1.2 Nm per decision (~4 Nm/s) up
+to 54 km/h; it tapers to 0.6 Nm at 100 km/h, where lane margin is used up faster. Before the
+cap, single 8.3 Nm decisions drove 150°/s wheel bursts (route 385 seg 27); the taper comes
+from route 39b seg 18.
+
+*Unwind boost in the LKA band.* While a step moves the torque toward zero the cap is
+multiplied by `UNWIND_STEP_GAIN`. Below 30 km/h self-aligning torque cannot fling the freed
+wheel, because stiction holds it, so a fast release carries none of the hazard of an
+abrupt application; and a ~3.9 Nm hold otherwise takes ~1 s to shed against the driver's own
+return of the wheel (route 417). It is not gated on curvature, since κ_meas falls through
+`RELAX_DWELL_KAPPA` partway through an exit. It ends at zero: on the new side the plain cap
+bounds the application as at every other speed.
+
+### Lane changes
+
+Both mechanisms run only while the model reports `LANE_CHANGE_STATES`.
+
+*Flat step cap.* The cap is the low-speed `STEP_MAX_BP[0]` at every speed, never above it. The
+manoeuvre is planned and the model commits to it; on the taper the torque trailed the demand
+(routes 50f/510 at 77–87 km/h: 2.5–2.7 Nm built against 4.3–5.6 Nm), the car ran ~0.2 s behind
+the plan and the model added correcting lobes, which is the wheel swing.
+
+*Yaw predictor.* P's measured curvature gains `kappa_pred`, the curvature the wheel has put
+in over the last `YAW_PRED_TICKS` (0.3 s = the wheel → yaw lag, routes 4f7–511) and the yaw has
+not shown yet. The rack holds the wheel where it stops (route 511 seg 6: 2 → 12° under
+≤ 1.6 Nm, held at 0 Nm), so P on yaw alone reversed ~0.3 s after the overshoot was in. Only
+the difference over the window enters: a standing wheel angle (alignment offset, a curve)
+adds nothing and the yaw stays the steady-state reference. `YAW_PRED_SR` is wheel degrees per
+front-wheel degree including understeer, fitted on routes 510/511 (24.8–25.4).
+
+### Relax-dwell
+
+The model's reference dips in the middle of a hairpin while the measured curvature holds:
+40–50 % for ~1 s on route 3a0 seg 8 (raw reference), and nine dips of 9–21 % for 0.15–0.55 s on
+4e9–4ec (the smoothed reference, retired 2026-12-22) with 1.9–3.8 Nm held. Following a dip
+sheds the curve torque, self-aligning torque flings the wheel out of the turn, and the
+rebuild under `STEP_MAX` takes 1–2 s. The feed-forward cannot bridge it: in a hairpin it sits
+at its cap while P drops by `kappa_scale · v² · L · Δκ`.
+
+So while |κ_meas| > `RELAX_DWELL_KAPPA` an overshoot-side error must persist
+`RELAX_DWELL_TICKS` (1.0 s) before a decision may command below the current torque. A sign
+flip of κ_ref (S-curve) disarms it at once. The dwell is off below `LKA_MAX_V`, where stiction
+holds a surrendered wheel, and its length grows over the blend band: a full-length dwell at
+an intersection exit fought the driver's return of the wheel (route 417).
+
+### Noise guard
+
+A sign change of the target commands 0 until the opposite sign has persisted
+`GUARD_PERSIST_S` (3 deviceMotion ticks). About 0.5 Nm of noise torque at 25 m/s is enough to
+sweep the servo across the lash, and 0 is itself a hold. The guard judges the 20 Hz sign of the
+whole demand, not of `delta_err`: on the error alone, a steady small error against the
+feed-forward would hold the target at 0 and drop the feed-forward. It is exempt while
+relax-dwell bridges (ruling R3), whose target keeps the current torque's sign. Each engagement
+starts uncommitted. Design: `docs/superpowers/specs/2026-10-18-bmw-direct-tracking-design.md`, §3.
+
+### Contact learning and free-play take-up
+
+Design: `docs/superpowers/specs/2026-10-18-bmw-direct-tracking-design.md`.
+
+*The lash.* The servo drives the column through the printed gears' lash: 12–21° with the
+jigsaw hubs (routes 4e5–4ff), 3.4–5° since the clamped v21 hub (2026-11-01). `servo_gap`
+(column − servo angle) is the position in it. On route 4e5 it sat at ~+77.7° under right torque
+and ~65° under left. Contacts are stable within ±1° inside a drive. `steeringAngleDeg` carries
+a constant alignment offset (~−1.58°); the take-up reads only angle differences and never needs
+to know it.
+
+*Learning.* Every CAN tick `ContactLearner` samples the gap while a firm torque presses the
+gear on one flank and the wheel is still, active and not `pressed`, under the torque commanded
+on the previous tick. A sample counts only once the torque sign has held `LEARN_HOLD_S` (ruling
+R12): on a side change the servo sweeps the lash in ~0.1 s at a firm torque while the column is
+still, so the rate gate alone admits mid-gap values as contacts. Each side is the median of its
+first `LEARN_MIN_SAMPLES`, then an exponential average. Contacts are learned afresh each drive,
+because the servo's zero moves at every power-up: a stored seed was ~47° off on route 4e9 and was
+relearned within 3 segments. A width outside `CONTACT_WIDTH_RANGE` counts as not known.
+
+*Firing.* Old-side torque is shed under `STEP_MAX`. When the ramp crosses zero toward a flank that
+is not seated, the torque steps to `TAKEUP_NM`, the only jump `STEP_MAX` does not bound. It fires
+only for a real reversal (ruling R9): the decision must be on the new side and at least
+`TAKEUP_NM`, or the step itself would overshoot it. The size is read from the demand before
+`STEP_MAX`, because a capped zero crossing can land a few hundredths past zero and the next
+decision is already past it. A ramp to a 0 target is not a reversal.
+
+*Torque level.* Inside the lash the servo runs at its top speed (~210°/s) for any torque of
+0.2 Nm or more and does not move below ~0.15 Nm, so the torque sets neither the sweep speed nor
+its noise. 0.3 Nm stalled short of the contact (route 4ef); 0.35 Nm moved on every mid-lash tick.
+
+*Ending.* The take-up ends at the learned contact (within `CONTACT_TOL_DEG`), when the column has
+moved `SZL_CONFIRM_QUANTA` angle steps, when the target leaves its side (reversed or released),
+after `TAKEUP_TIMEOUT_S`, on `pressed` or on disengagement. `pressed` is the lane-change button or
+the gas, never hands on the wheel; it ends the take-up because wheel motion the driver may be
+causing must not confirm a contact, and no take-up starts while it lasts. The rest of the ramp then
+re-aims at the target from the take-up level. If the capped target is below that level while the
+demand is at or above it, the level is held instead, so the torque does not ramp down off the
+flank just closed; the next decision steps up from it.
+
+*Zero snap.* A ramp that completes on a 0 target is set to exactly 0.0. Adding `(0 − t)/n` n times
+lands at ±ε about half the time, and +ε on the new side makes the next real reversal fail the
+take-up's crossing test, which loses it silently.
+
+*Faults.* An exception in the learner is ignored (ruling R12) and one in the take-up drops to the
+plain ramp. Neither may ever break lateral control.
+
+### Lateral Damping
+
+2026-12-16, default Off; plan `docs/superpowers/plans/2026-12-16-bmw-lateral-damping.md`. Driving-panel selector Off / Low / Medium / High, file
+`data/LateralDamping` = level index `0`..`3` (absent, unparsable or out of range = Off), read once at each
+engagement, never per tick, so a change takes effect at the next one. No level above `DAMP_TD_MAX` is reachable. `DAMP_TD = DAMP_TD_MAX · DAMP_LEVELS[level]`, and
+`d_nm = −T_CAP_SLOPE_BASE · kappa_scale · v² · DAMP_TD · ω_fw_f`, added to `demand_nm`; `ω_fw_f` is the first-order
+low-passed (`DAMP_TAU_S`) rate of the measured steering-column angle as a front-wheel angle
+(`−rad(steeringAngleDeg) / YAW_PRED_SR`, + = right like `delta_err`); the low-pass is there because the angle is
+quantised (0.044°). Rate of the measurement only; the reference is never
+differentiated, so model jitter stays out. Zero in a steady curve; opposes the wheel's motion, so it damps the 0.2–0.8 Hz sway
+the P law amplifies. It joins the demand, so `t_cap`, the noise guard, `STEP_MAX` and the ramp all still apply. Off in lane changes (`kappa_pred` already feeds the
+wheel motion there and both would count it twice; the filter keeps tracking, so their end has no start-up transient), while `pressed` (the wheel motion is then not the rack's own; the rate filter is zeroed, so the release has no kick) and faded in over the LKA band (0 at `LKA_MAX_V`, full at `LKA_BLEND_V`: the sway evidence and the sizing are for 40–100 km/h, and
+stiction holds a freed wheel at walking pace). At level 0 the output is
+unchanged (bit-identical to the pre-damping build); only the gate input `kappa_g` is tracked there.
+
+*Curvature gate* (2026-12-19; plan `docs/superpowers/plans/2026-12-19-bmw-damping-curvature-gate.md`): the user finds Off
+more accurate on straights and High steadier in curves, and the rev 3 logs agree (High costs sway below ~0.75e-3,
+benefits from the mild band up). So `d_nm` is multiplied by `damp_gate = interp(kappa_g, DAMP_GATE_KAPPA, [0, 1])`, with
+`kappa_g` the low-pass (`DAMP_GATE_TAU_S` = 1.0 s, coefficient `DT/(tau+DT)`) of `abs(desired)`: seeded with the engagement's
+first `abs(desired_curvature)`, updated on every deviceMotion tick while engaged (presses, lane changes, below the fade band
+and level 0 included, so it is current whenever damping applies). Straights: the wheel is as free as at Off; moderate and
+tight curves: the damping as before. After a lane change `kappa_g` decays over ~1 s, so the gate stays briefly open on the
+following straight; it also holds through S-bends. The breakpoints were lowered from [0.75e-3, 1.25e-3] on 2026-12-22 (user,
+after rev 4 drives 5e9 and 5eb: a third of the fast in-curve wheel releases came on gentle bends with the gate shut), keeping
+the 0.5e-3 ramp width. Hidden switch `data/LateralDampingGate` (no UI, latched at the engagement edge like the level): `'0'` =
+ungated (exactly the pre-gate law, `damp_gate` 1.0 at level > 0); absent or anything else = gated. At level 0 `damp_gate`
+is 0.0 and the output is bit-identical to before.
 
 ---
 
@@ -1239,8 +1425,8 @@ Published each deviceMotion tick. The exact field set is pinned by
 | `pressed` | `steeringPressed`: on this car the lane-change (voice) button OR the gas pedal (`bmw/carstate.py`). Hands on the wheel are not detected |
 | `lat_delay` | as given by controlsd (s) |
 | `tu_state` | `right` / `left` (seated) / `taking_up` / `unknown` |
-| `c_right`, `c_left` | learned contacts (deg); 0.0 = not known yet this drive |
-| `tu_fires`, `tu_ms`, `tu_timeouts` | cumulative take-ups, last duration, cumulative timeouts |
+| `c_right`, `c_left` | learned contacts: `servo_gap` under right / left torque (deg); 0.0 = not known yet this drive |
+| `tu_fires`, `tu_ms`, `tu_timeouts` | cumulative take-ups, last duration (ms), cumulative timeouts (ended by `TAKEUP_TIMEOUT_S`) |
 | `tu_guarded` | cumulative decisions held at 0 by the noise guard (one flickering reversal can count several times) |
 | `kappa_pred` | yaw-predictor curvature added to `measured` in the P law (1/m); 0 outside lane changes |
 | `damp_level`, `damp_td` | Lateral Damping level (0 = Off) latched at the engagement edge, and its effective derivative time (s) |
@@ -1267,7 +1453,7 @@ Multiply `output` or `torque` by `STEER_MAX = 12 Nm` for Nm.
 
 These were tried, deployed, and reverted. Each appears here so future maintainers know what's been ruled out and why.
 
-| experiment | result | file:line | reverted by |
+| experiment | result | commit | reverted by |
 |---|---|---|---|
 | Constant-angle deadzone (`TOL_DEG_CONST = 0.35°`) | Allowed 1.3–1.7 m drift at 85 kph with no position-feedback layer running; controller silent 98% of samples (route 31b seg 8/15). Wide angular deadzone is unsafe without a position-feedback layer. | commit 715114d | d43fb19 |
 | Stiction-gated steering-angle FF (linear in \|steer\|, 20°/0.10 Nm·deg⁻¹) | Over-pushed in route 31d seg 8 right turn: 50% over-rotation, 6.22 Nm torque, sustained cancel_jerk oscillation. SAT physics aren't linear in steering angle alone — needs multi-regime (v×κ grid) calibration, not single-route fit. | commit 2c67a97 | e81f1c0 |
@@ -1375,7 +1561,7 @@ failure mode appears.
 | section | where | content |
 |---|---|---|
 | Module constants and helpers | top of file | `V_GAIN_FLOOR` + `gain_reference_speed`, LKA band, `DAMP_LEVELS`, `DAMP_GATE_*`, `_damping_level`, `_damping_gated`, `CONTROL_HORIZON_S`, `CF_*` + `curve_ff_nm` |
-| `on_lat_controller_init` | module | cadence/gain/step/dwell constants, the state dict, `update` closure |
+| `on_lat_controller_init` | module | cadence/gain/step/dwell constants, the state dict, `update` closure; the reasons are in the **Current law** sections the code cites |
 | Engagement edge | top of `update()` | guard reset, Lateral Damping level and gate-switch latch, `kappa_g` seed, rate-filter restart; inactive zeroes torque/target/ramp |
 | deviceMotion tick | `update()` | reference, speeds, `delta_err`, `kappa_scale`, `a_ref`/`ff_nm`, `demand_nm`, Lateral Damping `d_nm`, guard observe, relax-dwell |
 | Decision | `update()`, every `ACTION_CADENCE_TICKS` while active | demand → `t_cap` → dwell bridge → guard → `STEP_MAX` |
@@ -1383,6 +1569,21 @@ failure mode appears.
 | Ramp and telemetry | end of `update()` | per-frame ramp step, zero snap, `bmw_lat_control` payload (§9) |
 
 `bmw/takeup.py`: `ContactLearner`, `SignGuard`, `FreePlayTakeUp` and their constants.
+
+Sign conventions: controller torque, curvature and front-wheel angle + = right;
+`steeringAngleDeg` + = left.
+
+`bmw/latcontroller.py` is loaded by the plugin registry under its canonical name (manifest
+id + module path). Importing it as `bmw.latcontroller` from another module creates a
+second instance with its own state dict. The controller state is deliberately comparable by
+value (`__eq__` on the three `takeup.py` classes), so state snapshots compare by content.
+
+*State across disengagement.* While inactive the law does not run on the state: torque,
+target and ramp are zeroed, so the next engagement ramps from 0 under `STEP_MAX` instead of
+jumping to a torque built while the output was 0, which the rack never received. A
+take-up in flight ends. The decision counter starts primed and keeps counting while inactive, so the
+first deviceMotion tick of an engagement decides, unless the last decision was less
+than one cadence (300 ms) ago.
 
 ---
 

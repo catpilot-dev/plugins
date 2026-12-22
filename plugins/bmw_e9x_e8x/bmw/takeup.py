@@ -1,38 +1,26 @@
 """Direct Tracking support: servo-column contact learning (ContactLearner), the
 reversal noise guard (SignGuard) and the free-play take-up (FreePlayTakeUp).
 
-Design: docs/superpowers/specs/2026-10-18-bmw-direct-tracking-design.md.
-
-The servo drives the column through the printed gears' lash: 12-21 deg with
-the jigsaw hubs (routes 4e5-4ff; on 4e5 the servo-column gap sat at ~ +77.7 deg
-under right torque and ~65 deg under left), 3.4-5 deg since the clamped v21 hub
-(2026-11-01). Contacts are stable within +/-1 deg inside a drive.  ContactLearner
-estimates the two contact gaps online from samples taken while a firm torque
-presses the gear against one flank and the wheel is stationary. Contacts are
-learned afresh each drive: the servo's zero moves at every power-up, so a
-persisted seed was ~47 deg off on route 4e9 and relearned within 3 segments.
+Reasons and evidence: LATERAL_CONTROLLER.md, doc: "Contact learning and free-play
+take-up" and doc: "Noise guard".
 
 Sign convention: controller torque + = right.  c_right is the gap under right
 torque, c_left the gap under left torque.
 """
 import statistics
 
-# Inside the lash the servo runs at its top speed (~210 deg/s) for any torque
-# >= 0.2 Nm and does not move below ~0.15, so the torque does not set the
-# sweep speed (or its noise). 0.3 stalled short of the contact (route 4ef);
-# 0.35 moves on every mid-lash tick.
-TAKEUP_NM = 0.35
-CONTACT_TOL_DEG = 1.5
-GUARD_PERSIST_S = 0.15
-ANGLE_QUANTUM_DEG = 0.04395
-SZL_CONFIRM_QUANTA = 3
-TAKEUP_TIMEOUT_S = 0.4
-LEARN_MIN_SAMPLES = 200
-LEARN_TAU_S = 60.0
-LEARN_TQ_NM = 0.45
-LEARN_RATE_DPS = 1.0
-LEARN_HOLD_S = 0.2   # torque sign held this long before a sample counts (ruling R12)
-CONTACT_WIDTH_RANGE = (3.0, 25.0)  # deg
+TAKEUP_NM = 0.35  # Nm: 0.3 stalled short of the contact, see the doc before lowering
+CONTACT_TOL_DEG = 1.5  # deg: this close to a learned contact counts as seated
+GUARD_PERSIST_S = 0.15  # s: opposite sign must persist this long
+ANGLE_QUANTUM_DEG = 0.04395  # deg: wheel-angle resolution
+SZL_CONFIRM_QUANTA = 3  # quanta of column motion that confirm a contact
+TAKEUP_TIMEOUT_S = 0.4  # s
+LEARN_MIN_SAMPLES = 200  # samples per side for the first median
+LEARN_TAU_S = 60.0  # s: averaging time after it
+LEARN_TQ_NM = 0.45  # Nm: minimum torque of a sample
+LEARN_RATE_DPS = 1.0  # deg/s: maximum wheel rate of a sample
+LEARN_HOLD_S = 0.2  # s: torque sign held before a sample counts (ruling R12)
+CONTACT_WIDTH_RANGE = (3.0, 25.0)  # deg: plausible lash width
 
 
 def _width_ok(c_right, c_left):
@@ -40,12 +28,8 @@ def _width_ok(c_right, c_left):
 
 
 class ContactLearner:
-  """Median of the first LEARN_MIN_SAMPLES per side, then EMA (tau LEARN_TAU_S).
-
-  A sample counts only once the torque sign has held LEARN_HOLD_S: on a side
-  change the servo sweeps the lash in ~0.1 s at a firm torque while the
-  column (steeringRateDeg) is still, so the rate gate alone admits mid-gap
-  gaps as contacts."""
+  """Median of the first LEARN_MIN_SAMPLES per side, then EMA (tau LEARN_TAU_S). A sample counts only
+  once the torque sign has held LEARN_HOLD_S, or mid-lash gaps are learned as contacts."""
 
   def __init__(self, dt=0.01):
     self._alpha = dt / LEARN_TAU_S
@@ -142,13 +126,9 @@ class SignGuard:
 
 
 class FreePlayTakeUp:
-  """Fires a small torque step across the servo-column lash when the commanded
-  torque crosses zero toward a side whose flank is not seated.
-
-  Only for a real reversal (ruling R9): the decision target must be on the
-  new side and at least TAKEUP_NM — a smaller target would be overshot by the
-  take-up step itself.  A take-up in flight hands over as soon as the target
-  leaves its side (opposite or 0)."""
+  """Fires a TAKEUP_NM step across the servo-column lash when the commanded torque crosses zero toward
+  an unseated flank, only for a reversal of at least TAKEUP_NM (ruling R9). Hands over at the contact,
+  on column motion, on timeout, or as soon as the target leaves its side (opposite or 0)."""
 
   def __init__(self, learner, steer_max_nm, dt=0.01):
     self._learner = learner
