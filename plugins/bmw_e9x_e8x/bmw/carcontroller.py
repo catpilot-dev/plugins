@@ -24,7 +24,7 @@ SINGLE_INTERVAL = 0.050       # 20 Hz
 PRE_TICK_LEAD = 0.015         # s — overwrite window before SZL's tick, >= 1 control cycle with jitter
 BURST_LIVE_WINDOW = 0.5       # s — burst considered live until this long without TX
 
-# Accel side — DESIGN.md: "DCC cruise-stalk control" (cadence encodes magnitude)
+# Accel side — DESIGN.md: "DCC cruise-stalk control" (Cadence)
 V_ERROR_DEADZONE = 0.5 / 3.6   # m/s — accel-side entry gate
 ACCEL_HOLD_THRESHOLD = 0.3     # m/s² — HOLD above, SINGLE below
 # The accel side inverts the plant too — DESIGN.md: "The accel side inverts the
@@ -490,7 +490,7 @@ class CarController(CarControllerBase):
           # (1 km/h per 200 ms slot) and the setpoint law below is bypassed.
           cruise_cmd(CruiseStalk.plus1, SINGLE_INTERVAL)
         else:
-          # Setpoint target: v_target (planner vTarget ~0.5 s ahead, not the
+          # Setpoint target: v_target (planner vTarget 0.75 s ahead, not the
           # driver's set speed), deepened by the plant-inverting bias during a
           # braking episode and lifted to the gap that delivers aTarget while
           # accelerating — DESIGN.md: "The setpoint is a torque request, not a

@@ -19,7 +19,7 @@ _sl_pub = None
 
 
 def toggle_speed_limit_confirm():
-  """Send toggle command to speedlimitd via plugin bus."""
+  """Switch speedlimitd between its default and manual mode, via the plugin bus."""
   global _sl_pub
   try:
     if _sl_pub is None:
@@ -47,7 +47,7 @@ def should_button_enable(buttonEvents, *, dcc_engaged, dcc_engaged_prev,
      matching the panda's stalk latch (bmw.h, mask 0x0F). resume is excluded
      on both sides (user ruling 2026-08-20): it is not an engage gesture here
      and is already overloaded three ways (long press = gapAdjustCruise, short
-     press while DCC engaged = speed-limit confirm, short press otherwise =
+     press while DCC engaged = speedlimitd mode switch, short press otherwise =
      resumeCruise).
 
   Source 2 is gated on v_ego AND on DCC being off, so a setpoint adjustment
@@ -347,7 +347,7 @@ class CarState(CarStateBase):
           type=ButtonType.gapAdjustCruise
         ))
       elif self.resume_press_engaged:
-        # Short press while engaged: toggle speed limit confirm
+        # Short press while DCC engaged: switch speedlimitd's mode
         toggle_speed_limit_confirm()
       else:
         resume_button_events.append(structs.CarState.ButtonEvent(

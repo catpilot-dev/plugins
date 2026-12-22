@@ -4,9 +4,9 @@
 // compiled in place: safety/build_firmware.sh injects it into a stock
 // opendbc/panda firmware workspace (default ~/openpilot) as
 // opendbc/safety/modes/bmw.h, builds and tests there, then restores the tree —
-// no opendbc fork is maintained. The compat shims below let the same file
-// build against both the current opendbc layout and the firmware workspace's
-// safety_declarations.h layout.
+// no opendbc fork is maintained. It builds in that workspace only
+// (safety_declarations.h layout): it is not ported to the safety API of
+// openpilot 1.0's opendbc, although the include shim below knows its header.
 #if __has_include("opendbc/safety/declarations.h")
 #include "opendbc/safety/declarations.h"
 #else
@@ -116,7 +116,10 @@ static void bmw_rx_hook(const CANPacket_t *msg) {
   // get vehicle speed
   if (addr == BMW_Speed) {
     uint32_t speed_raw = (msg->data[0] << 8) | msg->data[1];  // Get bytes 0-1
-    // raw to km/h to m/s
+    // raw to km/h to m/s. KNOWN ERROR: the DBC has VehicleSpeed little-endian,
+    // factor 0.103, so this value is wrong while moving. Only the UDS DTC-clear
+    // gate uses it, next to vehicle_moving. It does not feed the library's
+    // vehicle_speed (see max_torque_lookup). DESIGN.md: "Known issues / notes".
     bmw_speed = to_signed(speed_raw & 0xFFFU, 12) * CAN_BMW_SPEED_FAC * KPH_TO_MS;
 
     // check moving forward and reverse
@@ -128,8 +131,9 @@ static void bmw_rx_hook(const CANPacket_t *msg) {
     int8_t torque_meas_new = (int8_t)(msg->data[2]); // torque raw
     update_sample(&torque_meas, torque_meas_new);
 
-    // SOFT_OFF status is monitored by openpilot for UI warnings
-    // Stepper servo auto-recovers on next command - no panda intervention needed
+    // Soft-off is openpilot's job, not the panda's: the servo latches it and
+    // ignores torque commands until it receives an Off frame (mode 0, always
+    // allowed below). DESIGN.md: "Servo re-arm after soft-off".
   }
 
   // BMW E90 uses torque-controlled steering only - no angle monitoring needed
@@ -138,8 +142,8 @@ static void bmw_rx_hook(const CANPacket_t *msg) {
   // code hard-disengages on brake rising edge (no alt-experience flag exists
   // for brake), which would kill lateral on every brake tap — brake means
   // "drop to LKA" (openpilot-side), factory-LKA semantics. Trade-off accepted
-  // 2026-08-14; driver override is covered by the torque limits + stepper
-  // override detection. (BMW_EngineAndBrake data[7] & 0x20 if ever needed.)
+  // 2026-08-14; the only driver-override protection here is the torque limits.
+  // (BMW_EngineAndBrake data[7] & 0x20 if ever needed.)
 
   if (addr == BMW_AccPedal) {
     gas_pressed = (msg->data[6] & 0x30U) != 0U;
@@ -180,16 +184,18 @@ static bool bmw_tx_hook(const CANPacket_t *msg) {
 
   const TorqueSteeringLimits STEPPER_SERVO_LIMITS = {
     .max_torque = (12.f / CAN_ACTUATOR_TQ_FAC),     // < 12Nm
+    // INERT: the lookup reads the library's vehicle_speed, which this file never
+    // updates, so the limit is 12 Nm at every speed. Fixing it needs a firmware
+    // change with on-car validation. DESIGN.md: "Panda safety".
     .dynamic_max_torque = true,
     .max_torque_lookup = {
       {15., 22., 28.},    // m/s: 54kph, 80kph, 100kph
-      {96, 64, 32},       // CAN units: 12Nm, 8Nm, 4Nm (full torque up to 54kph)
+      {96, 64, 32},       // CAN units: 12Nm, 8Nm, 4Nm (as configured; inert, see above)
     },
-    .max_rate_up = 2,                               // <= 0.125Nm/10ms
-    // 1.0 Nm/10ms matches the field-proven flashed firmware. The controller's
-    // STEER_DELTA_DOWN is 0.2; tightening the panda mirror to 0.2 is a
-    // candidate but needs on-car validation of the disengage/SoftOff torque
-    // decay path first.
+    .max_rate_up = 2,                               // <= 0.25Nm/10ms
+    // The controller's STEER_DELTA_DOWN is 0.1 Nm/10ms; tightening this limit
+    // to match is a candidate but needs on-car validation of the
+    // disengage/SoftOff torque decay path first.
     .max_rate_down = (1.0f / CAN_ACTUATOR_TQ_FAC),  // < 1Nm/10ms
     .max_rt_delta = (25.0f / CAN_ACTUATOR_TQ_FAC),  // 25Nm/250ms
     .max_torque_error = (1.0f / CAN_ACTUATOR_TQ_FAC),  // 1Nm

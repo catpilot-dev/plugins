@@ -47,11 +47,18 @@ fingerprint to detect **which cruise ECU** is present and set feature flags
 |---|---|---|
 | `NORMAL_CRUISE_CONTROL` | NCC ($540) | `0x200` on PT-CAN |
 | `DYNAMIC_CRUISE_CONTROL` | DCC ($544) | `0x193` on PT-CAN, or `0x194` stalk on F-CAN, and no LDM |
-| `ACTIVE_CRUISE_CONTROL_NO_ACC` / `_NO_LDM` | ACC-module variants | LDM (`0x0D5`) presence |
-| `STEPPER_SERVO_CAN` | Ocelot servo present | `0x22F` on SERVO/AUX-CAN |
+| `ACTIVE_CRUISE_CONTROL_NO_ACC` | ACC-coded car, LDM present — **not supported** (recognised, cannot engage) | as DCC, but with the LDM (`0x0D5`) on PT-CAN |
+| `ACTIVE_CRUISE_CONTROL_NO_LDM` | ACC-coded car, no LDM — **not supported** (recognised, cannot engage) | the fallback: none of `0x200`, `0x193`, or `0x194` on F-CAN seen |
+| `STEPPER_SERVO_CAN` | Ocelot servo present | `0x22F` on SERVO-CAN or AUX-CAN (on AUX-CAN: detected only, not driven, see *CAN bus layout*) |
 
-Transmission type (auto vs manual) and a couple of steer-ratio tweaks are also
-inferred from message presence. DCC and NCC both set `minEnableSpeed = 30 km/h`.
+The transmission type (automatic when `0x0B8` or `0x0B5` is seen, else manual)
+and one steer-ratio tweak (`0x0BC` seen: 18.5) are also inferred from message
+presence. DCC and NCC both set `minEnableSpeed = 30 km/h`.
+
+**The ACC-module variants cannot engage.** `carstate.py` reads the steering angle
+and the cruise state only under the DCC and NCC flags. With either ACC flag the
+angle stays 0 and `cruiseState.enabled` never becomes true, and without a
+`minEnableSpeed` the sub-30 stalk engage never applies either.
 
 ### The startup fingerprint query is harmless — no cache
 
@@ -111,10 +118,12 @@ our own bus-0 TX included, and goes silent the moment `bmw` safety switches the
 relay to intercept. CAN1 (F-CAN) passes straight through the harness box with no
 relay and no termination.
 
-`AUX_CAN` stays supported (servo detection, panda safety) for a standalone servo
-network. On this harness it is not one: anything wired to CAN2 is bridged onto
-PT-CAN at every boot and whenever the panda is unpowered, unless the relay path
-is removed first.
+A servo on `AUX_CAN` is **detected only, not driven**: the fingerprint sets the
+servo flag for `0x22F` on bus 2 and the panda allows `0x22E` there, but
+`carstate.py` parses `STEERING_STATUS` from `SERVO_CAN` only and `bmwcan.py`
+sends `STEERING_COMMAND` to `SERVO_CAN` only. On this harness CAN2 is not a
+standalone network anyway: anything wired to it is bridged onto PT-CAN at every
+boot and whenever the panda is unpowered, unless the relay path is removed first.
 
 #### K-CAN on CAN2 (optional, off by default)
 
@@ -159,7 +168,8 @@ fault codes. So bus 2 must run at 100 before K-CAN is connected.
   panda is non-silent.
 - **Not decoded yet.** Nothing reads K-CAN frames. BMW panda safety has no forwarding, but
   `bmw_rx_hook` reads 0x193/0x200/0x1A0/0x0AA from any bus and 0x22F on bus 2, and the PSA CAN
-  ignition matcher listens to 0x432 on bus 2. Before the first engaged drive with K-CAN spliced,
+  ignition matcher listens to 0x432 on bus 2. A 0x22F on K-CAN at start-up would also set the servo
+  flag (`interface.py` looks for it on bus 2 too). Before the first engaged drive with K-CAN spliced,
   capture ~2 min with ignition on and NOT engaged and check bus 2 for those IDs; if any is
   present, a `bus == BMW_PT_CAN` filter in `bmw.h` (panda firmware) comes first.
 
@@ -183,8 +193,9 @@ startup-only. Rule: anything below ~5 Hz or sent on change gets declared.
 ### CarState notes (`carstate.py`)
 
 - Speed/yaw/temps/cruise are parsed from the plugin's own `bmw_e9x_e8x.dbc`.
-- **Temperatures** aren't in the stock CarState schema, so coolant/oil are
-  published on plugin-bus topic `bmw_temps` at 0.2 Hz for the UI overlay.
+- **Temperatures** aren't in the stock CarState schema, so coolant and oil (and the
+  servo board's temperature when a servo is fitted) are published on plugin-bus
+  topic `bmw_temps` at 0.2 Hz. The driving screen shows coolant only.
 - **Fuel consumption** (`bmw/fuel.py`): `EngineData` 0x1D0 `IJV_FU` is the DME's 16-bit
   injected-fuel counter (wraps about once a minute). Its DBC factor is the calibration, in uL per
   count (1.0, checked 2026-12-21 against a fill-up: 0.95-0.98 over 345 km); carstate reads the
@@ -201,12 +212,14 @@ startup-only. Rule: anything below ~5 Hz or sent on change gets declared.
 - **Resume-button repurposing** is implemented here (not in `ui_overlay.py`):
   a rising/falling-edge state machine times the hold. Long press
   (≥ `RESUME_LONG_PRESS_FRAMES` = 49 frames ≈ 500 ms) emits a
-  `gapAdjustCruise` button event; short press while engaged sends
-  `{'action': 'toggle_confirm'}` on plugin-bus topic `speedlimit_cmd_car`;
-  short press while disengaged emits `resumeCruise`.
+  `gapAdjustCruise` button event; a short press that began with DCC engaged sends
+  `{'action': 'toggle_confirm'}` on plugin-bus topic `speedlimit_cmd_car`, which
+  switches speedlimitd between its default mode and manual mode;
+  a short press with DCC off (LKA or disengaged) emits `resumeCruise`.
 - A **steering-angle offset** can be supplied live on plugin-bus topic
   `steer_angle_offset`; it is persisted to the plugin data dir as
-  `SteerAngleOffset` and subtracted from the reported steering angle.
+  `SteerAngleOffset` and subtracted from the reported steering angle. Nothing in
+  the plugins, catpilot or Connect-on-Device publishes that topic today.
 - `is_metric` is auto-detected from the ratio of set-speed to vEgo the first
   time cruise is engaged above 5 m/s.
 
@@ -602,6 +615,10 @@ decided once per 200 ms slot and held for the rest of it, because an assertion
 under 0.06 s produced no step 80% of the time while 0.10–0.15 s produced one
 99% of the time.
 
+The sections below refine this rule: `minus1` is a one-slot tap followed by an
+idle slot, `minus5` is released after one or two frames, and on a hard ask
+`minus5` may land up to the deadzone past the target.
+
 **The step keys on the setpoint error, not on `accel`.** Under the old clamped
 setpoint the two were nearly the same question, because the setpoint could
 never get further from `v_target` than the plan already was. This law breaks
@@ -923,12 +940,14 @@ than statistical:
 
 ```python
 land = minus5_landing_kmh(setpoint - pending)
-if MINUS5_MIN_USEFUL_KMH <= (setpoint - pending) - land <= err:
+if STEP5_MIN_USEFUL_KMH <= (setpoint - pending) - land <= err:
     use minus5          # lands at or above the target, by construction
 ```
 
 `DECEL_STEP5_KMH` and `MINUS5_YIELD_KMH` are both gone. A drop larger than the
-remaining error can no longer be sent at all, so the route-45b cut-in — error
+remaining error is no longer sent, except on a hard ask (`accel` ≤
+`MINUS5_HARD_ASK`), where it may exceed the error by up to `SETPOINT_DEADZONE`
+(*Hard asks let minus5 land within the deadzone*). So the route-45b cut-in — error
 5.6 km/h, setpoint 77 → 68 against a target of 70.8 — is unreachable. And
 minus5 becomes usable in cases a threshold rejected: 6 km/h of error from a
 setpoint of 76 lands precisely on 70.
@@ -1481,7 +1500,7 @@ spins the wheel along the command it holds at the report itself (margin 0).
 
 ## Panda safety (`safety/bmw.h`)
 
-Compiled C, safety model id **35** (`bmw`), declared in `plugin.json`'s
+Compiled C, safety model id **37** (`bmw`), declared in `plugin.json`'s
 `cereal.safety_models`. Enforced independently on the Panda:
 
 - **safetyParam `BMW_PARAM_STEPPER_SERVO` (bit 0)**: set by `interface.py` when
@@ -1494,11 +1513,16 @@ Compiled C, safety model id **35** (`bmw`), declared in `plugin.json`'s
 - **TX allow-list**: `CruiseControlStalk` (0x194, PT-CAN and F-CAN), UDS to the
   DME on PT-CAN (0x7E0 / 0x7DF), and — servo param only —
   `STEPPER_STEERING_COMMAND` (F-CAN / AUX-CAN).
-- **Torque limits**: `TorqueMotorLimited`, max 12 Nm, **speed-scaled** down to
-  8 Nm at 80 km/h and 4 Nm at 100 km/h; rate up ≤ 0.125 Nm/10 ms, rate down
-  ≤ 1.0 Nm/10 ms (matches the flashed firmware; tightening to the controller's
-  0.2 needs on-car validation of the disengage/SoftOff decay path first);
-  RT delta 25 Nm/250 ms.
+- **Torque limits**: `TorqueMotorLimited`, max **12 Nm at every speed**; rate up
+  ≤ 0.25 Nm/10 ms (2 units of 0.125 Nm), rate down ≤ 1.0 Nm/10 ms (tightening to
+  the controller's `STEER_DELTA_DOWN` = 0.1 needs on-car validation of the
+  disengage/SoftOff decay path first); RT delta 25 Nm/250 ms.
+- **The speed scaling is configured but inert.** `max_torque_lookup` asks for 8 Nm
+  at 80 km/h and 4 Nm at 100 km/h, but opendbc's lookup reads `vehicle_speed`,
+  which `bmw.h` never updates (it fills only its own `bmw_speed`), so the lookup
+  always returns the 12 Nm of standstill. The safety suite expects 12 Nm at every
+  speed and does not catch it. Fixing it is a firmware change that would start
+  rejecting commands at speed, so it needs on-car validation (see *Known issues*).
 - **Firmware build/flash** (2026-08-14): `safety/build_firmware.sh` injects the
   plugin-owned `bmw.h` + `tests/test_bmw.py` into the firmware workspace
   (`~/openpilot`, dzid26 fork with the F4-capable `OxygenLiu/panda`; panda
@@ -1508,7 +1532,7 @@ Compiled C, safety model id **35** (`bmw`), declared in `plugin.json`'s
   note the device lib's `Panda.flash()` hangs on F4 re-enumeration and
   hardcodes H7 sector layout — call `Panda.flash_static(handle, code,
   mcu_type=McuType.F4)` with the panda already in bootstub instead.
-- **Safety-model ordinal on openpilot 0.11.2** (2026-11-02): upstream
+- **Safety-model ordinal on openpilot 0.11.2 and later, 1.0 included** (2026-11-02): upstream
   opendbc declares `SafetyModel.bmw @37` (with byd @35, volvo @36, mg @38),
   so the manifest's injection is a no-op and openpilot asks the panda for mode
   37; the 0.11.1 base asks for the firmware workspace's `SAFETY_BMW` 35. The
@@ -1517,7 +1541,7 @@ Compiled C, safety model id **35** (`bmw`), declared in `plugin.json`'s
   refuses if 37 is already taken in the workspace; the safety suite runs again
   through 37 (servo and no-servo configs) and checks 36/38 stay unknown. A
   panda still on the 35-only image (`a552508f`, Sep 30) will not enter BMW
-  safety under 0.11.2 and nothing engages: flash the dual image first
+  safety under 0.11.2 or 1.0 and nothing engages: flash the dual image first
   (signature `39f4d7f6`, `DEV-a0848226`, 58660 B).
 - **RX checks** on brake, gas, speed, either cruise-status message and the
   stalk, plus the stepper status when the servo param is set.
@@ -1530,7 +1554,6 @@ Compiled C, safety model id **35** (`bmw`), declared in `plugin.json`'s
   semantics (two-stage cancel etc.); panda follows it down via the stock
   firmware heartbeat (`controls_allowed && !heartbeat_engaged` for 3 s clears
   `controls_allowed`; lost heartbeat → SILENT) and enforces the torque limits.
-  See `.superpowers/sdd/2026-08-14-bmw-lka-mode/lka-mode-brief.md`.
 - **No servo, no LKA** (route 4ac, 2026-10-01): without `STEPPER_SERVO_CAN`
   the mode is bypassed in openpilot alone — `lka_mode` adds `pcmDisable` on any
   DCC drop and leaves brake/cancel to stock, `should_button_enable` drops the
@@ -1696,9 +1719,9 @@ From `plugin.json` — **ten** hooks:
 |---|---|---|
 | `controls.lat_controller_init` | `on_lat_controller_init` (`bmw.latcontroller`) | installs the custom BMW lateral controller — see [LATERAL_CONTROLLER.md](LATERAL_CONTROLLER.md) |
 | `controls.post_actuators` | `on_post_actuators` (`register`) | overwrites `actuators.speed` with `long_plan.vTarget` (time-aligned with aTarget) for the DCC v_error gate |
-| `car.cruise_initialized` | `on_cruise_initialized` (`register`) | cruise-ceiling memory: restore `v_cruise_kph_last` (30–145 km/h) on re-engage; otherwise (unless stock resumed the last speed) start at `INITIAL_ENGAGE_KPH` = 100 km/h or the current set speed if higher — openpilot 0.11.2 dropped its 105 km/h experimental-mode start (#39077) |
+| `car.cruise_initialized` | `on_cruise_initialized` (`register`) | cruise-ceiling memory: restore `v_cruise_kph_last` (30–145 km/h) on re-engage; otherwise (unless stock resumed the last speed) start at `INITIAL_ENGAGE_KPH` = 100 km/h or the current set speed if higher — openpilot 0.11.2 dropped its 105 km/h experimental-mode start (#39077). In speedlimitd's default mode its `car.v_cruise_update` hook writes MAX into the set speed from the next tick on, so this result only lasts without speedlimitd, without a limit from it, or in its manual mode |
 | `car.post_fingerprint` | `on_post_fingerprint` (`dtc_scan`) | fault-code scan and queued clear inside the ignition-on ELM327 window (see Fault code scan) |
-| `ui.vehicle_settings` | `on_vehicle_settings` (`register`) | append the Temperature-Overlay, Fault-Code-Scan and Lateral-Damping rows + Resume-Button note to the Driving panel's vehicle section (only when `CP.brand == 'bmw'`) |
+| `ui.vehicle_settings` | `on_vehicle_settings` (`register`) | append the Engine Data Overlay, Fault Code Scan, K-CAN on CAN2 (only when catpilot has the param) and Lateral Damping rows + the Resume Button note to the Driving panel's vehicle section (only when `CP.brand == 'bmw'`) |
 | `ui.render_overlay` | `on_render_overlay` (`ui_overlay`) | draw coolant temperature and fuel consumption on the driving HUD, then the fault-code service icon (`dtc_ui.draw`) |
 | `ui.pre_end_drawing` | `on_pre_end_drawing` (`dtc_ui`) | auto-close the fault page (and a stacked confirm dialog) on drive-off / 10 s / `started` False |
 | `device.health_check` | `on_health_check` (`register`) | report whether the BMW interface registered into opendbc |
@@ -1716,14 +1739,18 @@ the Driving panel.
 
 Params are **files in the plugin's `data/` dir** (runtime:
 `/data/plugins-runtime/bmw_e9x_e8x/data/`), read/written via `register.py`'s
-`_read_param`/`_write_param`. Never `/data/params/d/`.
+`_read_param`/`_write_param`. Never `/data/params/d/` (`CanSpeedBus2Kbps` below is
+a catpilot param). `plugin.json` declares only `CruiseCeilingMemory` and
+`TemperatureOverlay`.
 
 | param | default | live? | note |
 |---|---|---|---|
 | `TemperatureOverlay` | on | yes (read each frame) | coolant temp + fuel consumption on the HUD; Driving-panel toggle "Engine Data Overlay" |
 | `DtcScan` | off | at the next ignition-on | fault-code scan; Driving-panel toggle (off also deletes a queued clear) |
+| `LateralDamping` | `0` (Off) | latched at each engagement | selector level `0`..`3` = Off / Low / Medium / High, anything else = Off; Driving-panel selector. Rate feedback on the wheel motion, scaled by a curvature gate: none below 0.0005 1/m, full from 0.001 1/m (low-passed desired curvature). See LATERAL_CONTROLLER.md, *Current law* |
+| `LateralDampingGate` | on | latched at each engagement | no UI; `0` = damping without the curvature gate |
 | `CanSpeedBus2Kbps` | absent | after a reboot | **catpilot param** (not a plugin file): panda bus 2 speed in kbit/s for K-CAN, see *K-CAN on CAN2*; Driving-panel toggle "K-CAN on CAN2" writes `100` / deletes the key |
-| `CruiseCeilingMemory` | on | yes (read on engage) | restore last set-speed ceiling on re-engage within a drive |
+| `CruiseCeilingMemory` | on | yes (read on engage) | restore last set-speed ceiling on re-engage within a drive; no UI, `0` in the file turns it off |
 | `SteerAngleOffset` | 0.0 | yes (1 Hz) | persisted steering-angle zero offset; updated from the `steer_angle_offset` plugin-bus topic, **not** a user-facing toggle |
 
 `torque_params.toml` (LAT_ACCEL_FACTOR / MAX_LAT_ACCEL_MEASURED / FRICTION per
@@ -1734,24 +1761,26 @@ knobs (chiefly `steerActuatorDelay = 0.4`) live in `interface.py`; see
 
 ## Telemetry
 
-Plugin-bus topics (recorded into rlogs because `install.sh` injects the plugin
-cereal schemas):
+Plugin-bus topics. The `bus_logger` plugin records every topic into the rlog as
+`pluginBusLog` entries (its cereal schema is injected by `install.sh`):
 
 | topic | rate | source | payload |
 |---|---|---|---|
 | `bmw_lat_control` | 20 Hz | `bmw/latcontroller.py` | full lateral-controller state — see LATERAL_CONTROLLER.md §9 |
-| `bmw_temps` | 0.2 Hz | `carstate.py` | `coolant`, `oil` (°C); HUD shows coolant, COD shows both |
+| `bmw_temps` | 0.2 Hz | `carstate.py` | `coolant`, `oil`, and `servo` (servo board) when a servo is fitted (°C); HUD shows coolant, COD shows coolant and oil |
 | `bmw_fuel` | 2 Hz | `carstate.py` | `lph` (L/h), `l100` (L/100km or null < 5 km/h), `drive_l` (L since card start) |
-| `speedlimit_cmd_car` | on press | `carstate.py` | `{'action': 'toggle_confirm'}` to speedlimitd |
-| `steer_angle_offset` | in (1 Hz) | consumed by `carstate.py` | live steering-angle offset from any publisher |
+| `speedlimit_cmd_car` | on press | `carstate.py` | `{'action': 'toggle_confirm'}`: speedlimitd switches between its default and manual mode |
+| `steer_angle_offset` | in (1 Hz) | consumed by `carstate.py` | live steering-angle offset from any publisher (none exists today) |
 
 ## Key files
 
 ```
 bmw_e9x_e8x/
-  plugin.json           # manifest: 10 hooks, 2 declared params, safety model bmw=35
+  plugin.json           # manifest: 10 hooks, 2 declared params, safety model bmw=37
   register.py           # monkey-patch registration + 4 hook callbacks + param IO
-  ui_overlay.py         # temperature HUD overlay (ui.render_overlay)
+  ui_overlay.py         # engine data overlay + LKA badge (ui.render_overlay), LKA border (ui.state_tick)
+  fuel_drive.py         # last-drive fuel record for the Home screen (called from ui_overlay)
+  lka_mode.py           # LKA two-stage disengagement (selfdrived.events_filter)
   dtc_scan.py, kwp.py   # fault-code scan + queued clear (car.post_fingerprint), KWP2000 framing
   dtc_ui.py             # service icon + Vehicle service page (ui.render_overlay / ui.pre_end_drawing)
   torque_params.toml    # per-platform lateral torque params
@@ -1759,15 +1788,20 @@ bmw_e9x_e8x/
     values.py           # platforms, VIN detection, flags, CAN bus map, DBC map
     fingerprints.py     # empty fingerprints + dummy FW (forces VIN fuzzy match)
     interface.py        # CarInterface._get_params — flags, cruise type, delays
-    carstate.py         # CAN parsing, resume-button SM, temps, offset
+    carstate.py         # CAN parsing, resume-button SM, temps, fuel, offset
+    fuel.py             # injected-fuel counter -> consumption (bmw_fuel)
     carcontroller.py    # DCC 0x194 stalk emulation + Ocelot steering
     bmwcan.py           # CAN message builders + checksums
     latcontroller.py    # custom lateral controller (see LATERAL_CONTROLLER.md)
+    takeup.py           # free-play take-up, noise guard and contact learner for latcontroller.py
   dbc/
     bmw_e9x_e8x.dbc     # PT-CAN / F-CAN definitions
     ocelot_controls.dbc # stepper-servo definitions
-  safety/bmw.h          # Panda safety model (C, safety id 35)
-  tests/                # unit + replay/analysis scripts
+  safety/
+    bmw.h               # Panda safety model (C, safety id 37)
+    build_firmware.sh   # panda firmware build in an external workspace
+    tests/test_bmw.py   # safety suite, runs only in that workspace
+  tests/                # plugin unit and integration tests
 ```
 
 ## Known issues / notes
@@ -1777,8 +1811,16 @@ bmw_e9x_e8x/
   `lateralDelay.lateralDelay` is permanently pinned at `steerActuatorDelay + 0.2`.
   `steerActuatorDelay` is modeld's look-ahead knob; the controller's own
   cadence is `CONTROL_HORIZON_S` — see LATERAL_CONTROLLER.md §10 and §12.
-- **DCC is the exercised cruise path.** NCC and the ACC-module variants are
-  recognized and wired but far less tested; the `Footnote` strings in
-  `values.py` flag this.
+- **The panda's speed-scaled torque limit is inert** (see *Panda safety*):
+  `bmw.h` never updates `vehicle_speed`, so the limit is 12 Nm at every speed.
+  Fixing it needs a firmware change with on-car validation.
+- **`bmw.h` decodes `bmw_speed` wrongly.** It reads 0x1A0 `VehicleSpeed` as
+  big-endian × 0.1; the DBC has it little-endian × 0.103. Only the UDS
+  DTC-clear gate uses `bmw_speed`, next to `vehicle_moving`, whose bits are read
+  correctly. Same firmware change.
+- **DCC is the exercised cruise path.** NCC is wired but far less tested (the
+  `Footnote` strings in `values.py` flag this). The ACC-module variants are not
+  supported: recognised, cannot engage (see *Fingerprinting*).
+- **A servo on CAN2 is detected only, not driven** (see *CAN bus layout*).
 - **Hardware-dependent.** Steering needs the Ocelot stepper servo
   (`STEPPER_SERVO_CAN` flag); without it, only longitudinal/DCC is available.

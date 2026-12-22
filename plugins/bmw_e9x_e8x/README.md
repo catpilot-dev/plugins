@@ -7,7 +7,11 @@ Built on the community port by **dzid** and the
 which worked out the StepperServoCAN steering actuator and the cruise-stalk
 emulation this plugin drives.
 
-<img src="../../docs/bmw_e9x_onroad.jpg" width="49%" alt="Driving an E90: BMW emblem and coolant/oil temperature on the driving screen" /> <img src="../../docs/driving_panel.png" width="49%" alt="Settings → Driving with the BMW emblem and detected model" />
+<img src="../../docs/bmw_e9x_onroad.jpg" width="49%" alt="Driving an E90 with the BMW emblem on the driving screen (older screenshot)" /> <img src="../../docs/driving_panel.png" width="49%" alt="Settings → Driving with the BMW emblem and detected model (older screenshot)" />
+
+*Older screenshots. The block at the bottom right of the driving screen now
+shows coolant temperature and fuel consumption, and some of the rows in the
+Driving panel picture no longer exist.*
 
 ## Hardware retrofit
 
@@ -36,8 +40,9 @@ cancel press switches openpilot off; set or resume brings cruise back. Below
 steering only. Cars without the steering actuator skip this mode and disengage
 as stock.
 
-**VIN-based fingerprinting.** The plugin reads
-the model code and variants straight from the VIN. Detection is deterministic.
+**VIN-based fingerprinting.** The plugin reads the model code straight from the
+VIN, so model detection is deterministic. The cruise type and the steering
+actuator are detected from the messages on the CAN bus.
 
 ## Supported cars
 
@@ -89,33 +94,46 @@ When a BMW is detected, the vehicle section of **Settings → Driving** adds:
   delete `/data/params/d/CanSpeedBus2Kbps` and reboot). If settings are reset
   while K-CAN is connected, turn it on again. The row is hidden if the installed
   openpilot is too old to have the setting.
-- **Resume Button Repurposed** — On this car the
-  cruise stalk's resume button does double duty: a short press resumes cruise
-  when disengaged, or confirms/cancels a detected speed limit when engaged; a
-  long press cycles the driving Personality.
+- **Lateral Damping** — Off (the default), Low, Medium or High. Damps the
+  steering swing in mild curves by resisting the wheel's own motion. It works in
+  curves only: on straights it stays off at every level. A new setting takes
+  effect the next time you engage.
+- **Resume Button Repurposed** (information only, not a switch) — On this car the
+  cruise stalk's resume button does double duty. A short press resumes cruise
+  when cruise is off. While cruise is on, it switches the
+  [speedlimitd](../speedlimitd/README.md) plugin between following the road's
+  speed limit and manual mode, and does nothing without that plugin. A long
+  press cycles the driving Personality.
 
-Cruise set speed, always on (no switch):
+Cruise set speed (no switch). These two decide the set speed when speedlimitd is
+off or has no limit to offer, and Cruise Speed Memory also when speedlimitd is
+in manual mode. In speedlimitd's default mode the set speed follows the road's
+limit as soon as you engage, which replaces both:
 
 - **Cruise Speed Memory** — re-engaging cruise within a drive restores the
   set-speed ceiling you last dialed in, instead of resetting to openpilot's
   default (your current speed, at least 40 km/h).
 - **100 km/h initial set speed** — the first engagement of a drive starts the
-  ceiling at 100 km/h, or your current speed if higher. speedlimitd caps the
-  actual target from vision.
+  ceiling at 100 km/h, or your current speed if higher.
 
 ## Status and limits
 
 This is a community port of an unsupported car. Treat it accordingly.
 
-- **DCC is the tested cruise path.** Normal cruise control (NCC) and the
-  ACC-module variants are recognized but much less exercised.
+- **DCC is the tested cruise path.** Normal cruise control (NCC) is supported
+  but much less exercised.
+- **Factory ACC cars are not supported.** The ACC-module variants are
+  recognised, but openpilot cannot engage on them.
+- **The steering actuator must be on CAN1.** One wired to CAN2 is detected but
+  not driven.
 - **Tuned on an E90.** The E82 shares the software but has seen far less road
   time.
 - **No cruise below 30 km/h**, per the car; steering-only mode covers it
   (see above).
-- **openpilot 0.11.2 needs the updated panda firmware.** A panda flashed for
-  0.11.1 doesn't enter BMW safety on 0.11.2 and nothing engages. Flash the
-  dual 0.11.1/0.11.2 image first ([DESIGN.md](DESIGN.md), Panda safety).
+- **openpilot 0.11.2 and later, including 1.0, need the updated panda
+  firmware.** A panda flashed for 0.11.1 doesn't enter BMW safety there and
+  nothing engages. Flash the dual-ordinal image first
+  ([DESIGN.md](DESIGN.md), Panda safety).
 
 ## More
 

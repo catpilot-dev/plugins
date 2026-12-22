@@ -146,6 +146,7 @@ class TestBmwSafety(common.PandaCarSafetyTest, common.MotorTorqueSteeringSafetyT
   TORQUE_MEAS_TOLERANCE = 8 # Same as MAX_TORQUE_ERROR
 
   # BMW max torque: 12Nm / CAN_ACTUATOR_TQ_FAC(0.125) = 96 CAN units
+  # Flat on purpose: bmw.h's speed lookup is inert (DESIGN.md: "Panda safety").
   MAX_TORQUE_LOOKUP = ([0], [96])  # 12Nm in CAN units
 
   def setUp(self):
@@ -737,7 +738,7 @@ class TestBmwSafety(common.PandaCarSafetyTest, common.MotorTorqueSteeringSafetyT
     """Option A (user ruling 2026-08-20): resume is NOT an engage gesture.
     update_button_enable ignores resumeCruise, and resume is already overloaded
     three ways on this car (long press = gap adjust, short press while engaged =
-    speed-limit confirm, short press while not engaged = resumeCruise)."""
+    speedlimitd mode switch, short press while not engaged = resumeCruise)."""
     self.safety.set_controls_allowed(0)
     self._send_all_bmw_rx_checks()
     self.safety.safety_rx_hook(self._cruise_stalk_msg(bus=BMW_F_CAN, resume=True))

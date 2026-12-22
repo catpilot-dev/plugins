@@ -54,9 +54,8 @@ def calc_checksum_cruise(work_data: bytearray):  # 0x194 this checksum is specia
 
 
 def create_accel_command(packer, action, bus: int, cnt):
-    # action=None sends an idle frame (no action bit set), used for trailing
-    # counter-overwrite frames after a commanding burst ends — keeps our
-    # counter dominant on PT-CAN until SZL's natural counter has caught up.
+    # action=None sends an idle frame (no action bit set), used for the trailing
+    # overwrite after a commanding burst ends — DESIGN.md: "The counter machinery".
     values = {
         "setMe_0xFC": 0xFC,
         "requests_0xF": 0xF,

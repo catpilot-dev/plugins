@@ -91,8 +91,8 @@ class CarInterface(CarInterfaceBase):
     # BMW-specific: lagd never converges for our curvature/front-wheel-angle
     # controller (lagd correlates on latcontrol_torque telemetry that our
     # plant-inversion path doesn't produce), so lateralDelay.lateralDelay is
-    # permanently pinned at initial_lag = steerActuatorDelay + 0.2 (lagd.py:181).
-    # 0.4 → lateralDelay = 0.6 s → modeld's lat_action_t ≈ 0.65 s. Route 4d9
+    # permanently pinned at initial_lag = steerActuatorDelay + 0.2 (lagd.py).
+    # 0.4 → lateralDelay = 0.6 s → modeld's lat_action_t = 0.675 s. Route 4d9
     # (2026-10-12) tried 0.7 to match the measured straight-line loop delay
     # (target → yaw 0.90-1.0 s, routes 4d4/4d5) and was "hardly driveable":
     # the model's own corrections overshot, ~2x the sway-band oscillation.
@@ -104,8 +104,8 @@ class CarInterface(CarInterfaceBase):
 
     CarInterfaceBase.configure_torque_tune(candidate, ret.lateralTuning, steering_angle_deadzone_deg=0.0)
 
-    # DCC stalk-emulation pipeline (publish → v_error gate → pulse cadence →
-    # DCC integrates cadence → internal brake controller) has a measured
+    # DCC stalk-emulation pipeline (publish → command gate → stalk presses →
+    # DCC setpoint → internal brake controller) has a measured
     # aTarget→aEgo lag of ~0.7s (route 311, 13 decel windows). Set the delay
     # so action_t (= this + DT_MDL) compensates it. Variable in practice
     # (0s in-burst, up to ~1.9s fresh) so this is a conservative central

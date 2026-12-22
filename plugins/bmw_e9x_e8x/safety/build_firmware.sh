@@ -9,8 +9,8 @@
 #
 # bmw_hooks are registered under two safety-model ordinals: the workspace's
 # SAFETY_BMW (35, what the openpilot 0.11.1 base asks for) and 37 (upstream
-# opendbc's SafetyModel.bmw, what openpilot 0.11.2 asks for). One image serves
-# both bases, so it can be flashed and verified before the base moves.
+# opendbc's SafetyModel.bmw, what openpilot 0.11.2 and later, 1.0 included, ask
+# for). One image serves both, so it could be flashed before the base moved.
 #
 # Output: $WORKSPACE/panda-bmw-fw/board/obj/panda.bin.signed  (flash from the C3)
 set -euo pipefail

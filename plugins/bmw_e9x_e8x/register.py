@@ -111,8 +111,9 @@ def on_post_actuators(default, actuators, CS, long_plan):
 # openpilot 0.11.2 dropped the 105 km/h experimental-mode start (#39077) and starts at
 # max(vEgo, 40 km/h); openpilot 1.0 makes that start a setting (InitialCruiseSpeedKph,
 # default 40) which this hook deliberately overrides, since it runs right after stock's
-# initialize_v_cruise. speedlimitd caps the actual target from vision, so a high
-# ceiling is the right default and saves an adjustment every drive.
+# initialize_v_cruise. In its default mode speedlimitd replaces the set speed with its
+# own MAX from the next tick on; without it, or without a limit from it, this ceiling
+# stands and saves an adjustment every drive.
 INITIAL_ENGAGE_KPH = 100
 _CEILING_RANGE_KPH = (30, 145)
 
@@ -289,7 +290,7 @@ def on_vehicle_settings(items, CP):
 
   items.append(toggle_item(
     "Resume Button Repurposed",
-    "Short press: resume (disengaged) or toggle speed limit confirm (engaged). Long press: cycle driving Personality.",
+    "Short press: resume (cruise off) or switch speedlimitd between speed-limit and manual mode (cruise on). Long press: cycle driving Personality.",
     initial_state=True,
     enabled=False,
   ))
