@@ -1279,7 +1279,6 @@ class TestDirectTracking:
     assert out[0] == pytest.approx(-0.002)
 
   def test_telemetry_has_direct_fields(self, monkeypatch):
-    from bmw.takeup import TAKEUP_NM
     lac, fake_sm, mod, state, _ = self._start_takeup(monkeypatch)
     pay = []
     state['lat_pub'] = SimpleNamespace(send=pay.append)
