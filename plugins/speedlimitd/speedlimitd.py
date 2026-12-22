@@ -787,7 +787,6 @@ class SpeedLimitMiddleware:
     self.country_detected = False
 
     # State
-    self.last_yolo_speed: float = 0.0
     self.last_highway_type: str = ''
     self.last_road_name: str = ''
     self.last_road_id: str = ''        # roadName or wayRef — stable road identity
@@ -820,7 +819,6 @@ class SpeedLimitMiddleware:
     self.lane_count: int = 1
     self.lane_count_stable: int = 1
     self.lane_count_stable_since: float = 0.0
-    self.lane_count_locked: bool = False  # True once vision has a 2 s stable reading
     # Leaky narrow-band (≤2) confirmation state (see NARROW_* constants).
     self._narrow_accum: float = 0.0       # net time-in-narrow, seconds, [0, cap]
     # Fix I1 threshold-hold wide-commit window state (2026-08-05). A window is
@@ -906,7 +904,6 @@ class SpeedLimitMiddleware:
     # in speedlimitd each onroad session; a daemon restart mid-session restores
     # the mode from SessionMode (below).
     self.confirmed: bool = True
-    self.confirmed_value: float = 0.0
     self._confirm_debounce_until: float = 0.0   # one 1 s debounce shared by every mode change
     self._max_seq: int = 0                      # +1 per mode change (acks for the card hook)
     self._set_kph: float = 0.0                  # carState.vCruise: the driver's set speed
@@ -1479,7 +1476,6 @@ class SpeedLimitMiddleware:
           demotion_window = 2.0 if curving else 5.0
           if now - self.lane_count_stable_since > demotion_window:
             self.lane_count_stable = self.lane_count
-            self.lane_count_locked = True
             self._narrow_accum = 0.0
             committed_down = True
 
@@ -1495,7 +1491,6 @@ class SpeedLimitMiddleware:
           target = self._wide_win_min
           if target > self.lane_count_stable:
             self.lane_count_stable = target
-            self.lane_count_locked = True
             # A committed widening is positive evidence the narrow section ended —
             # zero the leaky narrow accumulator (route 3e0 seg 33, 2026-08-04).
             # Without this the residual (it only drains 0.5·dt during wide
@@ -1527,7 +1522,6 @@ class SpeedLimitMiddleware:
         self._narrow_accum = max(self._narrow_accum - NARROW_DECAY * dt, 0.0)
       if self._narrow_accum >= NARROW_CONFIRM_S:
         self.lane_count_stable = 2
-        self.lane_count_locked = True
 
       # Fix F post-narrow ceiling (592d39f) removed 2026-08-05 per user decision —
       # exit-release hold cost outweighed ghost-link protection (see project
@@ -1838,12 +1832,6 @@ class SpeedLimitMiddleware:
                                        float(safety_cap), self._set_kph)
     else:
       max_kph, max_label = 0, 'MANUAL'
-
-    # Track current limit for the planner (uses displayed limit after gradual transition)
-    if self.confirmed:
-      self.confirmed_value = self._displayed_speed_limit
-    else:
-      self.confirmed_value = 0.0
 
     # --- Publish ---
     self._sl_pub.send({

@@ -551,24 +551,6 @@ class TestPriorityCascade:
     mw._sl_pub = MagicMock()
     return mw
 
-  def test_lane_count_locked_after_2s_stable(self, sld):
-    """lane_count_locked becomes True after 2 s of stable lane detection."""
-    import time
-    import plugins.speedlimitd.speedlimitd as mod
-    with patch.object(mod.messaging, 'SubMaster'), \
-         patch.object(mod.messaging, 'PubMaster'):
-      mw = mod.SpeedLimitMiddleware()
-    assert mw.lane_count_locked is False
-    mw.lane_count = 3
-    mw.lane_count_stable_since = time.monotonic() - 3.0  # 3 s ago
-    # Simulate a model update with same lane count
-    now = time.monotonic()
-    if mw.lane_count == 3 and now - mw.lane_count_stable_since > 2.0:
-      mw.lane_count_stable = mw.lane_count
-      mw.lane_count_locked = True
-    assert mw.lane_count_locked is True
-    assert mw.lane_count_stable == 3
-
   def test_lane_count_demotion_requires_2s(self, sld):
     """Dropping lane count requires 2 s stability (directional hysteresis)."""
     import time
@@ -578,7 +560,6 @@ class TestPriorityCascade:
       mw = mod.SpeedLimitMiddleware()
     # Establish stable 3-lane reading
     mw.lane_count_stable = 3
-    mw.lane_count_locked = True
     # Vision now sees 1 lane, stable for 1 s (< 2 s demotion window)
     mw.lane_count = 1
     mw.lane_count_stable_since = time.monotonic() - 1.0
@@ -597,7 +578,6 @@ class TestPriorityCascade:
          patch.object(mod.messaging, 'PubMaster'):
       mw = mod.SpeedLimitMiddleware()
     mw.lane_count_stable = 3
-    mw.lane_count_locked = True
     # Vision sees 1 lane for 3 s (> 2 s demotion window)
     mw.lane_count = 1
     mw.lane_count_stable_since = time.monotonic() - 3.0

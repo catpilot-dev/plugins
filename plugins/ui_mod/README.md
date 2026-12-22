@@ -34,9 +34,8 @@ and drive stats, and the extra Settings panels.
 ui_mod adds two panels to Settings:
 
 - **Driving** — everything about how the car drives: personality
-  (aggressive / standard / relaxed) plus a toggle for each installed driving
-  plugin (Lane Centering, Road Info, Look
-  Ahead Steering, …). When a car is recognized, that car's **own settings**
+  (aggressive / standard / relaxed), plus Road Info and OSM Data Integration
+  when the speed-limit plugin is installed. When a car is recognized, that car's **own settings**
   (e.g. BMW lane-change and steering options) appear in this same list, under
   the car's emblem and fingerprint.
 - **Plugins** — turn whole plugins on and off, and check for / install plugin
@@ -44,10 +43,10 @@ ui_mod adds two panels to Settings:
 
 The Driving panel is the default panel Settings opens to.
 
-<img src="../../docs/driving_panel.png" width="66%" alt="Settings → Driving panel: personality plus a toggle per driving plugin" />
+<img src="../../docs/driving_panel.png" width="66%" alt="Settings → Driving panel: personality plus the plugin toggles" />
 
 *The Driving panel on a recognized BMW — the car's emblem and fingerprint sit
-above the per-plugin toggles.*
+above the toggles.*
 
 ## Supported devices
 

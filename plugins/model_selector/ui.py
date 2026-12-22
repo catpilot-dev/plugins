@@ -33,7 +33,6 @@ MODEL_TYPE_LABELS = {
 }
 
 # Result codes for ModelActionDialog
-ACTION_NONE = -1
 ACTION_DELETE = 0
 ACTION_CANCEL = 1
 ACTION_ACTIVATE = 2

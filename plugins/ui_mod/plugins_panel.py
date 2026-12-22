@@ -26,7 +26,7 @@ ESSENTIAL_PLUGINS = {'bus_logger'}
 
 # Sort order: user-facing plugins first, essential + c3_compat at the bottom
 SORT_ORDER = {
-  'model_selector': -3, 'lane_centering': -2, 'network_settings': -1,
+  'model_selector': -3,
   'bmw_e9x_e8x': 0,
   'speedlimitd': 10, 'bus_logger': 11, 'c3_compat': 13,
 }
@@ -54,7 +54,6 @@ class PluginsLayout(Widget):
     self._show_reboot = False
     self._last_check_time = None  # monotonic timestamp of last successful check
     self._check_state = 'idle'  # idle, checking, checked, failed, updating, updated, update_failed
-    self._cached_hash = None  # cached git hash, computed once
 
     self._update_btn = button_item(
       'Plugin Updates',
@@ -111,18 +110,6 @@ class PluginsLayout(Widget):
 
     entries.sort(key=lambda e: (SORT_ORDER.get(e.id, 0), e.id))
     return entries
-
-  def _get_current_hash(self):
-    """Return short hash of currently installed plugins commit (cached)."""
-    if self._cached_hash is None:
-      try:
-        self._cached_hash = subprocess.check_output(
-          ['git', '-C', PLUGINS_REPO, 'rev-parse', '--short', 'HEAD'],
-          stderr=subprocess.DEVNULL, timeout=5,
-        ).decode().strip()
-      except Exception:
-        self._cached_hash = ''
-    return self._cached_hash
 
   @staticmethod
   def _get_target_branch():
@@ -200,7 +187,6 @@ class PluginsLayout(Widget):
         os.remove(BUILD_HASH_FILE)
       except FileNotFoundError:
         pass
-      self._cached_hash = None  # invalidate cached hash
       self._check_state = 'updated'
       self._show_reboot = True
     except Exception:

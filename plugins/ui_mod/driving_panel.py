@@ -2,7 +2,7 @@
 
 Combines:
 - Stock driving personality (aggressive/standard/relaxed)
-- Plugin-provided driving toggles (lane centering, speed limit sign)
+- Road name overlay and OSM speed limit toggles (when speedlimitd is installed)
 - Vehicle-specific settings populated via 'ui.vehicle_settings' hook
   (e.g. BMW lane change behavior, steering tuning)
 
@@ -28,11 +28,6 @@ LOGOS_DIR = os.path.join(PLUGINS_REPO_DIR, 'logos', 'icons')
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
 HEADING_HEIGHT = 80
 ICON_SIZE = 64
-
-
-def _plugin_enabled(plugin_id):
-  return (os.path.isdir(os.path.join(PLUGINS_DIR, plugin_id)) and
-          not os.path.exists(os.path.join(PLUGINS_DIR, plugin_id, '.disabled')))
 
 
 def _osm_tiles_missing():
@@ -149,17 +144,6 @@ class DrivingLayout(Widget):
     )
     items.append(self._personality)
 
-    # --- Lane Centering in Turns (if plugin enabled) ---
-    if _plugin_enabled('lane_centering'):
-      current = read_plugin_param('lane_centering', 'LaneCenteringEnabled') != '0'
-      self._lane_centering = toggle_item(
-        "Lane Centering in Turns",
-        "Adjusts steering curvature in turns to keep the car centered between lane lines.",
-        current,
-        callback=self._on_lane_centering,
-      )
-      items.append(self._lane_centering)
-
     # --- Road Info / OSM (if speedlimitd plugin present) ---
     if os.path.isdir(os.path.join(PLUGINS_DIR, 'speedlimitd')):
       current_road = read_plugin_param('ui_mod', 'RoadInfoOverlay') != '0'
@@ -188,17 +172,6 @@ class DrivingLayout(Widget):
           description="No offline map tiles for your area — download them in Connect-on-Device.",
           action_item=TextAction(text="Missing", color=rl.Color(255, 193, 7, 255)),
         ))
-
-    # --- Look Ahead Lateral Control (if plugin enabled) ---
-    if _plugin_enabled('look_ahead'):
-      current_la = read_plugin_param('look_ahead', 'LookAheadEnabled') != '0'
-      self._look_ahead = toggle_item(
-        "Look Ahead Steering",
-        "Use 80m preview distance for smoother steering in straight lanes. Reduces oscillation by looking further ahead like a human driver.",
-        current_la,
-        callback=self._on_look_ahead,
-      )
-      items.append(self._look_ahead)
 
     # --- Cruise Speed Memory ---
     items.append(toggle_item(
@@ -233,17 +206,11 @@ class DrivingLayout(Widget):
   def _set_personality(self, button_index):
     self._params.put("LongitudinalPersonality", button_index)
 
-  def _on_lane_centering(self, state):
-    write_plugin_param('lane_centering', 'LaneCenteringEnabled', '1' if state else '0')
-
   def _on_road_info(self, state):
     write_plugin_param('ui_mod', 'RoadInfoOverlay', '1' if state else '0')
 
   def _on_osm_integration(self, state):
     write_plugin_param('speedlimitd', 'OsmDataIntegration', '1' if state else '0')
-
-  def _on_look_ahead(self, state):
-    write_plugin_param('look_ahead', 'LookAheadEnabled', '1' if state else '0')
 
   def _update_state(self):
     if not hasattr(self, '_personality'):

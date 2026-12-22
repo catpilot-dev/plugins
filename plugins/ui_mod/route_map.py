@@ -48,7 +48,6 @@ CORNER_ROUNDNESS = 0.08
 CORNER_SEGMENTS = 10
 CORNER_BORDER = 4
 URL_BAR_HEIGHT = 48
-URL_BAR_COLOR = rl.Color(0, 0, 0, 160)
 URL_FONT_SIZE = 36
 URL_COLOR = rl.Color(180, 180, 180, 255)
 ATTRIBUTION_FONT_SIZE = 24
@@ -150,8 +149,6 @@ class RouteMapRenderer:
     self._center_tx = 0.0  # fractional tile x of center point
     self._center_ty = 0.0  # fractional tile y of center point
     self._trace = []
-    self._rect_w = 0
-    self._rect_h = 0
     self._gen = 0  # bumped by cleanup(): a download thread of an older trace stops
 
   def load_trace(self, trace, rect_w=1500, rect_h=900):
@@ -161,8 +158,6 @@ class RouteMapRenderer:
       return
 
     self._trace = trace
-    self._rect_w = rect_w
-    self._rect_h = rect_h
 
     # Compute bounding box of the entire trace
     lats = [p[0] for p in trace]
