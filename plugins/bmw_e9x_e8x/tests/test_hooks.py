@@ -296,7 +296,8 @@ class TestVehicleSettingsRows:
     the curve feed-forward and the 1.5 straight gain left it nothing to do.
     All retired titles stay pinned out below."""
     titles = [r.title for r in self._rows(monkeypatch, param_dir)]
-    assert titles == ['Engine Data Overlay', 'Fault Code Scan', 'K-CAN on CAN2', 'Lateral Damping', 'Resume Button Repurposed']
+    assert titles == ['Auto Lane Change', 'Engine Data Overlay', 'Fault Code Scan', 'K-CAN on CAN2', 'Lateral Damping',
+                      'Resume Button Repurposed']
     assert 'Steering Push Budget' not in titles
     assert 'Stall Breakaway' not in titles
     assert 'Curve Integrator' not in titles
@@ -330,6 +331,29 @@ class TestVehicleSettingsRows:
     import json
     manifest = json.load(open(os.path.join(_PLUGIN_DIR, 'plugin.json')))
     assert 'fuel consumption' in manifest['params']['TemperatureOverlay']['description']
+
+  def test_auto_lane_change_toggle_default_off(self, mock_deps, monkeypatch, param_dir):
+    row = self._row(monkeypatch, param_dir, 'Auto Lane Change')
+    assert row.initial_state is False  # absent file = off
+    assert row.description == (
+      "Start the lane change by itself after three blinks, from 50 km/h. The car does not check the next lane: look before you signal. "
+      "To cancel before it starts, push the stalk the other way or brake. After that, only steering stops it.")
+    row.callback(True)
+    assert (param_dir / 'AutoLaneChange').read_text() == '1'
+    assert self._row(monkeypatch, param_dir, 'Auto Lane Change').initial_state is True
+    row.callback(False)
+    assert (param_dir / 'AutoLaneChange').read_text() == '0'
+    for other in ('yes', '', 'True'):  # anything but '1' is off, as in auto_lane_change.py
+      (param_dir / 'AutoLaneChange').write_text(other)
+      assert self._row(monkeypatch, param_dir, 'Auto Lane Change').initial_state is False
+
+  def test_auto_lane_change_toggle_and_hook_use_the_same_file(self, mock_deps, monkeypatch, param_dir):
+    import auto_lane_change as alc
+    monkeypatch.setattr(alc, '_PLUGIN_DIR', str(param_dir.parent))
+    row = self._row(monkeypatch, param_dir, 'Auto Lane Change')
+    for state in (True, False):
+      row.callback(state)
+      assert alc._read_enabled() is state
 
   def test_vehicle_settings_has_fault_code_scan_toggle_default_off(self, mock_deps, monkeypatch, param_dir):
     row = self._row(monkeypatch, param_dir, 'Fault Code Scan')
@@ -433,7 +457,7 @@ class TestVehicleSettingsRows:
     """catpilot without CanSpeedBus2Kbps: no K-CAN row, nothing raises, the other vehicle rows stay."""
     self.params.unknown = True
     titles = [r.title for r in self._rows(monkeypatch, param_dir)]
-    assert titles == ['Engine Data Overlay', 'Fault Code Scan', 'Lateral Damping', 'Resume Button Repurposed']
+    assert titles == ['Auto Lane Change', 'Engine Data Overlay', 'Fault Code Scan', 'Lateral Damping', 'Resume Button Repurposed']
 
   def test_params_unimportable_hides_row(self, mock_deps, monkeypatch, param_dir):
     monkeypatch.setitem(sys.modules, 'openpilot.common.params', None)  # import raises ImportError

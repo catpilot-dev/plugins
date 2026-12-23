@@ -59,6 +59,17 @@ startup; with it off, BMW isn't in the system at all.
 
 When a BMW is detected, the vehicle section of **Settings → Driving** adds:
 
+- **Auto Lane Change** — off by default. When on, a lane change starts by itself
+  after three blinks (about 2 seconds after you push the stalk) at 50 km/h or
+  more, without the steering-wheel button. **The car does not check the next
+  lane: look before you signal.** Every signal at that speed counts, also one
+  for an exit. To cancel before it starts, push the stalk the other way or
+  brake; once it has started, only steering against it stops it. It starts at
+  most once per signal. It does not start with the hazard lights on, when
+  steering control came on after the blinker, or within 3 seconds of a signal to
+  the other side or of the hazard lights. The button works as before in all
+  these cases and below 50 km/h. A car coded to three flashes per flick may stop
+  signalling before the start; hold the stalk or code it to five.
 - **Engine Data Overlay** — coolant temperature (colored blue through red from
   cold to critical) and instantaneous fuel consumption in L/100km at the bottom
   right of the driving screen. On by default. With the ignition off, the Home

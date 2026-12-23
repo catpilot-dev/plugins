@@ -252,6 +252,14 @@ def on_vehicle_settings(items, CP):
   from openpilot.system.ui.widgets.list_view import toggle_item, multiple_button_item
 
   items.append(toggle_item(
+    "Auto Lane Change",
+    "Start the lane change by itself after three blinks, from 50 km/h. The car does not check the next lane: look before you signal. "
+    "To cancel before it starts, push the stalk the other way or brake. After that, only steering stops it.",
+    _read_param('AutoLaneChange') == '1',
+    callback=lambda state: _write_param('AutoLaneChange', '1' if state else '0'),
+  ))
+
+  items.append(toggle_item(
     "Engine Data Overlay",
     "Show coolant temperature and fuel consumption at the bottom-right corner of the onroad HUD.",
     _read_param('TemperatureOverlay') != '0',
