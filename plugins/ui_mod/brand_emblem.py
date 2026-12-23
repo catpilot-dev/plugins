@@ -1,4 +1,5 @@
-"""Brand emblem on the onroad view (ui.render_overlay): the white brand icon on a 30 % black circle.
+"""Brand emblem on the onroad view (ui.render_overlay): the white brand icon on a 30 % black circle, with a ring
+in the colour of the driving personality.
 
 It sits where openpilot 0.11's experimental-mode button did, in the top-right corner of the content
 rect (the button's spot and size, from 0.11.2 hud_renderer: x = right - 30 - 192, y = top + 30, 192 px).
@@ -7,6 +8,9 @@ openpilot 1.0 removed that button; the emblem is a plain overlay now: no taps, n
 The brand comes from ui_state.CP, which 1.0's UI params thread fills in after the first frames: until
 the car is known the lookup is retried every VEHICLE_RETRY_S (not every frame). The icon is loaded and
 resized once. Which icon: brand_logo.logo_name. A car with no icon in logos/icons draws nothing.
+
+The ring follows selfdriveState.personality every frame, engaged or not. No ring before the first
+selfdriveState of the drive (the capnp default would show as Aggressive) or without longitudinal control.
 
 ALL imports MUST be lazy (inside functions, not module level) — hooks load during __init__
 mid-import, and module-level UI imports will crash.
@@ -18,6 +22,12 @@ BORDER = 30            # stock UI_CONFIG.border_size (0.11.2)
 BUTTON_SIZE = 192      # stock UI_CONFIG.button_size (0.11.2)
 ICON_MAX = BUTTON_SIZE - 24   # the icon fits the circle with a 12 px gap to its edge
 BG_RGBA = (0, 0, 0, 77)       # 30 % black
+RING_WIDTH = 12        # the gap between the icon and the circle's edge
+RING_RGBA = {          # by selfdriveState.personality
+  'aggressive': (255, 214, 0, 255),   # yellow
+  'standard': (76, 175, 80, 255),     # green
+  'relaxed': (33, 150, 243, 255),     # blue
+}
 VEHICLE_RETRY_S = 1.0  # ui_state.CP arrives after the first frames: ask again until it has
 
 _texture = None        # the resized white icon, once loaded
@@ -64,6 +74,24 @@ def _resolve(rl):
     _texture = None
 
 
+def _ring_rgba():
+  """The personality's colour, or None for no ring."""
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  if not ui_state.has_longitudinal_control or not ui_state.received_since_started('selfdriveState'):
+    return None
+  return RING_RGBA.get(str(ui_state.sm['selfdriveState'].personality))
+
+
+def _draw_ring(rl, cx, cy, radius):
+  """Never raises: the emblem is drawn with or without a ring."""
+  try:
+    rgba = _ring_rgba()
+    if rgba is not None:
+      rl.draw_ring(rl.Vector2(cx, cy), radius - RING_WIDTH, radius, 0, 360, 36, rl.Color(*rgba))
+  except Exception:
+    pass
+
+
 def on_render_overlay(default, content_rect):
   try:
     import raylib_nb as rl
@@ -75,6 +103,7 @@ def on_render_overlay(default, content_rect):
     cx = int(x + w // 2)
     cy = int(y + h // 2)
     rl.draw_circle(cx, cy, w / 2, rl.Color(*BG_RGBA))
+    _draw_ring(rl, cx, cy, w / 2)
     rl.draw_texture_ex(_texture, rl.Vector2(cx - _texture.width // 2, cy - _texture.height // 2), 0.0, 1.0,
                        rl.Color(255, 255, 255, 255))
   except Exception:

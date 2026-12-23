@@ -17,7 +17,7 @@ From `plugin.json`, all handlers in `hooks.py` unless noted:
 | `ui.main_extend` | `on_main_extend` | Makes **Driving** the default Settings panel; wires the home "plugins" affordance to open the Plugins panel. |
 | `ui.state_tick` | `on_state_tick` | Ticks the `DriveTracker` each UI frame; throttles target FPS (20 offroad, 60 onroad) on `started` transitions. |
 | `ui.state_subscriptions` | `on_state_subscriptions` | Appends `pluginBusLog` to the UI's cereal subscriptions. Nothing on the live UI reads it; Connect-on-Device's headless replay renderer (`render_clip_headless.py`) does, to feed the overlays from an rlog. |
-| `ui.render_overlay` (prio 40) | `on_render_overlay` | One callback per hook per plugin, so it runs both overlays: `brand_emblem.on_render_overlay` (white brand icon on a 30 % black circle, 192 px, top-right of the content rect at the old experimental-button spot: x = right - 30 - 192, y = top + 30; CarParams retried every 1 s until known, icon loaded once; priority 40 keeps it under c3_compat's SSD pill at 70, which shares the corner) and `road_info_overlay.on_render_overlay` (current road name / highway ref at the bottom of the onroad HUD). |
+| `ui.render_overlay` (prio 40) | `on_render_overlay` | One callback per hook per plugin, so it runs both overlays: `brand_emblem.on_render_overlay` (white brand icon on a 30 % black circle, 192 px, top-right of the content rect at the old experimental-button spot: x = right - 30 - 192, y = top + 30; CarParams retried every 1 s until known, icon loaded once; plus the personality ring, below; priority 40 keeps it under c3_compat's SSD pill at 70, which shares the corner) and `road_info_overlay.on_render_overlay` (current road name / highway ref at the bottom of the onroad HUD). |
 | `device.health_check` (prio 50) | `on_health_check` | Reports `{"ui_mod": {"status": "ok"}}`. |
 
 ## Panel-injection architecture
@@ -139,6 +139,28 @@ best-effort POSTs a brief summary to COD:
 `POST http://localhost/v1/route/{route_id}/drive_stats` (route id resolved
 from the newest realdata dir), fully guarded so no failure can escape `_save`.
 
+## Personality ring (`brand_emblem.py`)
+
+A 12 px ring on the edge of the onroad emblem's circle shows the driving personality:
+
+| Personality | Colour |
+|---|---|
+| Aggressive | yellow (255, 214, 0) |
+| Standard | green (76, 175, 80) |
+| Relaxed | blue (33, 150, 243) |
+
+It is read from `ui_state.sm['selfdriveState'].personality` every frame, engaged or
+not, so a change (the BMW's long press of RESUME, the Driving panel) shows at once. It
+is drawn between the circle and the icon, in the gap the icon already leaves, so neither
+moves. No ring when:
+
+- no `selfdriveState` has been received this drive
+  (`ui_state.received_since_started`): the capnp default is `aggressive` and would flash
+  yellow at each start. `sm.seen` stays true across drives and `sm.updated` flickers;
+- the car has no openpilot longitudinal control (`ui_state.has_longitudinal_control`):
+  the personality does nothing there;
+- the value is unknown or anything raises: the emblem is drawn without it.
+
 ## Road info overlay (`road_info_overlay.py`)
 
 `on_render_overlay` draws the current road bottom-center of the HUD: road
@@ -238,7 +260,7 @@ ui_mod/
   drive_tracker.py     # DriveTracker — live drive-stats accumulator + COD POST
   route_map.py         # RouteMapRenderer — darkened OSM tiles + GPS trace
   route_map_widget.py  # RouteMapWidget — home left column wrapper
-  brand_emblem.py      # ui.render_overlay — brand icon in the top-right corner (old exp-button spot)
+  brand_emblem.py      # ui.render_overlay — brand icon in the top-right corner (old exp-button spot) + personality ring
   road_info_overlay.py # ui.render_overlay — road name/ref from speedlimitd
   tests/
 ```

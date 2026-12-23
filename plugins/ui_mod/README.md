@@ -28,6 +28,10 @@ and drive stats, and the extra Settings panels.
   car's emblem still shows on the home screen, and on the driving view it is
   back in the top-right corner where the button used to be, as a plain logo
   (white brand icon on a dark circle, not tappable).
+- The **ring around the emblem** is your driving personality: yellow for
+  Aggressive, green for Standard, blue for Relaxed. It changes as soon as you
+  switch, engaged or not. Cars whose speed openpilot does not control have no
+  ring.
 
 ### Settings
 

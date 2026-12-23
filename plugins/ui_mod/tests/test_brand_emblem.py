@@ -1,5 +1,6 @@
 """Brand emblem on the onroad view: white brand icon on a 30 % black circle at the spot the experimental-mode
-button used to hold (top-right of the content rect). A plain overlay: no taps, no params, no state."""
+button used to hold (top-right of the content rect), with a ring in the driving personality's colour. A plain
+overlay: no taps, no params."""
 import importlib.util
 import json
 import os
@@ -32,6 +33,8 @@ class FakeRl:
     self.unloaded_images = 0
     self.circles = []         # (cx, cy, radius, color)
     self.textures_drawn = []  # (texture, x, y, tint)
+    self.rings = []           # (cx, cy, inner, outer, start, end, segments, color)
+    self.order = []           # draw calls in order
     self.texture_id = 7
     self.image_size = (300, 200)
 
@@ -52,9 +55,15 @@ class FakeRl:
     self.unloaded_images += 1
 
   def draw_circle(self, cx, cy, radius, color):
+    self.order.append('circle')
     self.circles.append((cx, cy, radius, color))
 
+  def draw_ring(self, center, inner, outer, start, end, segments, color):
+    self.order.append('ring')
+    self.rings.append((center.x, center.y, inner, outer, start, end, segments, color))
+
   def draw_texture_ex(self, tex, pos, rotation, scale, tint):
+    self.order.append('icon')
     self.textures_drawn.append((tex, pos.x, pos.y, tint))
 
   @staticmethod
@@ -78,6 +87,11 @@ def stage(emblem, monkeypatch, tmp_path):
   (icons / 'bmw.png').write_bytes(b'png')
   clock = types.SimpleNamespace(t=1000.0)
   state = types.SimpleNamespace(rl=FakeRl(), ui_state=types.SimpleNamespace(CP=None), icons=icons, clock=clock)
+  selfdrive = types.SimpleNamespace(personality='standard')
+  state.received = {'selfdriveState'}
+  state.ui_state.sm = {'selfdriveState': selfdrive}
+  state.ui_state.has_longitudinal_control = True
+  state.ui_state.received_since_started = lambda service: service in state.received
   fake_config = types.ModuleType('config')
   fake_config.PLUGINS_REPO_DIR = str(tmp_path)
   ui_mod = types.ModuleType('openpilot.selfdrive.ui.ui_state')
@@ -94,7 +108,11 @@ def stage(emblem, monkeypatch, tmp_path):
   def set_car(brand, fingerprint=''):
     state.ui_state.CP = types.SimpleNamespace(brand=brand, carFingerprint=fingerprint)
 
+  def set_personality(personality):
+    selfdrive.personality = personality
+
   state.set_car = set_car
+  state.set_personality = set_personality
   state.draw = lambda: emblem.on_render_overlay(None, state.content)
   return state
 
@@ -137,6 +155,79 @@ class TestDrawing:
   def test_returns_default_unchanged(self, emblem, stage):
     stage.set_car('bmw')
     assert emblem.on_render_overlay('keep', stage.content) == 'keep'
+
+
+class TestPersonalityRing:
+  CX, CY = 30 + 1780 - 30 - 96, 30 + 30 + 96
+  YELLOW, GREEN, BLUE = (255, 214, 0, 255), (76, 175, 80, 255), (33, 150, 243, 255)
+
+  def emblem_only(self, rl):
+    """The emblem is drawn exactly as it is without a ring."""
+    assert rl.rings == []
+    assert rl.order == ['circle', 'icon']
+    assert rl.circles == [(self.CX, self.CY, 96, (0, 0, 0, 77))]
+    assert [(x, y) for _, x, y, _ in rl.textures_drawn] == [(self.CX - 84, self.CY - 56)]
+
+  @pytest.mark.parametrize('personality, color', [('aggressive', YELLOW), ('standard', GREEN), ('relaxed', BLUE)])
+  def test_colour_and_geometry(self, emblem, stage, personality, color):
+    stage.set_car('bmw')
+    stage.set_personality(personality)
+    stage.draw()
+    assert stage.rl.rings == [(self.CX, self.CY, 84, 96, 0, 360, 36, color)]
+
+  def test_circle_then_ring_then_icon_and_nothing_moves(self, emblem, stage):
+    stage.set_car('bmw')
+    stage.draw()
+    rl = stage.rl
+    assert rl.order == ['circle', 'ring', 'icon']
+    assert rl.circles == [(self.CX, self.CY, 96, (0, 0, 0, 77))]
+    assert [(x, y) for _, x, y, _ in rl.textures_drawn] == [(self.CX - 84, self.CY - 56)]
+
+  def test_a_change_shows_on_the_next_frame(self, emblem, stage):
+    stage.set_car('bmw')
+    for personality in ('aggressive', 'standard', 'relaxed', 'aggressive'):
+      stage.set_personality(personality)
+      stage.draw()
+    assert [ring[-1] for ring in stage.rl.rings] == [self.YELLOW, self.GREEN, self.BLUE, self.YELLOW]
+
+  def test_none_until_received_this_drive(self, emblem, stage):
+    stage.received.clear()   # the capnp default is aggressive: it would flash yellow
+    stage.set_car('bmw')
+    stage.set_personality('aggressive')
+    stage.draw()
+    self.emblem_only(stage.rl)
+
+  def test_none_without_longitudinal_control(self, emblem, stage):
+    stage.ui_state.has_longitudinal_control = False
+    stage.set_car('bmw')
+    stage.draw()
+    self.emblem_only(stage.rl)
+
+  @pytest.mark.parametrize('unknown', ['sporty', 7, None])
+  def test_unknown_personality_is_no_ring(self, emblem, stage, unknown):
+    stage.set_car('bmw')
+    stage.set_personality(unknown)
+    stage.draw()
+    self.emblem_only(stage.rl)
+
+  def test_failing_read_still_draws_the_emblem(self, emblem, stage):
+    stage.ui_state.sm = {}
+    stage.set_car('bmw')
+    stage.draw()
+    self.emblem_only(stage.rl)
+
+  def test_failing_ring_still_draws_the_emblem(self, emblem, stage):
+    def boom(*args):
+      raise RuntimeError('no ring')
+    stage.rl.draw_ring = boom
+    stage.set_car('bmw')
+    stage.draw()
+    self.emblem_only(stage.rl)
+
+  def test_no_emblem_no_ring(self, emblem, stage):
+    stage.set_car('notabrand')
+    stage.draw()
+    assert stage.rl.order == []
 
 
 class TestNothingToShow:

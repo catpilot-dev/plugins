@@ -82,6 +82,15 @@ def test_home_brand_emblem_appears_once_the_car_is_known_and_stays_inside_the_co
   assert e['other_texture'] is True and e['other'] == [] and e['other_fingerprint'] == 'NOT A CAR'
 
 
+def test_onroad_emblem_ring_follows_a_real_selfdrive_state(smoke):
+  """Real capnp personality enum, real ui_state, real raylib: nothing before the first message, then each colour."""
+  rings = smoke['rings']
+  assert rings['emblem_loaded'] is True
+  assert rings['not_received'] == {'drawn': [], 'pixel': [0, 0, 0]}
+  for personality, color in (('aggressive', [255, 214, 0]), ('standard', [76, 175, 80]), ('relaxed', [33, 150, 243])):
+    assert rings[personality] == {'drawn': [color], 'pixel': color}, personality
+
+
 def test_emblem_widget_is_non_interactive_and_writes_no_params():
   src = (REPO / 'plugins' / 'ui_mod' / 'drive_stats.py').read_text()
   for forbidden in ('.put(', 'put_bool', 'put_nonblocking', 'ExperimentalMode', '_handle_mouse_release', 'set_click_callback'):

@@ -178,7 +178,46 @@ step('overlays + screen capture hooks', overlays)
 
 from opendbc.car.structs import car  # noqa: E402
 CP = car.CarParams.new_message(brand='bmw')
+
+
+def personality_rings():
+  """The onroad emblem on real raylib, with real selfdriveState messages received by the real ui_state."""
+  from openpilot.cereal import log, messaging
+  icons = os.path.join(os.environ['PLUGINS_REPO_DIR'], 'logos', 'icons')
+  os.makedirs(icons, exist_ok=True)
+  shutil.copy(os.path.join(os.path.dirname(plugins_dir), 'logos', 'icons', 'bmw.png'), icons)
+  import brand_emblem
+  brand_emblem._tried_t = None   # the overlay step above has just looked for a car
+  ui_state.CP = CP
+  ui_state.has_longitudinal_control = True
+  colors, orig = [], rl.draw_ring
+  rl.draw_ring = lambda c, inner, outer, a0, a1, n, col: (colors.append((col.r, col.g, col.b)), orig(c, inner, outer, a0, a1, n, col))[1]
+
+  def frame():
+    colors.clear()
+    rl.begin_drawing()
+    rl.clear_background(rl.BLACK)
+    height, width = gui_app.screen_frame().shape[:2]   # a PC gets the small screen: 536x240
+    brand_emblem.on_render_overlay(None, rl.Rectangle(0, 0, width, height))
+    rl.end_drawing()
+    cx, cy = width - 30 - 96, 30 + 96
+    pixel = gui_app.screen_frame()[::-1][cy, cx - 90][:3].tolist()   # middle of the ring's band
+    return {'drawn': list(colors), 'pixel': pixel}
+
+  out = {'not_received': frame(), 'emblem_loaded': brand_emblem._texture is not None}
+  ui_state.sm.update_msgs(0.0, [])   # received_since_started counts from the frame after the start
+  for name in log.LongitudinalPersonality.schema.enumerants:
+    msg = messaging.new_message('selfdriveState')
+    msg.selfdriveState.personality = name
+    ui_state.sm.update_msgs(0.0, [msg.as_reader()])
+    out[name] = frame()
+  rl.draw_ring = orig
+  ui_state.CP = None
+  return out
+
+
+rings = step('personality rings', personality_rings)
 rows = step('ui.vehicle_settings', lambda: hooks.run('ui.vehicle_settings', [], CP)) or []
 print('RESULT ' + json.dumps({'discovered': discovered, 'loaded': loaded, 'errors': errors, 'ran': ran,
-                              'problems': problems, 'emblem': emblem, 'vehicle_rows': titles_of(rows), 'driving_rows': driving_rows, 'right_column_ok': column_ok, 'right_texts': len(seen['texts']),
+                              'problems': problems, 'emblem': emblem, 'vehicle_rows': titles_of(rows), 'driving_rows': driving_rows, 'rings': rings, 'right_column_ok': column_ok, 'right_texts': len(seen['texts']),
                               'hooks': hooks.get_registered_hooks()}, default=str))
