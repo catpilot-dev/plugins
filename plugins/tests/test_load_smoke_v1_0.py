@@ -51,6 +51,11 @@ def test_vehicle_rows_include_the_new_curve_speed_toggle(smoke):
   assert 'Curve Speed (speedlimitd)' in smoke['vehicle_rows']
 
 
+def test_driving_panel_has_no_cruise_speed_memory_row(smoke):
+  assert 'Personality' in smoke['driving_rows']
+  assert 'Cruise Speed Memory' not in smoke['driving_rows']
+
+
 def test_every_new_planner_hook_is_registered(smoke):
   h = smoke['hooks']
   assert h['planner.curve_speed_enabled'] == ['speedlimitd']

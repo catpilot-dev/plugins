@@ -91,6 +91,12 @@ def render(widget, rect):
 
 for title, w in settings.panels.items():
   step('render panel ' + title, lambda w=w: render(w, rl.Rectangle(0, 0, 1000, 800)))
+def titles_of(items):
+  return [getattr(i, 'title', None) or getattr(i, '_title', '') for i in items]
+
+
+driving_rows = titles_of(getattr(getattr(settings.panels.get('Driving'), '_scroller', None), '_items', []))
+
 # The right widget owns the whole home right column since 1.0 (the 125 px exp-button strip above it
 # is gone): it must paint its background over exactly the rect it is given and keep its rows inside it.
 col = rl.Rectangle(40, 20, 750, 1000)
@@ -173,7 +179,6 @@ step('overlays + screen capture hooks', overlays)
 from opendbc.car.structs import car  # noqa: E402
 CP = car.CarParams.new_message(brand='bmw')
 rows = step('ui.vehicle_settings', lambda: hooks.run('ui.vehicle_settings', [], CP)) or []
-titles = [getattr(i, 'title', None) or getattr(i, '_title', '') for i in rows]
 print('RESULT ' + json.dumps({'discovered': discovered, 'loaded': loaded, 'errors': errors, 'ran': ran,
-                              'problems': problems, 'emblem': emblem, 'vehicle_rows': titles, 'right_column_ok': column_ok, 'right_texts': len(seen['texts']),
+                              'problems': problems, 'emblem': emblem, 'vehicle_rows': titles_of(rows), 'driving_rows': driving_rows, 'right_column_ok': column_ok, 'right_texts': len(seen['texts']),
                               'hooks': hooks.get_registered_hooks()}, default=str))

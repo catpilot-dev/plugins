@@ -40,13 +40,10 @@ installed/removed plugins appear). The rows, in order:
    `speedlimitd` present; toggle `speedlimitd`'s `OsmDataIntegration`, and ui_mod's own `RoadInfoOverlay`. The OSM toggle
    can add a conditional missing-tiles warning row directly under it — see
    below.
-3. **Cruise Speed Memory** — display-only row, always drawn ON and disabled, for
-   every car. The feature is the BMW plugin's (`CruiseCeilingMemory` in its data
-   dir); this row neither reads nor writes that param.
-4. **Live Torque** / **Lateral Delay** — status text rows, only for
+3. **Live Torque** / **Lateral Delay** — status text rows, only for
    torque-tuned brands in `torqued.ALLOWED_CARS`; poll `lateralTorqueParameters`
    / `lateralDelay` (10 s cache).
-5. **Vehicle-specific rows** — appended by car plugins, see below.
+4. **Vehicle-specific rows** — appended by car plugins, see below.
 
 A heading strip (brand icon + `CP.carFingerprint`) is drawn above the scroller
 when a car is fingerprinted.

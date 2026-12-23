@@ -174,14 +174,6 @@ class DrivingLayout(Widget):
           action_item=TextAction(text="Missing", color=rl.Color(255, 193, 7, 255)),
         ))
 
-    # --- Cruise Speed Memory ---
-    items.append(toggle_item(
-      "Cruise Speed Memory",
-      "Remember cruise speed ceiling across disengage/re-engage within the same drive.",
-      initial_state=True,
-      enabled=False,
-    ))
-
     # --- Live Torque & Lateral Delay status (only for torqued-supported brands) ---
     CP = ui_state.CP
     if CP is not None and CP.lateralTuning.which() == 'torque':
