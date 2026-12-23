@@ -101,7 +101,8 @@ Sideways limit 8-18 m and range 400 m: same exit figures; 12 m and more add one 
 - Easing off starts on the main road, in front of following traffic: 0.5 m/s2 and not below 60 in step 1. **A
   false step 2 goes further**: 0.8 m/s2, and down to 46 when the camera reads 2 lanes (see the cost above). The user chose the
   start at the signal and says "normally when passing by exits, I will not blink". A lane change to the right within 300 m before
-  a ramp is still taken for an exit; **the user has to accept the 89 -> 63 and 84 -> 60 cases before the build.**
+  a ramp is still taken for an exit; The user accepted the 89 -> 63 and 84 -> 60 cases,
+  the firm descent after any exit-side signal and the camera rule on 2026-12-23 ("OK, let's build it.").
 - A false step 2 on a main road without a name, or whose name changes there, ends only by the ramp match, lane count or 20 s.
 - The camera rule can start again when the lanes flicker under a held blinker; 5 s is per start.
 - A real ramp that the map match misses (5e7 +531 s) ends step 1 at 60 m; MAX goes up until the curve cap or the limit arrives.
