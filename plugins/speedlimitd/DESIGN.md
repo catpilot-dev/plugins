@@ -384,8 +384,8 @@ formula, so curves were seen late and braked for hard. The target went from 1.5 
 because the 1.5 cap was overridden with the gas on tight ramps (cap 30 at R 50 m, driven at
 37-45 km/h). A longer look-ahead or a looser confidence cut-off changed nothing. The table
 is fitted on one driving model; another model may need another table. Known limits: the cap
-first appears below 100 km/h, so above that speed it starts with a step, and a curve the
-model sees too late is still braked for hard.
+never exceeds about 88 km/h at the default target (80 at 1.5, 93 at 2.0), so above that speed
+it starts with a step, and a curve the model sees too late is still braked for hard.
 
 A **measured-curvature virtual apex point** is folded in at
 `d=0` (no braking-headroom term, **not compensated**: it is a measurement) using the

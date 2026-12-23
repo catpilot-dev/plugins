@@ -57,24 +57,24 @@ Holds with the compensation at 0.6x-1.4x. Table fitted without one route and tes
 of 1.79 / 2.20 / 2.43 and slightly harder braking (median -0.71), at the same lowest speeds.
 
 ## Tasks
-- [ ] **1 Engineer, test first: change 1 and 2.** Tests: compensation at each knot and past 4 s; gate on raw, target on compensated;
+- [x] **1 Engineer, test first: change 1 and 2.** Tests: compensation at each knot and past 4 s; gate on raw, target on compensated;
   measured point uncompensated; delay term with v_ego 0, 20, NaN, inf, negative, missing carState; target at k 0.005, 0.008,
   0.0115, 0.015, 0.02, 0.035; param 0 -> 1.8, clamp [1.0, 3.0]; hold, ramp rate, ramp bounded by a looser raw cap, re-latch,
   off above 80, toggle OFF drops at once.
-- [ ] **2 Engineer, test first: change 3.** Tests build the state with the real daemon publish code and feed the real hook, set
+- [x] **2 Engineer, test first: change 3.** Tests build the state with the real daemon publish code and feed the real hook, set
   speed seeded at `maxKph`, heartbeat present and absent: for limits 40/50/60/80, car at MAX, cap falling 0.6 km/h per
   update, no one-tick output drop above 1.0 km/h; limit 60: cap 69 -> no CURVE, 68 -> CURVE 68; manual, set 60, cap 57 ->
   CURVE 57; no road limit -> CURVE; reactive cap alone and as the minimum; lead override bounded by the cap; the guard never
   holds above the cap; NaN/inf caps never published.
-- [ ] **3 Engineer, same commits:** DESIGN.md (curve caps, MAX rule, field and param tables), comments, README if it names a target.
-- [ ] **4a Engineer: replay harness** `rebase_v10/curve_limit/replay_daemon.py`: the real old (`base_64ab554/`) and new
+- [x] **3 Engineer, same commits:** DESIGN.md (curve caps, MAX rule, field and param tables), comments, README if it names a target.
+- [x] **4a Engineer: replay harness** `rebase_v10/curve_limit/replay_daemon.py`: the real old (`base_64ab554/`) and new
   `SpeedLimitMiddleware.update()` driven by the rlogs of the 172 segments (modelV2, carState, deviceMotion, GPS, deviceState at
   their logged times, 5 Hz), one process per route, about a minute. Output: per-tick `roadLimit`, `maxKph`, `maxLabel`,
   `safetyCap`; a summary of every `roadLimit` difference longer than 2 s, and minutes capped on straight road. `curvature_cap > 0`
   also shortens the lane-count demotion window (`curving`): if it causes a difference over 2 s, decouple the two.
-- [ ] **4b PM.** Full suites. Closed loop with the real functions: within 0.1 m/s2 of the table. Caps on straight road at most
+- [x] **4b PM.** Full suites. Closed loop with the real functions: within 0.1 m/s2 of the table. Caps on straight road at most
   today's 0.05 min + 0.05. Reads the 4a output.
-- [ ] **5 Director gate 2, report, stop before deploy.**
+- [x] **5 Director gate 2, report, stop before deploy.**
 
 ## Road check after deploy
 At least 5 curves under openpilot speed, one of them a tight ramp. Pass: peak a_y median <= 2.2 and none above 2.9; hardest
@@ -83,7 +83,8 @@ cap engagements listed separately). **Roll back** if a curve needs the
 driver's brake, a_y passes 3.0, or the car slows by more than 10 km/h on a straight road with CURVE showing.
 
 ## Known limits
-- Above 100 km/h the first cap still appears as a step ("0 at >= 100"); the logs stop at 86 km/h.
+- At the default target the cap never exceeds about 88 km/h (80 at 1.5, 93 at 2.0), so above that speed the first cap still
+  appears as a step. The logs hold 15 min above 85 km/h (max 97) and no such cap; expressway driving is the untested case.
 - One 86 km/h exit still brakes at 2 m/s2: the model sees that curve too late.
 - The compensation is fitted on Scarab and on real curves only; another model may need another table.
 - The simulated car is a simple DCC model: lowest speeds within 6 km/h of the logs, peak a_y up to 0.6 low.
