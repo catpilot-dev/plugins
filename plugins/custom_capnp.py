@@ -19,21 +19,19 @@ def _parse_cereal_from_manifest(manifest_path: str) -> tuple[str, dict]:
   return data.get("id", os.path.basename(plugin_dir)), data.get("cereal", {})
 
 
-def collect_cereal(plugins_dir: str) -> tuple[dict, list[tuple[str, str]], dict[str, int], dict[str, int], dict, list[tuple[str, str]]]:
-  """Collect slot definitions, standalone schemas, safety models, and event names from plugins.
+def collect_cereal(plugins_dir: str) -> tuple[dict, list[tuple[str, str]], dict[str, int], dict, list[tuple[str, str]]]:
+  """Collect slot definitions, standalone schemas and safety models from plugins.
 
-  Returns (slots, standalone_files, safety_models, event_names, disabled_slots, disabled_standalone) where:
+  Returns (slots, standalone_files, safety_models, disabled_slots, disabled_standalone) where:
     slots = {slot_num: (struct_name, event_field, slot_file_path)}  — enabled plugins
     standalone_files = [(plugin_id, path), ...]                     — enabled plugins
     safety_models = {name: ordinal}
-    event_names = {name: ordinal}
     disabled_slots = {slot_num: struct_name}                        — disabled plugins (for cleanup)
     disabled_standalone = [(plugin_id, path), ...]                  — disabled plugins (for cleanup)
   """
   slots: dict[int, tuple[str, str, str]] = {}
   standalone: list[tuple[str, str]] = []
   safety_models: dict[str, int] = {}
-  event_names: dict[str, int] = {}
   disabled_slots: dict[int, str] = {}
   disabled_standalone: list[tuple[str, str]] = []
 
@@ -66,10 +64,8 @@ def collect_cereal(plugins_dir: str) -> tuple[dict, list[tuple[str, str]], dict[
     if not is_disabled:
       for name, ordinal in cereal.get("safety_models", {}).items():
         safety_models[name] = int(ordinal)
-      for name, ordinal in cereal.get("event_names", {}).items():
-        event_names[name] = int(ordinal)
 
-  return slots, standalone, safety_models, event_names, disabled_slots, disabled_standalone
+  return slots, standalone, safety_models, disabled_slots, disabled_standalone
 
 
 def cleanup_disabled_capnp(custom_capnp: str, disabled_slots: dict, disabled_standalone: list[tuple[str, str]]) -> int:
@@ -250,40 +246,6 @@ def inject_car_capnp(car_capnp: str, safety_models: dict[str, int]) -> int:
   return changes
 
 
-def inject_event_names(log_capnp: str, event_names: dict[str, int]) -> int:
-  """Inject EventName enum entries into log.capnp. Returns count of changes."""
-  if not event_names:
-    return 0
-
-  with open(log_capnp) as f:
-    content = f.read()
-
-  changes = 0
-  for name, ordinal in sorted(event_names.items(), key=lambda x: x[1]):
-    existing = re.search(rf'\b{re.escape(name)}\s+@(\d+);', content)
-    if existing:
-      if int(existing.group(1)) == ordinal:
-        continue
-      # Ordinal changed — update in place
-      new_content = re.sub(rf'\b{re.escape(name)}\s+@\d+;', f'{name} @{ordinal};', content)
-      if new_content != content:
-        content = new_content
-        changes += 1
-      continue
-    pattern = r'(    soundsUnavailableDEPRECATED @47;\n  \})'
-    replacement = rf'    {name} @{ordinal};\n\1'
-    new_content = re.sub(pattern, replacement, content)
-    if new_content != content:
-      content = new_content
-      changes += 1
-
-  if changes:
-    with open(log_capnp, "w") as f:
-      f.write(content)
-
-  return changes
-
-
 def main():
   if len(sys.argv) < 2:
     print(f"Usage: {sys.argv[0]} <cereal_dir> [plugins_dir]", file=sys.stderr)
@@ -292,7 +254,7 @@ def main():
   cereal_dir = sys.argv[1]
   plugins_dir = sys.argv[2] if len(sys.argv) > 2 else PLUGINS_RUNTIME_DIR
 
-  slots, standalone_files, safety_models, event_names, disabled_slots, disabled_standalone = collect_cereal(plugins_dir)
+  slots, standalone_files, safety_models, disabled_slots, disabled_standalone = collect_cereal(plugins_dir)
 
   custom_capnp = os.path.join(cereal_dir, "custom.capnp")
   log_capnp = os.path.join(cereal_dir, "log.capnp")
@@ -314,7 +276,7 @@ def main():
       print(f"[custom_capnp] Cleaned {cleaned} schema(s) from disabled plugins")
       changes += cleaned
 
-  if not slots and not standalone_files and not safety_models and not event_names:
+  if not slots and not standalone_files and not safety_models:
     if not changes:
       print("[custom_capnp] No plugin cereal schemas found")
     return
@@ -324,7 +286,6 @@ def main():
     changes += inject_custom_capnp(custom_capnp, slots, standalone_files)
   if os.path.isfile(log_capnp):
     changes += inject_log_capnp(log_capnp, slots)
-    changes += inject_event_names(log_capnp, event_names)
   if os.path.isfile(car_capnp):
     changes += inject_car_capnp(car_capnp, safety_models)
 

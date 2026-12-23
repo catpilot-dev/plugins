@@ -186,7 +186,6 @@ Key fields:
 - **cereal.slots**: an object keyed by custom capnp slot number, 0-19 (must be unique per plugin). `schema_file` holds the struct's fields only, without the `struct` line
 - **cereal.standalone_schema**: file with supporting types, appended to `custom.capnp`
 - **cereal.safety_models**: `{name: ordinal}` added to `car.capnp`'s SafetyModel enum by install.sh
-- **cereal.event_names**: `{name: ordinal}`, meant for the `log.capnp` EventName enum. No plugin uses it, and on openpilot 1.0 install.sh adds no new entry (the line it inserts after has moved)
 - **services**: `{name: [should_log, frequency, decimation]}`, added to `cereal/services.py`
 - **params**: `default` is written to the plugin's `data/` dir when the file is missing. A param with a `desc` is listed in Connect-on-Device; the on-device Settings show only the rows a plugin adds itself
 
