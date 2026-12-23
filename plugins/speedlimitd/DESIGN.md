@@ -353,30 +353,56 @@ bounded by the tighter of a time horizon (T_IDXS index ≤30, ≈8.8 s) and a
 capped 100 m). Beyond that, predictions are extrapolation noise.
 
 Rather than mapping the single max curvature to a speed, it makes a **per-point
-pass**. For each meaningfully-curved point *i* (`κ = |yaw|/v > CURVE_GATE
-= 0.003`):
+pass**. For each point *i* whose raw curvature `κ = |yaw|/v` passes
+`CURVE_GATE_KAPPA = 0.003`:
 
-- `target_ay = max_lat_accel · interp(κ, [0.02,0.035], [1.0, 0.75])` — the
-  comfort target is derated toward `TIGHT_CURVE_FACTOR = 0.75` on hairpin-class
-  curvature.
-- `v_curve = sqrt(target_ay / κ)` — comfortable speed *at* the curve.
-- `v_now = sqrt(v_curve² + 2·COMFORT_BRAKE·d_i)` with `COMFORT_BRAKE = 0.8`
-  m/s² and `d_i = position.x[i]` — the speed allowed **now** so a comfortable
-  deceleration still bleeds to `v_curve` by the time the curve is reached.
+- `κc = κ · gain(t_i)`, the curvature **compensated** for what the model under-reads
+  ahead: gain 1 / 1.12 / 1.19 / 1.32 / 1.5 at 0 / 1 / 2 / 3 / 4 s (`CURVE_COMP_*`,
+  linear between, 1.5 beyond), `t_i = T_IDXS[i]`. Everything below uses `κc`; only the
+  gate uses the raw value, so the compensation never turns a straight road into a curve.
+- `target_ay = interp(κc, [0.008, 0.015], [T, min(T + 0.2, 3.0)]) · interp(κc,
+  [0.02, 0.035], [1.0, 0.75])` (`curve_target_ay`) — `T` is the
+  `MapdCurveTargetLatAccel` param (default 1.8, clamp [1.0, 3.0]); a little more is
+  accepted on tighter curves, and hairpin-class curvature is derated toward
+  `TIGHT_CURVE_FACTOR = 0.75`.
+- `v_curve = sqrt(target_ay / κc)` — comfortable speed *at* the curve.
+- `v_now = sqrt(v_curve² + 2·COMFORT_BRAKE·max(d_i − 1.0 s·v_ego, 0))` with
+  `COMFORT_BRAKE = 0.8` m/s² and `d_i = position.x[i]` — the speed allowed **now** so a
+  comfortable deceleration that starts after the car's own delay (`CURVE_DELAY_S`) still
+  bleeds to `v_curve` by the time the curve is reached. `v_ego` is `carState.vEgo` (0 when
+  missing, negative or not finite), not the `deviceMotion` speed, which is 0 on a tick
+  without an update.
 
 The binding cap is `min(v_now)` over points, so a near-mild and a far-sharp
 curve compete on an achievable-profile footing and the cap **tightens as the
-curve nears** instead of a last-second one-shot drop. `max_lat_accel` is the
-`MapdCurveTargetLatAccel` param (default 1.5, clamp [1.0,3.0]).
+curve nears** instead of a last-second one-shot drop.
+
+**Why (2026-12-23, routes 5cb, 5e7, 5e9, 5eb, 5ef, Scarab).** Predicted / measured peak
+curvature was 0.88 at 1 s, 0.84 at 2 s, 0.76 at 3 s and 0.66 at 4 s (median, about 32 real
+curves with R < 167 m), and braking starts about 0.9 s after the ask; neither was in the
+formula, so curves were seen late and braked for hard. The target went from 1.5 to 1.8 / 2.0
+because the 1.5 cap was overridden with the gas on tight ramps (cap 30 at R 50 m, driven at
+37-45 km/h). A longer look-ahead or a looser confidence cut-off changed nothing. The table
+is fitted on one driving model; another model may need another table. Known limits: the cap
+first appears below 100 km/h, so above that speed it starts with a step, and a curve the
+model sees too late is still braked for hard.
 
 A **measured-curvature virtual apex point** is folded in at
-`d=0` (no braking-headroom term) using the driver's own `κ_meas = |yaw|/v` from
+`d=0` (no braking-headroom term, **not compensated**: it is a measurement) using the
+driver's own `κ_meas = |yaw|/v` from
 `deviceMotion`, but only when that reading is fresh this tick — it delivers the
-derated target exactly at the apex, where the model tends to cut the inner line.
+target exactly at the apex, where the model tends to cut the inner line.
 
-The function returns a **raw, unsnapped** km/h value floored at 30, and 0 when
-the raw value is ≥100 (curve far/mild enough to need no slowdown). It is
-snapped to a standard speed only at the publish site.
+The function returns a **raw, unsnapped** km/h value (rounded to 1 km/h) floored at 30, and
+0 when the raw value is ≥100 (curve far/mild enough to need no slowdown). Non-finite model
+points are skipped.
+
+**Hold and release.** A tighter, equal or first reading applies at once and refreshes a 3 s
+hold (`CURVE_HOLD_S`). After the hold the cap rises by 5 km/h per s (`CURVE_RELEASE_KPH_S`,
+tick length clamped to 0.5 s), never above a raw cap that is still there; with none it ends
+above 80 km/h. The rise replaced a ladder of standard speeds at the same average rate: a rung
+lifted the cap by up to 20 km/h in the middle of a long curve and the next reading dropped it
+again (69 times in the five routes).
 
 ### Reactive: measured-a_y backstop (`_update_reactive_cap`)
 
@@ -415,7 +441,7 @@ hands curves back to upstream:
 | Toggle | Daemon (`speedlimitd.py`) | `planner_hook.on_curve_speed_enabled` |
 |---|---|---|
 | ON (default) | vision curve cap + reactive a_y cap run; publishes `curveCaps: true` | returns `False` (CurveSpeed off), but only while the daemon pid is alive and a `speedLimitState` newer than 3 s says `curveCaps: true` |
-| OFF | `curvature_cap` forced to 0 at once (no relax ladder), reactive threshold 0; publishes `curveCaps: false` | returns `enabled` (CurveSpeed on) |
+| OFF | `curvature_cap` forced to 0 at once (no release ramp), reactive threshold 0; publishes `curveCaps: false` | returns `enabled` (CurveSpeed on) |
 
 The hook never acts on the toggle alone: a dead, hung, old (no `curveCaps` field) or
 absent daemon, an unreadable param, or an exception leaves upstream's CurveSpeed on,
@@ -442,10 +468,8 @@ Vision is noisy, so nearly every input is debounced before it moves the limit:
   not the min raw — the commit fires during the noisiest lane-loss frame). A
   committed widening zeroes the accumulator so a re-narrow needs a fresh 3 s.
 - **Vision narrow cap** holds 1 s of stability (`vision_cap_stable`).
-- **Curvature cap hold + relax ladder.** A tighter/equal/first reading applies
-  immediately and refreshes a 3 s hold; when the hold expires and raw is looser,
-  the cap **step-relaxes up the standard ladder** `[30,40,50,60,80,100,120]` at
-  2 s per rung (releasing to off above 80) rather than snapping to 0.
+- **Curvature cap hold + release ramp.** 3 s hold, then +5 km/h per s, see
+  [Curve caps](#curve-caps).
 - **No display ladder.** The published limit is the fused value, applied at
   once (CN-ladder snapped, or rounded to 5 km/h under an OSM base). Transition
   shaping lives in `planner_hook`, which ramps the *enforced* ceiling — see
@@ -762,7 +786,7 @@ restart.
 
 | Param | Default | Note |
 |---|---|---|
-| `MapdCurveTargetLatAccel` | `1.5` | Proactive vision curve-cap target a_y (m/s²), clamp [1.0, 3.0] |
+| `MapdCurveTargetLatAccel` | `1.8` (also for a stored `0`) | Proactive vision curve-cap target a_y (m/s²), clamp [1.0, 3.0]; up to 0.2 more on tighter curves, see [Curve caps](#curve-caps) |
 | `MapdReactLatAccel` | `2.5` | Reactive measured-a_y threshold (m/s²), clamp [1.8, 3.0]; **0 disables** the reactive cap |
 | `CurveSpeedEnabled` | `1` (only an explicit `0` is off) | Driving-panel toggle "Curve Speed (speedlimitd)" (openpilot 1.0): ON = both curve caps run and upstream's CurveSpeed is neutralised; OFF = both caps off, upstream CurveSpeed is the only curve slow-down. See [Curve speed ownership on 1.0](#curve-speed-ownership-on-10) |
 | `OsmDataIntegration` | `'0'` (China) / `'1'` (elsewhere), region-resolved once on first GPS fix | Use OSM `maxspeed` as the base speed source when fresh — see [OSM Data Integration](#osm-data-integration-opportunistic-base-source) |

@@ -1,6 +1,7 @@
 """Tests for speedlimitd daemon — lane inference, speed tables, priority cascade, confirmation."""
 import os
 import pytest
+import numpy as np
 from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 import sys
@@ -974,9 +975,10 @@ class TestCurveTargetLatAccelWiring:
     # Higher allowed a_y → higher safe speed for the same curvature.
     assert high > low > 0
 
-  def test_default_matches_hardcoded_15(self, sld):
+  def test_default_matches_hardcoded_18(self, sld):
     model = self._curve_model(sld)
-    assert sld.curvature_speed_cap(model) == sld.curvature_speed_cap(model, 1.5)
+    assert sld.CURVE_LAT_ACCEL_DEFAULT == 1.8
+    assert sld.curvature_speed_cap(model) == sld.curvature_speed_cap(model, 1.8)
 
   def test_read_params_wires_curve_target(self, sld, monkeypatch):
     import config
@@ -991,13 +993,37 @@ class TestCurveTargetLatAccelWiring:
     monkeypatch.setattr(config, 'read_plugin_param', lambda pid, key, default='': '')
     mw = self._make_middleware(sld)
     mw._read_params()
-    assert mw.curve_target_lat_accel == 1.5
+    assert mw.curve_target_lat_accel == 1.8
     assert mw.react_lat_accel_threshold == 2.5
+
+  @pytest.mark.parametrize('raw,expected', [('0', 1.8), ('', 1.8), ('nan', 1.8), ('0.2', 1.0), ('9', 3.0), ('1.5', 1.5)])
+  def test_read_params_zero_is_the_default_and_values_are_clamped(self, sld, monkeypatch, raw, expected):
+    import config
+    monkeypatch.setattr(config, 'read_plugin_param',
+                        lambda pid, key, default='': raw if key == 'MapdCurveTargetLatAccel' else '')
+    mw = self._make_middleware(sld)
+    mw._read_params()
+    assert mw.curve_target_lat_accel == expected
 
 
 # ============================================================
 # Distance-aware curve braking + tight-curve a_y derating (route 3d0)
 # ============================================================
+
+def _comp(i):
+  """Independent copy of the curvature compensation at model point i (T_IDXS = 10 (i/32)^2 s)."""
+  return float(np.interp(10.0 * (i / 32) ** 2, [0, 1, 2, 3, 4], [1, 1.12, 1.19, 1.32, 1.5]))
+
+
+def _target(kappa, t):
+  """Independent copy of the target a_y: T -> T + 0.2 (max 3.0), then the hairpin derate."""
+  return float(np.interp(kappa, [0.008, 0.015], [t, min(t + 0.2, 3.0)]) * np.interp(kappa, [0.02, 0.035], [1.0, 0.75]))
+
+
+def _cap_kph(kappa, t, d=0.0):
+  """Unrounded cap (km/h) for the curvature the target sees and the braking distance left."""
+  return 3.6 * (_target(kappa, t) / kappa + 2 * 0.8 * d) ** 0.5
+
 
 class TestDistanceAwareCurveCap:
   """curvature_speed_cap now plans the deceleration POINT: for each confident,
@@ -1018,30 +1044,20 @@ class TestDistanceAwareCurveCap:
     """Constant curvature at a single forward distance px_val (all points)."""
     return self._model([yaw] * n, [vel] * n, [float(px_val)] * n, [0.1] * n)
 
-  # --- Test 1: a point at d≈0 reduces exactly to the pre-change (distance-less)
-  #             law — v_now == v_curve. κ=0.015 keeps the derate factor at 1.0,
-  #             so this is bitwise-identical to the old sqrt(a_y/κ) behaviour.
-  def test_d0_equals_old_behavior(self, sld):
-    import math
-    kappa = 0.30 / 20.0  # 0.015 — below the 0.02 derate onset → factor 1.0
-    model = self._uniform(0.30, 20.0, 0.0)  # all points at d=0
-    v_curve = math.sqrt(1.5 / kappa)         # target_ay = 1.5 (no derate)
-    # Enforcement is the RAW (unsnapped) ramp value, rounded to 1 km/h —
-    # snapping to a standard speed is a display-only concern now (see
-    # TestCurvatureCapDisplaySnap / TestMidBandCurveOnset).
-    expected = round(v_curve * 3.6)
-    assert sld.curvature_speed_cap(model, 1.5) == expected
+  # --- Test 1: a point at d≈0 has no braking headroom: v_now == v_curve, at the
+  #             compensated curvature. All points share d, so the last one (i = 30,
+  #             8.8 s, compensation 1.5) binds.
+  def test_d0_is_the_curve_speed_itself(self, sld):
+    model = self._uniform(0.30, 20.0, 0.0)  # raw kappa 0.015, all points at d=0
+    assert sld.curvature_speed_cap(model, 1.5) == round(_cap_kph(0.015 * _comp(30), 1.5)) == 31
 
   # --- Test 2: same curve at d=40 m → braking headroom raises the allowed
   #             speed by the exact 2·a·d formula, but it is still a real cap.
   def test_same_curve_at_40m(self, sld):
-    import math
-    kappa = 0.30 / 20.0  # 0.015, factor 1.0
-    model = self._uniform(0.30, 20.0, 40.0)
-    v_curve = math.sqrt(1.5 / kappa)                       # 10 m/s
-    cap_now = math.sqrt(v_curve ** 2 + 2 * 0.8 * 40)       # sqrt(164) ≈ 12.8 m/s
-    assert sld.curvature_speed_cap(model, 1.5) == round(cap_now * 3.6)  # raw, unsnapped
-    assert cap_now > v_curve                               # braking headroom
+    model = self._uniform(0.30, 20.0, 40.0)                # raw kappa 0.015
+    cap_now = _cap_kph(0.015 * _comp(30), 1.5, d=40.0)
+    assert sld.curvature_speed_cap(model, 1.5) == round(cap_now)  # raw, unsnapped
+    assert cap_now > _cap_kph(0.015 * _comp(30), 1.5)      # braking headroom
     result = sld.curvature_speed_cap(model, 1.5)
     assert 0 < result < 100                                # still a meaningful cap
 
@@ -1078,16 +1094,13 @@ class TestDistanceAwareCurveCap:
 
   def test_derate_applied_in_cap(self, sld):
     import math
-    # κ=0.03 at d=0 → cap uses the derated target (factor ≈ 0.833).
+    # Compensated κ=0.03 at d=0 → the derated target (factor ≈ 0.833), above the 30 floor at T = 3.0.
     factor = sld._interp(0.03, [0.02, 0.035], [1.0, 0.75])
-    model = self._uniform(0.60, 20.0, 0.0)  # κ = 0.60/20 = 0.03
-    v_curve = math.sqrt(1.5 * factor / 0.03)
-    # Raw ramp value (~23 km/h) is below the 30 km/h enforcement floor.
-    assert sld.curvature_speed_cap(model, 1.5) == max(30, round(v_curve * 3.6))
-    # κ=0.02 exactly → factor 1.0 (no derate).
-    model2 = self._uniform(0.40, 20.0, 0.0)  # κ = 0.02
-    v_curve2 = math.sqrt(1.5 * 1.0 / 0.02)
-    assert sld.curvature_speed_cap(model2, 1.5) == max(30, round(v_curve2 * 3.6))
+    model = self._uniform(0.40, 20.0, 0.0)            # raw κ = 0.02, × 1.5 = 0.03
+    assert sld.curvature_speed_cap(model, 3.0) == round(math.sqrt(3.0 * factor / 0.03) * 3.6) == 33
+    # Compensated κ just under 0.02 → factor 1.0 (no derate).
+    model2 = self._uniform(0.0199 / 1.5 * 20.0, 20.0, 0.0)
+    assert sld.curvature_speed_cap(model2, 3.0) == round(math.sqrt(3.0 / 0.0199) * 3.6) == 44
 
   # --- Test 5: seg-61 regression. κ=0.026 at d=35, v=12.6 m/s (~45 km/h),
   #             target 1.5. The commanded cap must START the slowdown at that
@@ -1118,27 +1131,24 @@ class TestDistanceAwareCurveCap:
   #     the car. The raw (unsnapped) value must show a real, gentle cap the
   #     whole way in.
   def test_mid_band_onset_not_quantized_away(self, sld):
-    import math
-    kappa = 0.0032  # just above CURVE_GATE (0.003); below 0.02 → no derate
+    kappa = 0.0032  # just above CURVE_GATE (0.003), the gate is on the raw value
     v = 20.0
     yaw = kappa * v
-    v_curve = math.sqrt(1.5 / kappa)  # ~77.9 km/h — the curve itself
 
-    caps = {d: sld.curvature_speed_cap(self._uniform(yaw, v, d), 1.5)
+    caps = {d: sld.curvature_speed_cap(self._uniform(yaw, v, d), 1.8)
             for d in (90, 60, 30, 0)}
 
     # At d=90 (near the confidence boundary) the sqrt-ramp lands the raw cap
     # in the 80<->100 gap — a real, gentle constraint, not suppressed to 0.
-    v_now_90 = math.sqrt(v_curve ** 2 + 2 * 0.8 * 90)
-    assert caps[90] == round(v_now_90 * 3.6)
+    assert caps[90] == round(_cap_kph(kappa * _comp(30), 1.8, d=90.0))
     assert 80 < caps[90] < 100
 
     # Tightens monotonically (strictly) as the curve nears — no one-shot
     # 100 -> 80 style cliff hiding inside the sequence.
     assert caps[90] > caps[60] > caps[30] > caps[0]
 
-    # d=0 reduces to the raw (unsnapped) v_curve, per test_d0_equals_old_behavior.
-    assert caps[0] == round(v_curve * 3.6)
+    # d=0 reduces to the unsnapped v_curve, per test_d0_is_the_curve_speed_itself.
+    assert caps[0] == round(_cap_kph(kappa * _comp(30), 1.8))
 
   # --- Test 7 (review): the 30 km/h enforcement floor must be explicit now
   #     that snap_to_standard_speed no longer incidentally provides it (30 is
@@ -1157,10 +1167,9 @@ class TestDistanceAwareCurveCap:
   #     d=0 apex point, delivers the derated target directly. (a) apex
   #     delivery: no path curvature at all, so the virtual point alone binds.
   def test_apex_virtual_point_delivers_derated_target(self, sld):
-    import math
-    kappa_meas = 0.02  # onset boundary — factor 1.0, no derate
+    kappa_meas = 0.02  # onset boundary — factor 1.0, no derate; never compensated
     model = self._uniform(0.0, 10.0, 50.0)  # yaw=0 everywhere: no path curvature
-    expected = round(math.sqrt(1.5 * 1.0 / kappa_meas) * 3.6)  # ~31
+    expected = round(_cap_kph(kappa_meas, 1.5))  # ~33
     assert sld.curvature_speed_cap(model, 1.5, kappa_meas) == expected
     assert expected > 30  # the virtual point is the binding (non-floored) one
 
@@ -1183,10 +1192,208 @@ class TestDistanceAwareCurveCap:
   #     by a milder virtual apex point.
   def test_apex_virtual_point_never_raises_cap(self, sld):
     kappa_meas = 0.005  # looser than the path point below
-    model = self._uniform(0.30, 20.0, 0.0)  # κ_path=0.015, d=0 → 36 km/h
+    model = self._uniform(0.30, 20.0, 0.0)  # κ_path=0.015 (× 1.5), d=0 → 31 km/h
     path_only = sld.curvature_speed_cap(model, 1.5, None)
     with_virtual = sld.curvature_speed_cap(model, 1.5, kappa_meas)
-    assert with_virtual == path_only == 36
+    assert with_virtual == path_only == 31
+
+
+class TestEarlierSmootherCurveCap:
+  """2026-12-23: the model under-reads curvature ahead (compensated by time), the car needs about 1 s to
+  react (1.0 s * v_ego off the braking distance), and the target rises by 0.2 m/s2 on tighter curves."""
+  T_KNOTS = [(0.0, 1.0), (1.0, 1.12), (2.0, 1.19), (3.0, 1.32), (4.0, 1.5)]
+
+  def _model(self, yaw, vel, px, ystd=0.1):
+    m = MagicMock()
+    m.orientationRate.z, m.velocity.x, m.position.x = list(yaw), list(vel), list(px)
+    m.position.yStd = [ystd] * len(m.position.x)
+    return m
+
+  def _point(self, i, kappa, d, v=20.0, n=33):
+    """Curvature only at model point i, which sits at distance d."""
+    return self._model([kappa * v if j == i else 0.0 for j in range(n)], [v] * n, [float(d)] * n)
+
+  # --- compensation ----------------------------------------------------------
+  @pytest.mark.parametrize('t,gain', T_KNOTS + [(0.5, 1.06), (2.5, 1.255), (4.1, 1.5), (10.0, 1.5)])
+  def test_compensation_at_the_knots_between_and_past_4_s(self, sld, t, gain):
+    assert sld._interp(t, sld.CURVE_COMP_T, sld.CURVE_COMP_GAIN) == pytest.approx(gain)
+
+  @pytest.mark.parametrize('i', range(5, 31))
+  def test_each_point_uses_its_own_time(self, sld, i):
+    assert sld.curvature_speed_cap(self._point(i, 0.006, 10.0), 1.8) == round(_cap_kph(0.006 * _comp(i), 1.8, 10.0))
+
+  def test_gate_is_on_the_raw_curvature(self, sld):
+    assert sld.curvature_speed_cap(self._point(30, 0.0029, 0.0), 1.8) == 0        # x1.5 = 0.00435, still straight
+    assert sld.curvature_speed_cap(self._point(30, 0.0031, 0.0), 1.8) == round(_cap_kph(0.0031 * 1.5, 1.8))
+
+  def test_target_and_derate_are_on_the_compensated_curvature(self, sld):
+    got = sld.curvature_speed_cap(self._point(30, 0.016, 60.0), 1.8)              # raw 0.016: no derate; 0.024: derated
+    assert got == round(_cap_kph(0.024, 1.8, 60.0))
+    assert got != round(3.6 * (_target(0.016, 1.8) / 0.024 + 1.6 * 60.0) ** 0.5)
+
+  @pytest.mark.parametrize('kappa', [0.0031, 0.008, 0.0115, 0.015, 0.02])
+  def test_the_measured_point_is_not_compensated(self, sld, kappa):
+    straight = self._model([0.0] * 33, [20.0] * 33, [50.0] * 33)
+    assert sld.curvature_speed_cap(straight, 1.8, kappa, 25.0) == round(_cap_kph(kappa, 1.8))
+
+  # --- target a_y --------------------------------------------------------------
+  @pytest.mark.parametrize('kappa,expected', [
+    (0.005, 1.8), (0.008, 1.8), (0.0115, 1.9), (0.015, 2.0), (0.02, 2.0), (0.035, 1.5)])
+  def test_target_a_y(self, sld, kappa, expected):
+    assert sld.curve_target_ay(kappa, 1.8) == pytest.approx(expected)
+
+  def test_target_a_y_never_above_3(self, sld):
+    assert sld.curve_target_ay(0.015, 3.0) == 3.0
+    assert sld.curve_target_ay(0.015, 2.9) == 3.0
+    assert sld.curve_target_ay(0.008, 2.9) == pytest.approx(2.9)
+
+  # --- delay -------------------------------------------------------------------
+  def test_one_second_of_travel_comes_off_the_braking_distance(self, sld):
+    m = self._point(20, 0.01, 60.0)
+    k = 0.01 * _comp(20)
+    assert sld.curvature_speed_cap(m, 1.8, None, 0.0) == round(_cap_kph(k, 1.8, 60.0))
+    assert sld.curvature_speed_cap(m, 1.8, None, 20.0) == round(_cap_kph(k, 1.8, 40.0))
+    assert sld.curvature_speed_cap(m, 1.8, None, 70.0) == round(_cap_kph(k, 1.8, 0.0))      # never negative
+
+  @pytest.mark.parametrize('bad', [float('nan'), float('inf'), float('-inf'), -5.0])
+  def test_an_unusable_speed_means_no_delay_term(self, sld, bad):
+    m = self._point(20, 0.01, 60.0)
+    assert sld.curvature_speed_cap(m, 1.8, None, bad) == sld.curvature_speed_cap(m, 1.8, None, 0.0)
+
+  # --- unchanged rounding, floor, off ------------------------------------------
+  def test_integer_floor_and_off_are_unchanged(self, sld):
+    assert isinstance(sld.curvature_speed_cap(self._point(20, 0.01, 60.0), 1.8), int)
+    assert sld.curvature_speed_cap(self._point(20, 0.06, 0.0), 1.8) == 30
+    assert sld.curvature_speed_cap(self._point(10, 0.0031, 95.0), 3.0) == 0         # ~115 km/h
+    assert sld.curvature_speed_cap(self._point(10, 0.0031, 95.0), 1.8) == 93
+
+  # --- non-finite model values -------------------------------------------------
+  @pytest.mark.parametrize('bad', [float('nan'), float('inf')])
+  @pytest.mark.parametrize('field', ['yaw', 'vel', 'px'])
+  def test_a_non_finite_point_is_skipped(self, sld, field, bad):
+    good = self._point(20, 0.01, 60.0)
+    m = self._point(20, 0.01, 60.0)
+    {'yaw': m.orientationRate.z, 'vel': m.velocity.x, 'px': m.position.x}[field][30] = bad
+    assert sld.curvature_speed_cap(m, 1.8) == sld.curvature_speed_cap(good, 1.8) > 0
+
+  @pytest.mark.parametrize('bad', [float('nan'), float('inf')])
+  def test_a_non_finite_measured_curvature_is_ignored(self, sld, bad):
+    straight = self._model([0.0] * 33, [20.0] * 33, [50.0] * 33)
+    assert sld.curvature_speed_cap(straight, 1.8, bad) == 0
+
+
+class TestCurveCapSpeedWiring:
+  """The delay term uses carState.vEgo; deviceMotion's speed is 0 on a tick without an update."""
+
+  def _run(self, sld, monkeypatch, cs, updated=True, dm_v=None):
+    with patch.object(sld.messaging, 'SubMaster'):
+      mw = sld.SpeedLimitMiddleware()
+    mw._sl_pub, mw._cmd_sub = MagicMock(), None
+    seen = []
+    monkeypatch.setattr(sld, 'curvature_speed_cap', lambda model, target, kappa, v: seen.append(v) or 0)
+    lp = MagicMock()
+    lp.angularVelocityDevice.z, lp.velocityDevice.x = 0.0, dm_v or 0.0
+    sm = MagicMock()
+    sm.updated = {'modelV2': True, 'deviceMotion': dm_v is not None}
+    if cs is not None:
+      sm.updated['carState'] = updated
+    sm.__getitem__ = MagicMock(side_effect=lambda k: {'carState': cs, 'deviceMotion': lp}.get(k, MagicMock()))
+    mw.sm = sm
+    mw.update()
+    return mw, seen
+
+  def test_car_speed_comes_from_carstate(self, sld, monkeypatch):
+    _, seen = self._run(sld, monkeypatch, SimpleNamespace(vCruise=80.0, vEgo=17.5))
+    assert seen == [17.5]
+    _, seen = self._run(sld, monkeypatch, SimpleNamespace(vCruise=80.0, vEgo=17.5), dm_v=25.0)
+    assert seen == [17.5]
+
+  def test_the_last_speed_is_kept_between_carstate_updates(self, sld, monkeypatch):
+    mw, seen = self._run(sld, monkeypatch, SimpleNamespace(vCruise=80.0, vEgo=17.5))
+    mw.sm.updated['carState'] = False
+    mw.update()
+    assert seen == [17.5, 17.5]
+
+  def test_missing_carstate_or_speed_is_zero(self, sld, monkeypatch):
+    assert self._run(sld, monkeypatch, None)[1] == [0.0]
+    assert self._run(sld, monkeypatch, SimpleNamespace(vCruise=80.0), updated=True)[1] == [0.0]
+    assert self._run(sld, monkeypatch, SimpleNamespace(vCruise=80.0, vEgo=9.0), updated=False)[1] == [0.0]
+
+
+class TestCurveCapRelease:
+  """Hold 3 s, then rise 5 km/h per s (no ladder), never above a looser raw cap, off above 80."""
+
+  def _mw(self, sld, monkeypatch):
+    with patch.object(sld.messaging, 'SubMaster'):
+      mw = sld.SpeedLimitMiddleware()
+    mw._sl_pub, mw._cmd_sub = MagicMock(), None
+    mw._params_last_read_t = 1e12
+    self.clock = _Clock()
+    monkeypatch.setattr(sld.time, 'monotonic', self.clock)
+    self.raw = 0
+    monkeypatch.setattr(sld, 'curvature_speed_cap', lambda *a: self.raw)
+    sm = MagicMock()
+    sm.updated = {'modelV2': True}
+    mw.sm = sm
+    return mw
+
+  def _tick(self, mw, raw, dt=0.2):
+    self.raw = raw
+    self.clock.t += dt
+    mw.update()
+    return mw.curvature_cap
+
+  def test_hold_then_ramp_at_5_kph_per_s(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    assert self._tick(mw, 40) == 40
+    held = [self._tick(mw, 0) for _ in range(14)]                  # 2.8 s
+    assert held == [40] * 14
+    ramp = [self._tick(mw, 0) for _ in range(27)]
+    first = next(i for i, c in enumerate(ramp) if c > 40)
+    assert first <= 1
+    steps = np.diff([40] + ramp[first:])
+    assert steps == pytest.approx([1.0] * len(steps))               # 5 km/h per s at 5 Hz, no rung
+
+  def test_off_above_80(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 78)
+    caps = [self._tick(mw, 0) for _ in range(25)]
+    assert max(caps) <= 80.0 + 1e-6 and caps[-1] == 0
+
+  def test_dt_is_clamped(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 40)
+    assert self._tick(mw, 0, dt=10.0) == pytest.approx(42.5)       # 0.5 s worth, not 50 km/h
+
+  def test_ramp_bounded_by_a_looser_raw_cap(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 40)
+    caps = [self._tick(mw, 43) for _ in range(30)]
+    assert max(caps) == 43 and caps[-1] == 43                       # reaches it, latches there, never above
+
+  def test_a_raw_cap_above_80_keeps_the_cap_present(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 78)
+    assert [self._tick(mw, 90) for _ in range(35)][-1] == pytest.approx(90)
+
+  def test_a_tighter_cap_during_the_ramp_relatches_and_holds(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 40)
+    for _ in range(25):
+      self._tick(mw, 0)
+    assert mw.curvature_cap > 44
+    assert self._tick(mw, 41) == 41
+    assert [self._tick(mw, 0) for _ in range(14)] == [41] * 14     # a fresh 3 s hold
+
+  @pytest.mark.parametrize('ticks', [1, 25])
+  def test_toggle_off_drops_the_cap_at_once(self, sld, monkeypatch, ticks):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 40)
+    for _ in range(ticks):
+      self._tick(mw, 0)
+    assert mw.curvature_cap > 0
+    mw.curve_speed_enabled = False
+    assert self._tick(mw, 40) == 0 and mw._curvature_cap_hold_until == 0.0
 
 
 class TestMeasuredCurvatureApexWiring:
@@ -1215,7 +1422,7 @@ class TestMeasuredCurvatureApexWiring:
   #     the path-only computation, unaffected by the apex-point feature.
   def test_stale_device_motion_no_virtual_point(self, sld):
     mw = self._mw(sld)
-    model = self._model(0.30, 20.0, 0.0)  # κ_path=0.015, d=0 -> path-only 36 km/h
+    model = self._model(0.30, 20.0, 0.0)  # κ_path=0.015 (x 1.5), d=0 -> path-only 33 km/h
     sm = MagicMock()
     sm.updated = {'modelV2': True, 'gpsLocationExternal': False, 'deviceMotion': False}
     sm.update = MagicMock()
@@ -1223,7 +1430,7 @@ class TestMeasuredCurvatureApexWiring:
     mw.sm = sm
     mw.update()
     expected = sld.curvature_speed_cap(model, mw.curve_target_lat_accel, None)
-    assert mw.curvature_cap == expected == 36
+    assert mw.curvature_cap == expected == 33
 
   def test_fresh_device_motion_wires_virtual_point(self, sld):
     """Sanity check the wiring the other direction: a fresh, valid deviceMotion
@@ -3759,8 +3966,8 @@ class TestCurveSpeedToggle:
 
   def test_on_runs_the_vision_curve_cap_and_confirms_it(self, sld):
     mw = self._mw(sld)
-    sent = self._update(mw, self._model(0.30, 20.0, 0.0))   # tight curve right here: 36 km/h
-    assert mw.curvature_cap == 36
+    sent = self._update(mw, self._model(0.30, 20.0, 0.0))   # tight curve right here: 33 km/h
+    assert mw.curvature_cap == 33
     assert sent['curveCaps'] is True and sent['curvatureCap'] > 0
 
   def test_off_drops_the_vision_curve_cap(self, sld):
@@ -3773,9 +3980,9 @@ class TestCurveSpeedToggle:
   def test_off_clears_a_held_cap_at_once(self, sld):
     mw = self._mw(sld)
     self._update(mw, self._model(0.30, 20.0, 0.0))
-    assert mw.curvature_cap == 36 and mw._curvature_cap_hold_until > 0
+    assert mw.curvature_cap == 33 and mw._curvature_cap_hold_until > 0
     mw.curve_speed_enabled = False
-    self._update(mw, self._model(0.0, 20.0, 50.0))           # road straightens; no relax ladder walk
+    self._update(mw, self._model(0.0, 20.0, 50.0))           # road straightens; no release ramp
     assert mw.curvature_cap == 0 and mw._curvature_cap_hold_until == 0.0
 
   def test_off_stays_off_on_a_tight_curve_and_back_on_restores_it(self, sld):
@@ -3786,7 +3993,7 @@ class TestCurveSpeedToggle:
     assert mw.curvature_cap == 0
     mw.curve_speed_enabled = True
     self._update(mw, self._model(0.30, 20.0, 0.0))
-    assert mw.curvature_cap == 36
+    assert mw.curvature_cap == 33
 
   def test_off_never_publishes_a_curve_safety_cap(self, sld):
     mw = self._mw(sld)

@@ -259,9 +259,9 @@ def infer_lane_count(model_msg) -> int:
 # m/s² value per the README contract. The "Mapd" prefix in both names is
 # legacy only: they tune the vision curve caps, and renaming them would orphan
 # the values already stored on devices.
-#   MapdCurveTargetLatAccel — proactive vision-curve target a_y (default 1.5)
+#   MapdCurveTargetLatAccel — proactive vision-curve target a_y (default 1.8)
 #   MapdReactLatAccel       — reactive measured-a_y threshold (default 2.5, 0=off)
-CURVE_LAT_ACCEL_DEFAULT = 1.5
+CURVE_LAT_ACCEL_DEFAULT = 1.8
 CURVE_LAT_ACCEL_MIN = 1.0
 CURVE_LAT_ACCEL_MAX = 3.0
 REACT_LAT_ACCEL_DEFAULT = 2.5
@@ -336,6 +336,17 @@ KAPPA_MEAS_MIN_V = 2.0   # m/s (7.2 km/h): the measured-apex term |yaw|/v is onl
                          # alone). The model-path cap and the reactive cap are not gated.
 CURVE_GATE_KAPPA = 0.003
 
+# Reasons and fit: DESIGN.md "Curve caps".
+CURVE_COMP_T = [0.0, 1.0, 2.0, 3.0, 4.0]            # s ahead
+CURVE_COMP_GAIN = [1.0, 1.12, 1.19, 1.32, 1.5]      # the model under-reads curvature ahead by this much
+CURVE_DELAY_S = 1.0                                 # s of travel at v_ego taken off the braking distance
+CURVE_TIGHT_KAPPA = [0.008, 0.015]                  # the target rises by CURVE_TIGHT_BONUS over this range
+CURVE_TIGHT_BONUS = 0.2                             # m/s2
+CURVE_HOLD_S = 3.0                                  # s the tightest cap is held
+CURVE_RELEASE_KPH_S = 5.0                           # km/h per s rise after the hold
+CURVE_RELEASE_DT_MAX = 0.5                          # s
+CURVE_RELEASE_OFF_KPH = 80.0                        # above this, with no raw cap, the cap ends
+
 
 def _interp(x: float, xp: list, fp: list) -> float:
   """Clamped 1-D linear interpolation for a single scalar (no numpy dep)."""
@@ -350,7 +361,15 @@ def _interp(x: float, xp: list, fp: list) -> float:
   return fp[-1]
 
 
-def curvature_speed_cap(model_msg, max_lat_accel: float = 1.5, kappa_meas: float | None = None) -> int:
+def curve_target_ay(kappa: float, max_lat_accel: float) -> float:
+  """Target lateral accel (m/s2) at curvature kappa: a little higher on tighter curves, derated on hairpins."""
+  target = _interp(kappa, CURVE_TIGHT_KAPPA,
+                   [max_lat_accel, min(max_lat_accel + CURVE_TIGHT_BONUS, CURVE_LAT_ACCEL_MAX)])
+  return target * _interp(kappa, [0.02, 0.035], [1.0, TIGHT_CURVE_FACTOR])
+
+
+def curvature_speed_cap(model_msg, max_lat_accel: float = CURVE_LAT_ACCEL_DEFAULT,
+                        kappa_meas: float | None = None, v_ego: float = 0.0) -> int:
   """Cap speed based on predicted path curvature within reliable vision.
 
   Looks at the model's predicted yaw rate and velocity over a horizon
@@ -362,19 +381,20 @@ def curvature_speed_cap(model_msg, max_lat_accel: float = 1.5, kappa_meas: float
 
   Distance-aware approach (route 3d0): rather than mapping the single max κ
   to a comfort speed, it makes a per-point pass over the confidence-gated
-  path. For each meaningfully-curved point i it computes the curve speed
-  there — v_curve_i = sqrt(target_ay_i / |κ_i|), with target_ay_i derated on
-  tight curvature (Change 2) — and the speed allowed NOW so a COMFORT_BRAKE
-  deceleration still bleeds down to it by the time the curve is reached:
-  v_now_i = sqrt(v_curve_i² + 2·COMFORT_BRAKE·d_i), d_i = position.x[i]. The
-  binding cap is the minimum v_now over points, so a near mild curve and a
-  far sharp curve compete on equal (achievable-profile) footing, and the cap
-  tightens as a curve nears. A point at d≈0 reduces to v_now = v_curve — the
-  original distance-less behaviour — exactly.
+  path. For each point whose raw curvature passes CURVE_GATE_KAPPA it takes the
+  compensated curvature κc_i = κ_i · gain(T_IDXS[i]), the curve speed there —
+  v_curve_i = sqrt(curve_target_ay(κc_i) / κc_i) — and the speed allowed NOW so
+  a COMFORT_BRAKE deceleration that starts CURVE_DELAY_S from now still bleeds
+  down to it by the time the curve is reached:
+  v_now_i = sqrt(v_curve_i² + 2·COMFORT_BRAKE·max(d_i − CURVE_DELAY_S·v_ego, 0)),
+  d_i = position.x[i]. The binding cap is the minimum v_now over points, so a
+  near mild curve and a far sharp curve compete on equal (achievable-profile)
+  footing, and the cap tightens as a curve nears.
 
-  The target lateral acceleration is `max_lat_accel` (m/s²), wired from the
-  MapdCurveTargetLatAccel param (a vision-curve param; the name is legacy) by
-  the middleware (default 1.5, clamped [1.0, 3.0]).
+  `max_lat_accel` (m/s²) comes from the MapdCurveTargetLatAccel param (a
+  vision-curve param; the name is legacy), default 1.8, clamped [1.0, 3.0].
+  `v_ego` (m/s) is carState.vEgo; not finite or negative counts as 0.
+  Non-finite model points and a non-finite kappa_meas are skipped.
 
   The return value is the RAW ramp value (rounded to 1 km/h, floored at
   30 km/h) — it is NOT snapped to a standard speed. Snapping the enforcement
@@ -391,8 +411,9 @@ def curvature_speed_cap(model_msg, max_lat_accel: float = 1.5, kappa_meas: float
   reactive cap already consumes, passed in only when that reading is fresh
   and valid. When given and above CURVE_GATE it is folded in as a virtual
   d=0 path point (no braking-headroom term — the apex itself is the most
-  confident path point there is) using the SAME derate interp and floor as
-  every other point, and only ever tightens the result (min semantics).
+  confident path point there is) using the SAME target and floor as every
+  other point, never compensated (it is a measurement), and only ever tightens
+  the result (min semantics).
 
   Returns speed cap in km/h, or 0 if no meaningful constraint (including when
   the raw, unsnapped value is >= 100 km/h — the curve is far/mild enough that
@@ -427,21 +448,22 @@ def curvature_speed_cap(model_msg, max_lat_accel: float = 1.5, kappa_meas: float
   # T_IDXS = 10 * (i/32)^2:  i=10 → 1.0s   i=22 → 4.7s   i=30 → 8.8s
   # Per-point pass within both time AND distance bounds. d_i is position.x[i]
   # (forward distance along the path — adequate at ≤100 m, see note below).
+  delay_m = CURVE_DELAY_S * v_ego if math.isfinite(v_ego) and v_ego > 0.0 else 0.0
   cap_ms = None
   for i in range(5, min(31, len(yaw_rates), len(positions_x), len(velocities))):
     d_i = positions_x[i]
     if d_i > conf_dist:
       break  # past confident vision — extrapolation noise
+    if not (math.isfinite(d_i) and math.isfinite(velocities[i]) and math.isfinite(yaw_rates[i])):
+      continue
     v = max(velocities[i], 5.0)  # floor at 5 m/s to avoid division issues
     kappa = abs(yaw_rates[i]) / v
     if kappa < CURVE_GATE:
-      continue  # this point is effectively straight
-    # Change 2 — derate the comfort a_y target on tight (hairpin) curvature.
-    target_ay = max_lat_accel * _interp(kappa, [0.02, 0.035], [1.0, TIGHT_CURVE_FACTOR])
-    v_curve = math.sqrt(target_ay / kappa)
-    # Change 1 — speed allowed now so COMFORT_BRAKE still makes the curve at
-    # d_i. d≈0 → v_now = v_curve (the original distance-less behaviour).
-    v_now = math.sqrt(v_curve * v_curve + 2.0 * COMFORT_BRAKE * max(d_i, 0.0))
+      continue  # effectively straight; the gate is on the raw curvature
+    kappa_c = kappa * _interp(10.0 * (i / 32.0) ** 2, CURVE_COMP_T, CURVE_COMP_GAIN)
+    v_curve = math.sqrt(curve_target_ay(kappa_c, max_lat_accel) / kappa_c)
+    # Speed allowed now so COMFORT_BRAKE, starting after the car's delay, still makes the curve at d_i.
+    v_now = math.sqrt(v_curve * v_curve + 2.0 * COMFORT_BRAKE * max(d_i - delay_m, 0.0))
     cap_ms = v_now if cap_ms is None else min(cap_ms, v_now)
 
   # 2026-07-28 (route 3d0 seg 60 apex fix): the sharpest path point the model
@@ -455,9 +477,8 @@ def curvature_speed_cap(model_msg, max_lat_accel: float = 1.5, kappa_meas: float
   # Division of labor stays clean — this is still the vision/curve cap
   # (target-a_y-based, floored 30); the reactive cap (2.5 m/s² threshold)
   # remains the separate excursion backstop.
-  if kappa_meas is not None and kappa_meas > CURVE_GATE:
-    target_ay_meas = max_lat_accel * _interp(kappa_meas, [0.02, 0.035], [1.0, TIGHT_CURVE_FACTOR])
-    v_virtual = math.sqrt(target_ay_meas / kappa_meas)  # d=0 — no headroom term
+  if kappa_meas is not None and math.isfinite(kappa_meas) and kappa_meas > CURVE_GATE:
+    v_virtual = math.sqrt(curve_target_ay(kappa_meas, max_lat_accel) / kappa_meas)  # d=0, uncompensated
     cap_ms = v_virtual if cap_ms is None else min(cap_ms, v_virtual)
 
   if cap_ms is None:  # no meaningfully-curved point and no virtual apex point
@@ -800,10 +821,10 @@ class SpeedLimitMiddleware:
     self.vision_cap: int = 0
     self.vision_cap_stable: int = 0
     self.vision_cap_stable_since: float = 0.0
-    self.curvature_cap: int = 0  # RAW enforcement value (unsnapped, see curvature_speed_cap);
-                                  # snapped to a standard speed only where displayed/published
+    self.curvature_cap: float = 0  # RAW enforcement value (unsnapped, see curvature_speed_cap);
+                                    # snapped to a standard speed only where displayed/published
     self._curvature_cap_hold_until: float = 0.0  # monotonic time to hold current cap
-    self._curvature_cap_relax_step_t: float = 0.0  # last step time during relax phase
+    self._curvature_cap_last_t: float = 0.0  # last cap update, for the release ramp's dt
 
     # Lateral-accel params (2026-07-28 layer contract). Read at startup and
     # refreshed periodically so a UI change takes effect without a restart.
@@ -875,6 +896,7 @@ class SpeedLimitMiddleware:
     self._confirm_debounce_until: float = 0.0   # one 1 s debounce shared by every mode change
     self._max_seq: int = 0                      # +1 per mode change (acks for the card hook)
     self._set_kph: float = 0.0                  # carState.vCruise: the driver's set speed
+    self._v_ego: float = 0.0                    # carState.vEgo (m/s), 0 until seen
     self._session_path: str = SESSION_MODE_PATH
     self._session_id = None                     # deviceState.startedMonoTime once known
     self._session_resolved: bool = False
@@ -1296,6 +1318,10 @@ class SpeedLimitMiddleware:
         self._set_kph = float(self.sm['carState'].vCruise)
       except (TypeError, ValueError, AttributeError):
         pass
+      try:
+        self._v_ego = float(self.sm['carState'].vEgo)
+      except (TypeError, ValueError, AttributeError):
+        self._v_ego = 0.0
 
     # --- Refresh lateral-accel params (5 s cadence, UI-change friendly) ---
     if now - self._params_last_read_t >= 5.0:
@@ -1506,40 +1532,31 @@ class SpeedLimitMiddleware:
       # Curvature lookahead cap from model predicted path.
       # The model's curvature prediction is noisy — the cap can flicker between
       # 0 and a valid value frame-to-frame. Smooth by:
-      #   1) holding the lowest recent cap for 3 seconds (locks in the tightest
+      #   1) holding the lowest recent cap for CURVE_HOLD_S (locks in the tightest
       #      reading against single-frame dropouts),
-      #   2) when the hold expires and raw cap stays low, step-relaxing up the
-      #      standard ladder (60 → 80 → 100 → off) instead of snapping to 0.
-      # Re-detection at any point during the relax walks back to the tighter cap.
-      raw_curv_cap = curvature_speed_cap(model, self.curve_target_lat_accel, kappa_meas)
+      #   2) after the hold, raising it by CURVE_RELEASE_KPH_S, never above a raw
+      #      cap that is still there; without one it ends above CURVE_RELEASE_OFF_KPH.
+      # A tighter reading during the rise latches again.
+      raw_curv_cap = curvature_speed_cap(model, self.curve_target_lat_accel, kappa_meas, self._v_ego)
+      cap_dt = min(max(now - self._curvature_cap_last_t, 0.0), CURVE_RELEASE_DT_MAX)
+      self._curvature_cap_last_t = now
       if not self.curve_speed_enabled:
-        # Toggle OFF: upstream's CurveSpeed owns curves. Drop any held cap at once rather than
-        # letting the relax ladder walk it down, so the two are never both holding the car.
+        # Toggle OFF: upstream's CurveSpeed owns curves. Drop any held cap at once, so the two
+        # are never both holding the car.
         self.curvature_cap = 0
         self._curvature_cap_hold_until = 0.0
-        self._curvature_cap_relax_step_t = 0.0
       elif raw_curv_cap > 0 and (raw_curv_cap <= self.curvature_cap or self.curvature_cap == 0):
         # Curve actively detected (tighter, equal, or first) — apply and refresh hold
         self.curvature_cap = raw_curv_cap
-        self._curvature_cap_hold_until = now + 3.0
-        self._curvature_cap_relax_step_t = 0.0  # cancel any in-progress relax
-      elif now < self._curvature_cap_hold_until:
-        pass  # Hold current cap during hold period
-      elif self.curvature_cap > 0:
-        # Hold expired, raw is looser or 0 — step-relax up the standard ladder.
-        # _STANDARD_SPEEDS = [30, 40, 50, 60, 80, 100, 120]; curvature_speed_cap
-        # returns 0 above 100, so we treat reaching > 80 as "release to off".
-        RELAX_STEP_INTERVAL = 2.0  # s per rung
-        if self._curvature_cap_relax_step_t == 0.0:
-          self._curvature_cap_relax_step_t = now
-        elif now - self._curvature_cap_relax_step_t >= RELAX_STEP_INTERVAL:
-          higher = [s for s in _STANDARD_SPEEDS if s > self.curvature_cap]
-          if higher and min(higher) <= 80:
-            self.curvature_cap = min(higher)
-            self._curvature_cap_relax_step_t = now
-          else:
-            self.curvature_cap = 0
-            self._curvature_cap_relax_step_t = 0.0
+        self._curvature_cap_hold_until = now + CURVE_HOLD_S
+      elif self.curvature_cap > 0 and now >= self._curvature_cap_hold_until:
+        # Hold expired, raw is looser or 0 — ramp up
+        cap = self.curvature_cap + CURVE_RELEASE_KPH_S * cap_dt
+        if raw_curv_cap > 0:
+          cap = min(cap, raw_curv_cap)
+        elif cap > CURVE_RELEASE_OFF_KPH:
+          cap = 0
+        self.curvature_cap = cap
 
     # --- YOLO timeout ---
     if self.yolo_speed > 0 and (now - self.yolo_last_seen) > self.yolo_timeout:
