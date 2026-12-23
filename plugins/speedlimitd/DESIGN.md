@@ -670,7 +670,7 @@ in the rlog.
 | `ui.vehicle_settings` | `ui_overlay.on_vehicle_settings` | Add the "Curve Speed (speedlimitd)" toggle to ui_mod's Driving panel |
 | `ui.render_overlay` | `ui_overlay.on_render_overlay` | Draw the MAX source label and handle the MAX-box tap, only while longitudinal control is active (not LKA mode, not disengaged) |
 | `ui.hud_set_speed_override` | `ui_overlay.on_hud_set_speed_override` | Put `maxKph` (display units) in the stock MAX box while cruise is set; stock otherwise |
-| `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive |
+| `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive; a warning only while onroad (`deviceState.started`), since the process is `only_onroad` |
 
 The process itself (`speedlimitd`, `only_onroad`) is declared under
 `processes`. `ui_overlay.on_state_subscriptions` exists but is a no-op and is

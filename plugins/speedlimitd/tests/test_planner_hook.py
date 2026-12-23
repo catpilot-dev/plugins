@@ -1847,3 +1847,41 @@ class TestCurveSpeedEnabledHook:
     ph._sl_data_t = None
     ph._orig_get_sl_data()
     assert ph._sl_data == {'curveCaps': True} and ph._sl_data_t == 4321.0
+
+
+class TestHealthCheck:
+  """The daemon is only_onroad: not running is a fault only while deviceState says onroad."""
+
+  @staticmethod
+  def _sm(started, seen=True):
+    sm = MagicMock()
+    sm.seen = {'deviceState': seen}
+    sm.__getitem__.side_effect = {'deviceState': MagicMock(started=started)}.__getitem__
+    return sm
+
+  @staticmethod
+  def _check(ph, monkeypatch, alive, **kwargs):
+    monkeypatch.setattr(ph, '_pid_alive', lambda name: alive)
+    acc = ph.on_health_check({'other': {'status': 'ok'}}, **kwargs)
+    assert acc['other'] == {'status': 'ok'}
+    return acc['speedlimitd']
+
+  def test_offroad_dead_is_ok(self, ph, monkeypatch):
+    out = self._check(ph, monkeypatch, False, sm=self._sm(started=False))
+    assert out == {'status': 'ok', 'process_alive': False}
+
+  def test_onroad_dead_is_a_warning(self, ph, monkeypatch):
+    out = self._check(ph, monkeypatch, False, sm=self._sm(started=True))
+    assert out == {'status': 'warning', 'process_alive': False,
+                   'warnings': ['speedlimitd process not running']}
+
+  def test_onroad_alive_is_ok(self, ph, monkeypatch):
+    out = self._check(ph, monkeypatch, True, sm=self._sm(started=True))
+    assert out == {'status': 'ok', 'process_alive': True}
+
+  def test_no_sm_is_ok(self, ph, monkeypatch):
+    assert self._check(ph, monkeypatch, False) == {'status': 'ok', 'process_alive': False}
+
+  def test_device_state_not_seen_is_ok(self, ph, monkeypatch):
+    out = self._check(ph, monkeypatch, False, sm=self._sm(started=True, seen=False))
+    assert out == {'status': 'ok', 'process_alive': False}
