@@ -22,10 +22,13 @@ Models are openpilot's own model files, pulled at a specific **GitHub commit**:
 
 - **Registry** (`/data/models/model_registry.json`) is the catalog of available
   models — `{name, commit, date, description, pr, files}` per entry, split into
-  `driving_models` / `dm_models`. It is refreshed from the GitHub commits API
-  (`/repos/commaai/openpilot/commits?path=selfdrive/modeld/models`,
-  `model_download.py update-registry`), which parses commit messages / linked
-  PRs to derive each model's name and type, and also **marks reverted models**
+  `driving_models` / `dm_models`. `model_download.py update-registry` refreshes it
+  from the GitHub commits API, asking once per model file
+  (`/repos/commaai/openpilot/commits?path=openpilot/selfdrive/modeld/models/<file>`
+  for `driving_supercombo.onnx` and `dmonitoring_model.onnx`). The file that
+  changed decides each model's type and `files`; its name comes from the commit
+  message or the linked PR. A failed commits request leaves the registry as it was. It also
+  **marks reverted models**
   (it scans recent commits for `Revert` messages and tags the reverted commit's
   registry entry with `upstream_reverted: "<sha>"`; it is never dropped — see
   Upstream reverts below). A single model can also be added directly from a merged PR
@@ -335,9 +338,10 @@ Settings → Plugins toggle. The moving parts are file locations:
 
 ## Notes / rough edges
 
-- `update-registry` still queries the pre-nesting directory
-  (`selfdrive/modeld/models`), and `add-model`, `add-from-pr` and
-  `update-registry` record new driving models with the split
-  `driving_vision.onnx` / `driving_policy.onnx` file names, which this version
-  cannot load. The maintainer CLI therefore does not pick up current models by
-  itself; the CI watch (above) uses the right path and file names.
+- Connect-on-Device runs `update-registry` at every "check updates", so the
+  registry fills with upstream entries on devices too. They are not offered:
+  `check-updates` and `download` go by the catalog, and a registry entry can
+  only be downloaded when unlocked.
+- `update-registry` does not check whether a commit modified or only renamed the
+  file (the CI watch does, at one API call per commit), so upstream's directory
+  move (#38219) is registered as a model.
