@@ -468,7 +468,10 @@ Vision is noisy, so nearly every input is debounced before it moves the limit:
   that minimum after a sustained 1.5 s (conservative — commits 3 on mixed 3/4);
   any raw ≤2 frame closes it, then it re-arms. Narrowing among wide counts
   (staying ≥3) keeps a directional debounce: **2 s window while curving, 5 s
-  straight**.
+  straight**. "Curving" = a raw curve cap within the last `CURVE_SEEN_S = 8 s`, not the held
+  cap: until 2026-12-23 it was the held cap, so changing the cap's release moved the road
+  limit (5e9 seg 38, 60 -> 40 for 2.4 s). Replayed on 172 segments, 4, 6, 8, 10 and 12 s all
+  give exactly the lane counts and road limits of before the release change.
 - **Leaky narrow-band (≤2) accumulator.** Demotion *into* the narrow band uses a
   leaky integrator, not a single timer: `+dt` while raw ≤2, bleed
   `NARROW_DECAY·dt (0.5)` while raw ≥3, clamped `[0, NARROW_ACCUM_CAP = 3]`.

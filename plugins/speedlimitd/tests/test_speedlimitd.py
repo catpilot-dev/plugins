@@ -1396,6 +1396,56 @@ class TestCurveCapRelease:
     assert self._tick(mw, 40) == 0 and mw._curvature_cap_hold_until == 0.0
 
 
+class TestLaneWindowFollowsTheCurveNotTheCap:
+  """4 -> 3 lanes commits after 2 s in a curve, 5 s on a straight. "In a curve" = a raw curve cap within
+  the last 8 s, whatever the enforced cap's release does (5e9 seg 38: the release change moved roadLimit)."""
+
+  def _mw(self, sld, monkeypatch):
+    mw = TestCurveCapRelease._mw(self, sld, monkeypatch)
+    monkeypatch.setattr(sld, 'infer_lane_count', lambda m: self.lanes)
+    self.lanes = 4
+    mw.lane_count = mw.lane_count_stable = 4
+    return mw
+
+  _tick = TestCurveCapRelease._tick
+
+  def _commit_s(self, mw):
+    """Seconds until 3 lanes commit, from the first 3-lane reading."""
+    self.lanes = 3
+    for k in range(40):
+      self._tick(mw, 0)
+      if mw.lane_count_stable == 3:
+        return round(0.2 * k, 1)
+
+  def test_straight_road_takes_5_s(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 0)
+    assert self._commit_s(mw) == pytest.approx(5.0, abs=0.21)
+
+  def test_a_curve_seen_lately_takes_2_s_without_a_held_cap(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 85)
+    for _ in range(20):                       # 4 s: hold over, the cap has ended
+      self._tick(mw, 0)
+    assert mw.curvature_cap == 0
+    assert self._commit_s(mw) == pytest.approx(2.0, abs=0.21)
+
+  def test_a_held_cap_alone_does_not_count(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 30)
+    for _ in range(42):                       # 8.4 s since the curve was seen, the cap is still rising
+      self._tick(mw, 0)
+    assert mw.curvature_cap > 30
+    assert self._commit_s(mw) == pytest.approx(5.0, abs=0.21)
+
+  def test_toggle_off_is_never_in_a_curve(self, sld, monkeypatch):
+    mw = self._mw(sld, monkeypatch)
+    self._tick(mw, 40)
+    mw.curve_speed_enabled = False
+    self._tick(mw, 40)
+    assert self._commit_s(mw) == pytest.approx(5.0, abs=0.21)
+
+
 class TestMeasuredCurvatureApexWiring:
   """update() wires the SAME deviceMotion plumbing the reactive cap already
   consumes into curvature_speed_cap()'s kappa_meas virtual apex point — no

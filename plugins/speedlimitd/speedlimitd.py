@@ -346,6 +346,7 @@ CURVE_HOLD_S = 3.0                                  # s the tightest cap is held
 CURVE_RELEASE_KPH_S = 5.0                           # km/h per s rise after the hold
 CURVE_RELEASE_DT_MAX = 0.5                          # s
 CURVE_RELEASE_OFF_KPH = 80.0                        # above this, with no raw cap, the cap ends
+CURVE_SEEN_S = 8.0                                  # lane count: "in a curve" this long after the last raw cap
 
 
 def _interp(x: float, xp: list, fp: list) -> float:
@@ -825,6 +826,7 @@ class SpeedLimitMiddleware:
                                     # snapped to a standard speed only where displayed/published
     self._curvature_cap_hold_until: float = 0.0  # monotonic time to hold current cap
     self._curvature_cap_last_t: float = 0.0  # last cap update, for the release ramp's dt
+    self._curve_seen_until: float = 0.0  # lane count's own curve flag, independent of the held cap
 
     # Lateral-accel params (2026-07-28 layer contract). Read at startup and
     # refreshed periodically so a UI change takes effect without a restart.
@@ -1445,7 +1447,7 @@ class SpeedLimitMiddleware:
       # demotion INTO the narrow band (≤2) is handled by the leaky accumulator
       # below instead (a single debounce timer never commits on a noisy 2-lane
       # ramp, route 3d3 seg 16).
-      curving = self.curvature_cap > 0  # curvature_speed_cap detected upcoming curve
+      curving = now < self._curve_seen_until
       # Exact-match tracker: drives the DOWN-among-wide demotion clock. Resets the
       # stability clock whenever raw changes. The UP window below runs off raw
       # directly and is independent of this, so oscillation no longer starves it.
@@ -1541,11 +1543,14 @@ class SpeedLimitMiddleware:
       raw_curv_cap = curvature_speed_cap(model, self.curve_target_lat_accel, kappa_meas, self._v_ego)
       cap_dt = min(max(now - self._curvature_cap_last_t, 0.0), CURVE_RELEASE_DT_MAX)
       self._curvature_cap_last_t = now
+      if raw_curv_cap > 0:
+        self._curve_seen_until = now + CURVE_SEEN_S
       if not self.curve_speed_enabled:
         # Toggle OFF: upstream's CurveSpeed owns curves. Drop any held cap at once, so the two
         # are never both holding the car.
         self.curvature_cap = 0
         self._curvature_cap_hold_until = 0.0
+        self._curve_seen_until = 0.0
       elif raw_curv_cap > 0 and (raw_curv_cap <= self.curvature_cap or self.curvature_cap == 0):
         # Curve actively detected (tighter, equal, or first) — apply and refresh hold
         self.curvature_cap = raw_curv_cap
