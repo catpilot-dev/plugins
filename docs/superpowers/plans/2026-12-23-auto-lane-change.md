@@ -2,7 +2,10 @@
 
 **Goal:** a toggle in the Driving panel. When it is on, a lane change starts by itself after three blinks, without the steering-wheel button.
 User, 2026-12-23: "please add a toggle in Driving Panel, allowing automatic lane change after 3 blinks. Right now, I have to
-confirm it by pressing steering button." Building starts after Director gate 1 and the user's go; deploying needs its own go.
+confirm it by pressing steering button." The user approved the build with its
+limits on 2026-12-23 ("yes, build the Auto Lane Change toggle"); deploying needs its own go.
+**Hard requirement (user, same message: "required by traffic law for at least three flashes before changing the lane"):** the automatic start is
+never earlier than the end of the third flash, 1.92 s after the first frame.
 
 **Base:** plugins `rebase/v1.0` f27e781 + docs, catpilot `rebase/v1.0` 5bb733aa46. Independent of the exit slowdown (no shared files).
 **Study:** `rebase_v10/auto_lc/` (`ext.py`, `study.py`; routes 5cb, 5e7, 5e9, 5eb, 5ed, 5ef, 5f0).
