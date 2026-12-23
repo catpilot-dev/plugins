@@ -45,9 +45,9 @@ Not changed: lateral control, lane-change length, blinker handling, the alert te
 
 ## Effect on the logged signals
 178 of 182 were confirmed anyway; without the button they start about 1.2 s later than now. 25 of the 178 were below 50 km/h and keep
-needing the button. Lane changes that did not run in the log and would start: 5e7 at 89 and 5eb at 75 km/h (no button), and 5cb +318 s,
-5ef +1539 s, 5f0 +428 s (button pressed, no change started). 5e9 +1556 s and 5ef +453 s started only after a second press and would start
-on the first signal.
+needing the button. Lane changes that did not run in the log and would start (seconds into the
+route): 5e7 +945 at 89 km/h and 5eb +862 at 75 (no button); 5cb +264, 5ef +1484, 5f0 +373 (button pressed, no change started). 5e9 +1323 and
+5ef +398 started only after a second press and would start on the first signal; 5ef +398 is at 50 km/h, right on the floor: either outcome is fine.
 
 ## Risks and limits
 - **Nothing checks the next lane.** The driver has about 1.9 s from the flick to cancel; once the change has started, only
@@ -72,13 +72,13 @@ on the first signal.
   each non-start listed with its reason; (c) toggle on with the logged buttons = no start that stock did not have, except the ones
   listed above.
 - [ ] **4 PM:** both suites, own replay, hook time per call (< 0.1 ms on the laptop), `DesireHelper()` with the real plugin set in a fresh process:
-  load time, memory, no logged exception. Render of the Driving panel.
+  load time and memory with and without the plugin set, no logged exception. Render of the Driving panel.
 - [ ] **5 Director gate 2, report, ask before deploy** (catpilot change: needs a reboot).
 
 ## After deploy
 1. **Parked, toggle off:** modeld runs, frame drops and model execution time as before, no `hooks:` exceptions in the log. Otherwise roll back.
-2. **Parked, ignition on:** count the flashes of one flick; flick, then cancel with the stalk, twice; read the log. The first cancel is
-   not tried at speed.
+2. **Parked, ignition on:** count the flashes of one flick; flick, then cancel with the stalk, twice; replay the log through
+   `AutoLaneChange`. A pattern the rules do not cover stops the road check until it is fixed. The first cancel is not tried at speed.
 3. **Road, clear lanes, >= 50 km/h:** 10 lane changes without the button, each starts about 2 s after the flick. One cancel with the stalk,
    one with the brake. Toggle off: a flick alone must not start a change.
 
