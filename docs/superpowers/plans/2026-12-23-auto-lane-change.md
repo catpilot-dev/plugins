@@ -82,7 +82,9 @@ not, the brake was on. 5e9 +1323 and
 - [ ] **5 Director gate 2, report, ask before deploy** (catpilot change: needs a reboot).
 
 ## After deploy
-1. **Parked, toggle off:** modeld runs, frame drops and model execution time as before, no `hooks:` exceptions in the log. Otherwise roll back.
+1. **Parked, toggle off:** modeld runs, frame drops and model execution time as before, `deviceState.memoryUsagePercent`
+   noted before and after (alert above 90), modeld's start time noted. Its log shows `registered hook 'desire.lane_change_confirm'` and neither
+   `Failed to load plugin` nor `hooks:` exceptions. Otherwise roll back.
 2. **Parked, ignition on:** flick, then cancel with the stalk, twice; replay the log through
    `AutoLaneChange`. A pattern the rules do not cover stops the road check until it is fixed. The first cancel is not tried at speed.
 3. **Road, clear lanes, >= 50 km/h:** 10 lane changes without the button, each starts about 2 s after the flick. One cancel with the stalk,
@@ -100,3 +102,5 @@ not, the brake was on. 5e9 +1323 and
 - Left open on purpose: if a change started with the button breaks off before the third flash has ended (never in 144 cases), the automatic
   start begins it again to the same side.
 - `plugins/tests/test_manifests_v1_0.py` needs the catpilot part: merge catpilot first.
+- `carstate.py` hides the first frame of a signal by two conditions (Active 0, Idle 1); either one is enough. `TestBlinkerDecoding` fails when both
+  are gone. It runs only with the catpilot interpreter.
