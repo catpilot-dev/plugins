@@ -51,7 +51,8 @@ Not changed: lateral control, lane-change length, blinker handling, the alert te
 ## Effect on the logged signals
 178 of 182 were confirmed anyway; without the button they start about 1.2 s later than now. 25 of the 178 were below 50 km/h and keep
 needing the button. Lane changes that did not run in the log and would start (seconds into the
-route): 5e7 +945 at 89 km/h and 5eb +862 at 75 (no button); 5cb +264, 5ef +1484, 5f0 +373 (button pressed, no change started). 5e9 +1323 and
+route): 5e7 +945 at 89 km/h and 5eb +862 at 75 (no button); 5cb +264, 5ef +1484 (button pressed, no change started); 5f0 +373 does
+not, the brake was on. 5e9 +1323 and
 5ef +398 started only after a second press and would start on the first signal; 5ef +398 is at 50 km/h, right on the floor: either outcome is fine.
 
 ## Risks and limits
@@ -89,3 +90,13 @@ route): 5e7 +945 at 89 km/h and 5eb +862 at 75 (no button); 5cb +264, 5ef +1484,
 
 **Turn the toggle off** if a change starts without a signal, to the wrong side, or after a cancel. Record `desire_helper.py` as patched in
 `REBASE_LEDGER_v1.0.md`.
+
+## As built (branch `auto-lane-change` in both repos, 2026-12-23)
+- Replay (`rebase_v10/auto_lc/replay.py`, real `DesireHelper` and plugin): toggle off = 0 frames different from stock; toggle on without the
+  buttons = 150 of 150 expected signals start once, to the right side, 1.98-2.04 s after the first CAN frame, no other start; the
+  other 55 did not start (below 50 km/h, brake, or steering control off when the signal began).
+- Cost in modeld, fresh process on the laptop, all plugins (`load_in_modeld.py`): 0.8 s once in `DesireHelper()`, +72 MB, one more open file, no
+  thread, nothing logged. Per update 19-22 us instead of 8, slowest of 20000 calls 0.34 ms. **To be measured on the C3 while parked.**
+- Left open on purpose: if a change started with the button breaks off before the third flash has ended (never in 144 cases), the automatic
+  start begins it again to the same side.
+- `plugins/tests/test_manifests_v1_0.py` needs the catpilot part: merge catpilot first.
