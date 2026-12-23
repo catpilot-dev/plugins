@@ -17,7 +17,8 @@ post-drive debugging.
 ## How it works
 
 - Hooked into `device.health_check`, which reports whether the logger
-  process is alive and how many bus topics it currently sees.
+  process is alive and how many bus topics it currently sees. A missing
+  process is a warning only onroad; offroad it is not meant to run.
 - Runs as its own background process, scanning for active plugin-bus topics,
   subscribing to all of them, and flushing the buffered messages to cereal
   5 times a second.
