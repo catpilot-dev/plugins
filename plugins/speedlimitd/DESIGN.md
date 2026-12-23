@@ -742,8 +742,6 @@ declare it, so it is not injected and slot 0 is free.
 | `wayRef` | matched OSM ref (e.g. `G2`) |
 | `roadName` | matched OSM road name |
 | `laneCount` | `lane_count_stable` (debounced) |
-| `laneWidth` | smoothed lane width (m) from the plugin-bus topic `lane_centering_state`; always 0, no current plugin publishes that topic |
-| `laneWidthClass` | road-class hint from lane width; always `''` for the same reason |
 | `curvatureCap` | snapped proactive curve cap (km/h, 0 = none) |
 | `safetyCapped` | a safety cap is the active/binding source |
 | `safetyCap` | lowest safety-class candidate, snapped (km/h, 0 = none), published even when a guessed limit is lower; bounds the lead override |
@@ -783,8 +781,7 @@ toggle), not a param.
 `speed_tables/*.toml` — `cn` (China, GB 5768), `de` (Germany, StVO), `au`
 (Australia). Selected by GPS `bbox` (`country_from_gps`); default is China. Each
 holds `urban`/`nonurban` road-class → `{multi, single}` limits, a
-`default_fallback` and the country `bbox`. `cn` also has a `lane_width_class` table (lane width →
-road-class vote), which has no effect today (see `laneWidth` above). Adding a country is a new TOML, no code change.
+`default_fallback` and the country `bbox`. Adding a country is a new TOML, no code change.
 
 Only `cn` is road-validated (Shanghai). `de` and `au` ship as reasonable
 table values but have never been driven — treat them as starting points, not
