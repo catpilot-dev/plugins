@@ -9,8 +9,8 @@ offline OSM tiles directly (`osm_query.OsmTileReader`). That tile reader is
 speedlimitd's **sole OSM source**: road identity, highway class and posted
 `maxspeed` all come from it, and no OSM data arrives over a cereal service.
 speedlimitd subscribes only to stock services: `modelV2`,
-`gpsLocationExternal`, `deviceMotion`, `carState` (the driver's set speed and the
-blinkers) and `deviceState` (the onroad session id for the persistent mode).
+`gpsLocationExternal`, `deviceMotion`, `carState` (the driver's set speed, the
+blinkers, the gas pedal and the speed) and `deviceState` (the onroad session id for the persistent mode).
 
 The governing constraint is **vision-only by default in China**: OSM
 *maxspeed* and OSM *geometry* are treated as unreliable there (roads stack in
@@ -28,6 +28,7 @@ fallback whenever OSM isn't fresh, plausible, or enabled.
 ```
 gpsLocationExternal ─► country auto-detect (bbox) ─► per-country speed table
                     └► OSM tile query (1 Hz) ─► wayRef / name / G|S class
+                                            └► ramp starts ahead, way under the car ─► exit rule ─► exit MAX, descent rate
 
 modelV2 ─► infer_lane_count ─► lane_count_stable ─► lane_count_limit ─┐
         ├► vision_speed_cap (≤2-lane narrow cap) ────────────────────┤
@@ -498,8 +499,29 @@ went from 59 to 50 km/h and the hardest braking from -2.00 to -1.41 m/s².
 `why` names what holds MAX down (`map`, `camera`, `ramp`) and afterwards what ended it (`passed`, `gas`,
 `other side`, `main road`, `done` = 20 s, `wide road`, `lanes back`, `time` = 5 s, `expressway`, `gap`).
 
+### In the daemon
+
+- `exit_context` runs with the 1 Hz tile query, once per new GPS fix and with that fix's bearing. A
+  query on a repeated fix is not a new one, so a GPS loss cannot count as two matches of the main road.
+- **On a ramp** = the way under the car is a `*_link` at most 15 m away (`ON_RAMP_M`).
+- A context older than 2 s (`EXIT_MAP_MAX_AGE_S`) starts neither step 1 nor step 2. In step 2 the last
+  match keeps counting: a GPS loss under a viaduct must not lift MAX on the ramp; the 20 s still end it.
+- The distance travelled integrates `carState.vEgo`; while the speed is not finite it goes on
+  with the last finite one, so step 1 still ends.
+- The rule sees what is published: `laneCount`, `osmHwType` and `roadLimit`, the last one before the exit
+  MAX is applied. It changes `maxKph`, `maxLabel` and `descent` only. `roadLimit`, `speedLimit` and
+  `safetyCap` never depend on it, and `safetyCapped` stays CURVE only.
+- **Exit side** = `_exit_blinker_is_left`, the same as for the same-name guard (right in LHD, left in RHD traffic).
+- It runs only in China (60 and 46 are Chinese ramp speeds; an unresolved country counts as another one)
+  and in speedlimitd mode; a switch to manual, or no new `carState` for 1 s, resets it. An exception
+  in the rule resets it as well (`exitWhy` = `error`) and leaves the normal MAX.
+
 The numbers were chosen in a simulation on the six routes; plan, variants and costs:
 `docs/superpowers/plans/2026-12-23-exit-slowdown.md`.
+
+**Known limits.** An exit that is neither signalled, nor on the map, nor narrowing is slowed no earlier than
+before. A ramp the map match misses ends step 1 at 60 m, and MAX goes up until the curve cap or the limit arrives.
+A match that returns to the main road on a real ramp lifts MAX to the road MAX, as before.
 
 ## Curve speed ownership on 1.0
 
@@ -795,8 +817,8 @@ The round sign is gone; the stock MAX box is the one speed block. `ui_overlay.py
   returns `set_speed_text` = `maxKph` in display units (km/h, or mph converted and
   rounded) when `speedLimitState` is fresh and `maxKph > 0`; otherwise the stock
   set speed shows. `maxKph == 0` means "use the manual value".
-- **Label.** `ui.render_overlay` (cruise set only) draws `maxLabel` (`OSM` / `VISION` / `CURVE` /
-  `MANUAL`) centred just under the box; in manual mode it reads `MANUAL` (or
+- **Label.** `ui.render_overlay` (cruise set only) draws `maxLabel` (`OSM` / `VISION` / `EXIT` /
+  `CURVE` / `MANUAL`) centred just under the box; in manual mode it reads `MANUAL` (or
   `CURVE` when a curve cap is the shown value).
 - **Longitudinal not active** (user decisions 2026-12-18). MAX means nothing unless
   DCC / openpilot is controlling speed, so the box carries no speedlimitd
@@ -840,7 +862,10 @@ declare it, so it is not injected and slot 0 is free.
 | `mode` | the same as a word: `speedlimitd` or `manual` |
 | `maxSeq` | +1 on every mode change (the card hook's acknowledgement) |
 | `maxKph`, `maxLabel` | what the screen shows and the planner targets, see [MAX rule](#max-rule-daemon) (0 / `MANUAL` = nothing to show) |
-| `roadLimit`, `roadLabel` | the road limit after the VISION hold, without offset or curve cap, and its label (`OSM` / `VISION`) |
+| `exitPhase` | the exit rule: 0 = none, 1 = easing on the main road, 2 = on the ramp (see [Slowing down for exits](#slowing-down-for-exits)) |
+| `exitWhy` | what holds it (`map`, `camera`, `ramp`), or what ended it last (`''` = nothing yet) |
+| `descent` | the peak rate (m/s²) at which the planner descends to a lower MAX: 0.5, or 0.8 at an exit |
+| `roadLimit`, `roadLabel` | the road limit after the VISION hold, without offset, exit MAX or curve cap, and its label (`OSM` / `VISION`) |
 | `nameGuard` | seconds of same-name guard left on a VISION drop (0 = not holding) |
 | `nameGuardRelease` | why the guard last let a drop through (shown for 5 s): `lane_change`, `name_change`, `empty_name`, `expiry` |
 | `curveCaps` | this daemon's curve caps are running (`CurveSpeedEnabled`); `planner.curve_speed_enabled` keys on it |
