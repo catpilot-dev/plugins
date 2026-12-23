@@ -235,6 +235,7 @@ class CarState(CarStateBase):
     can_gear = int(cp_PT.vl["TransmissionDataDisplay"]['ShiftLeverPosition'])
     ret.gearShifter = self.parse_gear_shifter(self.shifter_values.get(can_gear, None))
 
+    # Auto Lane Change counts on this: the first frame of a signal (Active 0, Idle 1) shows no blinker, 0.64 s of its three flashes
     blinker_on = cp_PT.vl["TurnSignals"]['TurnSignalActive'] != 0 and cp_PT.vl["TurnSignals"]['TurnSignalIdle'] == 0
     ret.leftBlinker = blinker_on and cp_PT.vl["TurnSignals"]['LeftTurn'] != 0
     ret.rightBlinker = blinker_on and cp_PT.vl["TurnSignals"]['RightTurn'] != 0

@@ -182,3 +182,50 @@ class TestBmwSpecific:
     from opendbc.car.fingerprints import FW_VERSIONS
     result = match_fw_to_car_fuzzy({}, 'WBAXX1C50BVM12345', FW_VERSIONS)
     assert result == set()
+
+
+# ============================================================
+# Turn signal: raw 0x1F6 frames -> DBC -> carState
+# ============================================================
+
+IDLE_LEFT, IDLE_RIGHT, LEFT, RIGHT, NONE = '91f2', 'a1f2', '91f1', 'a1f1', '80f0'  # as logged on the E90
+FLASH_TICKS = 64  # 0.64 s between two frames of a signal, in 10 ms card cycles
+
+
+class TestBlinkerDecoding:
+  """The three-flash minimum of Auto Lane Change is 0.64 s here (the first frame of a signal shows no blinker) plus
+  the 1.28 s in auto_lane_change.py: if that frame showed one, the change would start after two flashes. On the logged
+  frames TurnSignalActive and TurnSignalIdle each hide it alone; these tests fail when neither does."""
+
+  @pytest.fixture(params=BMW_PLATFORMS)
+  def feed(self, request):
+    """feed(tick, hex) -> carState after one 10 ms card cycle, with that 0x1F6 frame (None: no frame)."""
+    from opendbc.car.can_definitions import CanData
+    CarInterface = interfaces[request.param]
+    CP = CarInterface.get_params(request.param, {i: {} for i in range(7)}, [], alpha_long=False, is_release=False, docs=False)
+    CI = CarInterface(CP)
+    return lambda tick, frame: CI.update([(int((tick + 1) * 1e7), [CanData(0x1F6, bytes.fromhex(frame), 0)] if frame else [])])
+
+  def test_idle_first_frame_shows_no_blinker(self, feed):
+    want = [(IDLE_LEFT, (False, False)), (LEFT, (True, False)), (NONE, (False, False)),
+            (IDLE_RIGHT, (False, False)), (RIGHT, (False, True)), (NONE, (False, False))]
+    got = []
+    for i, (frame, _) in enumerate(want):
+      cs = feed(i * FLASH_TICKS, frame)
+      got.append((frame, (cs.leftBlinker, cs.rightBlinker)))
+    assert got == want
+
+  @pytest.mark.parametrize('idle,on', [(IDLE_LEFT, LEFT), (IDLE_RIGHT, RIGHT)], ids=['left', 'right'])
+  @pytest.mark.parametrize('phase', range(5))
+  def test_auto_lane_change_waits_for_the_end_of_the_third_flash(self, feed, idle, on, phase):
+    """A flick of five flashes; modeld samples carState every 5 cycles, at each possible phase."""
+    from auto_lane_change import AutoLaneChange
+    auto = AutoLaneChange()
+    frames = {0: idle, 5 * FLASH_TICKS: NONE} | {i * FLASH_TICKS: on for i in range(1, 5)}
+    starts = []
+    for tick in range(-20, 6 * FLASH_TICKS):  # 0 = the first frame of the flick
+      cs = feed(tick + 20, frames.get(tick))
+      if tick % 5 == phase and auto.update(True, cs.leftBlinker, cs.rightBlinker, 80 / 3.6, False, True):
+        starts.append(tick)
+    assert len(starts) == 1
+    assert 3 * FLASH_TICKS <= starts[0] <= 3 * FLASH_TICKS + 10, f'started {starts[0] / 100:.2f} s after the first flash began'
