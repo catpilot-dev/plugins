@@ -673,8 +673,7 @@ in the rlog.
 | `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive; a warning only while onroad (`deviceState.started`), since the process is `only_onroad` |
 
 The process itself (`speedlimitd`, `only_onroad`) is declared under
-`processes`. `ui_overlay.on_state_subscriptions` exists but is a no-op and is
-**not** registered in `plugin.json` (speedLimitState is on the plugin bus).
+`processes`. No cereal subscription hook is needed: speedLimitState is on the plugin bus.
 
 ## MAX block (UI)
 

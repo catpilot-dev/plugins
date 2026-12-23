@@ -889,11 +889,10 @@ class SpeedLimitMiddleware:
     # Messages buffered before _cmd_init_t are stale (from a previous session)
     try:
       from openpilot.selfdrive.plugins.plugin_bus import PluginSub
-      # speedlimit_cmd_car / _ui: toggle_confirm (BMW RESUME, legacy UI tap).
+      # speedlimit_cmd_car: toggle_confirm (BMW RESUME).
       # speedlimit_mode_cmd_car / _ui: set_mode (card hook, MAX-box tap). One
       # publisher process per topic, so each sender has its own.
-      self._cmd_sub = PluginSub(['speedlimit_cmd_car', 'speedlimit_cmd_ui',
-                                 'speedlimit_mode_cmd_car', 'speedlimit_mode_cmd_ui'])
+      self._cmd_sub = PluginSub(['speedlimit_cmd_car', 'speedlimit_mode_cmd_car', 'speedlimit_mode_cmd_ui'])
       self._cmd_init_t = time.monotonic()
     except ImportError:
       self._cmd_sub = None

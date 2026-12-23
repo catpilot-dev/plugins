@@ -4062,6 +4062,13 @@ class TestMaxBlock:
     p = self._tick(mw)
     assert p['maxKph'] == 80 and p['maxLabel'] == 'CURVE'
 
+  def test_subscribes_only_to_command_topics_with_a_publisher(self, sld):
+    plugin_sub = sys.modules['openpilot.selfdrive.plugins.plugin_bus'].PluginSub
+    plugin_sub.reset_mock()
+    sld.SpeedLimitMiddleware()
+    assert [c.args[0] for c in plugin_sub.call_args_list] == [
+      ['speedlimit_cmd_car', 'speedlimit_mode_cmd_car', 'speedlimit_mode_cmd_ui']]
+
   def test_set_mode_both_topics(self, sld, monkeypatch, tmp_path):
     mw = self._mw(sld, monkeypatch, tmp_path)
     self._tick(mw)
@@ -4103,7 +4110,7 @@ class TestMaxBlock:
     mw._cmd_sub.push('speedlimit_cmd_car', {'action': 'toggle_confirm'})
     p = self._tick(mw)
     assert p['mode'] == 'manual' and p['confirmed'] is False and p['maxSeq'] == 1
-    mw._cmd_sub.push('speedlimit_cmd_ui', {'action': 'toggle_confirm'})
+    mw._cmd_sub.push('speedlimit_cmd_car', {'action': 'toggle_confirm'})
     p = self._tick(mw, 1.5)
     assert p['mode'] == 'speedlimitd' and p['maxSeq'] == 2
 
