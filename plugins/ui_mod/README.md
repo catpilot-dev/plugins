@@ -49,6 +49,8 @@ The Driving panel is the default panel Settings opens to.
 
 <img src="../../docs/driving_panel.png" width="66%" alt="Settings → Driving panel: personality plus the plugin toggles" />
 
+*(Screenshot from an older version: Cruise Speed Memory, Lane Keeping and the Mapd/OSM row are gone.)*
+
 *The Driving panel on a recognized BMW — the car's emblem and fingerprint sit
 above the toggles.*
 

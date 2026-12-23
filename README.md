@@ -33,6 +33,8 @@ installed catpilot release.
 
 <img src="docs/plugins_panel.png" width="49%" alt="Settings → Plugins panel" /> <img src="docs/driving_panel.png" width="49%" alt="Settings → Driving panel" />
 
+*(The Driving panel screenshot is from an older version; its rows have changed since.)*
+
 - **Settings → Plugins** — one toggle per plugin.
 - Feature-level switches live in their own panels: for example, the
   **Driving** panel has the BMW steering toggles, and the **Software**
