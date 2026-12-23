@@ -5,6 +5,7 @@ import os
 import threading
 import time
 import urllib.request
+from brand_logo import logo_name
 from config import PLUGINS_REPO_DIR, PLUGINS_RUNTIME_DIR
 
 import raylib_nb as rl
@@ -94,7 +95,7 @@ class DriveStatsWidget(Widget):
 
     The home layout is built before openpilot 1.0's UI params thread has read CarParamsPersistent,
     so ui_state.CP is usually still None here: _maybe_load_vehicle retries from the render loop
-    until it is there. Nothing is drawn for an unknown brand or a missing asset.
+    until it is there. Which emblem: brand_logo.logo_name; nothing is drawn when there is none.
     """
     self._vehicle_tried_t = time.monotonic()
     try:
@@ -102,10 +103,10 @@ class DriveStatsWidget(Widget):
       CP = ui_state.CP
       if CP is not None:
         self._fingerprint = CP.carFingerprint
-        brand = getattr(CP, 'brand', '')
-        if brand and self._brand_texture is None:
-          emblem_path = os.path.join(EMBLEMS_DIR, f'{brand}.png')
-          if os.path.isfile(emblem_path):
+        if self._brand_texture is None:
+          logo = logo_name(CP, EMBLEMS_DIR)
+          if logo is not None:
+            emblem_path = os.path.join(EMBLEMS_DIR, f'{logo}.png')
             image = rl.load_image(emblem_path)
             rl.image_resize(image, EMBLEM_SIZE, EMBLEM_SIZE)
             texture = rl.load_texture_from_image(image)

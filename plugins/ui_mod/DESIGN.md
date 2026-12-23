@@ -51,6 +51,12 @@ installed/removed plugins appear). The rows, in order:
 A heading strip (brand icon + `CP.carFingerprint`) is drawn above the scroller
 when a car is fingerprinted.
 
+**Which logo** (`brand_logo.logo_name`, shared by this strip, the home emblem and the
+onroad emblem): the first `_`-separated token of `CP.carFingerprint` with a `.png` in the
+logo dir (`CHEVROLET_BOLT_EUV` -> chevrolet, `PSA_PEUGEOT_208` -> peugeot), else
+`CP.brand`, else none. Makes without artwork (Cadillac, GMC, Buick, Holden) get no logo
+rather than another make's.
+
 **Missing-tiles warning.** When the OSM toggle is on, `_osm_tiles_missing()`
 decides whether to insert an extra warning `ListItem` directly under it.
 Precise signal first: speedlimitd's persisted `OsmTilesMissing` param
@@ -95,9 +101,9 @@ ui_mod change. `hooks.py` registers the Driving and Plugins panels.
 
 - **`DriveStatsWidget`** (right column, `drive_stats.py`) — draws the brand
   emblem + model name, the **Last Drive** row, and the **Past 7 Days** row. The emblem is a plain logo
-  (`logos/emblems/<brand>.png`, drawn at 260 px; no click handler, no params). openpilot 1.0 builds the home layout
+  (`logos/emblems/<name>.png`, name from `brand_logo.logo_name`, drawn at 260 px; no click handler, no params). openpilot 1.0 builds the home layout
   before `ui_state.CP` has been read (a params thread starts with the first UI frame), so the widget retries the
-  CarParams lookup once a second from `_render` until it has the car; an unknown brand or a missing asset
+  CarParams lookup once a second from `_render` until it has the car; a car without a logo
   shows the model name only.
   Owns the shared `RouteMapRenderer` instance. Last-drive data is read from
   `.last_drive.json`, reloaded only when that file's mtime changes (i.e. after
@@ -228,6 +234,7 @@ ui_mod/
   hooks.py             # hook handlers (panels, home, tick, health)
   driving_panel.py     # DrivingLayout — Driving Settings panel + ui.vehicle_settings dispatch
   plugins_panel.py     # PluginsLayout — plugin enable/disable + updates
+  brand_logo.py        # logo_name — which logo file a car gets
   drive_stats.py       # DriveStatsWidget — home right column, COD stats
   drive_tracker.py     # DriveTracker — live drive-stats accumulator + COD POST
   route_map.py         # RouteMapRenderer — darkened OSM tiles + GPS trace

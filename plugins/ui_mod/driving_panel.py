@@ -10,6 +10,7 @@ Vehicle heading (brand icon + fingerprint) shown when a car is detected.
 """
 import os
 
+from brand_logo import logo_name
 from config import PLUGINS_RUNTIME_DIR, PLUGINS_REPO_DIR, MEDIA_DIR, read_plugin_param, write_plugin_param
 from openpilot.cereal import log
 import raylib_nb as rl
@@ -60,10 +61,10 @@ class DrivingLayout(Widget):
     self._fingerprint = ''
     self._font = gui_app.font(FontWeight.MEDIUM)
 
-  def _load_brand_icon(self, brand):
-    icon_path = os.path.join(LOGOS_DIR, f'{brand}.png')
-    if os.path.isfile(icon_path):
-      image = rl.load_image(icon_path)
+  def _load_brand_icon(self, CP):
+    logo = logo_name(CP, LOGOS_DIR)
+    if logo is not None:
+      image = rl.load_image(os.path.join(LOGOS_DIR, f'{logo}.png'))
       rl.image_resize(image, ICON_SIZE, ICON_SIZE)
       texture = rl.load_texture_from_image(image)
       rl.unload_image(image)
@@ -196,9 +197,8 @@ class DrivingLayout(Widget):
     CP = ui_state.CP
     if CP is not None:
       self._fingerprint = CP.carFingerprint
-      brand = getattr(CP, 'brand', '')
-      if brand and self._brand_texture is None:
-        self._brand_texture = self._load_brand_icon(brand)
+      if self._brand_texture is None:
+        self._brand_texture = self._load_brand_icon(CP)
       items = hooks.run('ui.vehicle_settings', items, CP)
 
     self._scroller = Scroller(items, line_separator=True, spacing=0)

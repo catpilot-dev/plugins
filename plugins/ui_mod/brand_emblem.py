@@ -6,7 +6,7 @@ openpilot 1.0 removed that button; the emblem is a plain overlay now: no taps, n
 
 The brand comes from ui_state.CP, which 1.0's UI params thread fills in after the first frames: until
 the car is known the lookup is retried every VEHICLE_RETRY_S (not every frame). The icon is loaded and
-resized once. A brand with no icon in logos/icons draws nothing.
+resized once. Which icon: brand_logo.logo_name. A car with no icon in logos/icons draws nothing.
 
 ALL imports MUST be lazy (inside functions, not module level) — hooks load during __init__
 mid-import, and module-level UI imports will crash.
@@ -30,12 +30,14 @@ def button_rect(content_rect):
   return (content_rect.x + content_rect.width - BORDER - BUTTON_SIZE, content_rect.y + BORDER, BUTTON_SIZE, BUTTON_SIZE)
 
 
-def _load_icon(rl, brand):
+def _load_icon(rl, CP):
+  from brand_logo import logo_name
   from config import PLUGINS_REPO_DIR
-  path = os.path.join(PLUGINS_REPO_DIR, 'logos', 'icons', f'{brand}.png')
-  if not os.path.isfile(path):
+  icons_dir = os.path.join(PLUGINS_REPO_DIR, 'logos', 'icons')
+  name = logo_name(CP, icons_dir)
+  if name is None:
     return None
-  image = rl.load_image(path)
+  image = rl.load_image(os.path.join(icons_dir, f'{name}.png'))
   scale = ICON_MAX / max(image.width, image.height)
   rl.image_resize(image, int(image.width * scale), int(image.height * scale))
   texture = rl.load_texture_from_image(image)
@@ -57,7 +59,7 @@ def _resolve(rl):
     return   # CarParams not there yet: ask again later
   _resolved = True
   try:
-    _texture = _load_icon(rl, brand)
+    _texture = _load_icon(rl, CP)
   except Exception:
     _texture = None
 

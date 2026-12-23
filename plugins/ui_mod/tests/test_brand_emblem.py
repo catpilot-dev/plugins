@@ -86,12 +86,13 @@ def stage(emblem, monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
   monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.ui.ui_state', ui_mod)
   monkeypatch.setitem(sys.modules, 'config', fake_config)
+  monkeypatch.syspath_prepend(_DIR)   # the registry puts the plugin's dir on sys.path
   monkeypatch.setitem(sys.modules, 'raylib_nb', state.rl)
   monkeypatch.setattr(emblem.time, 'monotonic', lambda: clock.t)
   state.content = FakeRl.Rectangle(30, 30, 1780, 1020)
 
-  def set_car(brand):
-    state.ui_state.CP = types.SimpleNamespace(brand=brand)
+  def set_car(brand, fingerprint=''):
+    state.ui_state.CP = types.SimpleNamespace(brand=brand, carFingerprint=fingerprint)
 
   state.set_car = set_car
   state.draw = lambda: emblem.on_render_overlay(None, state.content)
@@ -126,6 +127,12 @@ class TestDrawing:
     stage.draw()
     assert stage.rl.resizes == [(168, 112)]   # 300x200 into 168
     assert stage.rl.loaded_images == [str(stage.icons / 'bmw.png')]
+
+  def test_a_make_with_its_own_icon_gets_it(self, emblem, stage):
+    (stage.icons / 'chevrolet.png').write_bytes(b'png')
+    stage.set_car('gm', 'CHEVROLET_BOLT_EUV')
+    stage.draw()
+    assert stage.rl.loaded_images == [str(stage.icons / 'chevrolet.png')]
 
   def test_returns_default_unchanged(self, emblem, stage):
     stage.set_car('bmw')
