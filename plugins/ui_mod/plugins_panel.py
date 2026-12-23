@@ -19,7 +19,6 @@ from openpilot.system.ui.widgets.scroller_tici import Scroller
 PLUGINS_DIR = PLUGINS_RUNTIME_DIR
 PLUGINS_REPO = PLUGINS_REPO_DIR
 BUILD_HASH_FILE = '/tmp/plugin_build_hash'
-IS_C3 = os.path.exists('/TICI')
 
 # Essential plugins — always enforced (non-toggleable)
 ESSENTIAL_PLUGINS = {'bus_logger'}
@@ -30,6 +29,15 @@ SORT_ORDER = {
   'bmw_e9x_e8x': 0,
   'speedlimitd': 10, 'bus_logger': 11, 'c3_compat': 13,
 }
+
+
+def _device_type():
+  """tici, tizi or mici, as catpilot's check_compatibility sees it; None when it cannot be read."""
+  try:
+    from openpilot.common.hardware import HARDWARE
+    return HARDWARE.get_device_type()
+  except Exception:
+    return None
 
 
 class _PluginEntry:
@@ -74,6 +82,7 @@ class PluginsLayout(Widget):
       return []
 
     entries = []
+    device_type = _device_type()
     for name in sorted(os.listdir(PLUGINS_DIR)):
       plugin_dir = os.path.join(PLUGINS_DIR, name)
       if not os.path.isdir(plugin_dir):
@@ -93,10 +102,8 @@ class PluginsLayout(Widget):
 
       # Device filter
       device_filter = manifest.get('device_filter')
-      if device_filter:
-        device_type = 'tici' if IS_C3 else 'unknown'
-        if device_type not in device_filter:
-          continue
+      if device_filter and device_type is not None and device_type not in device_filter:
+        continue
 
       enforced = name in ESSENTIAL_PLUGINS or os.path.exists(os.path.join(plugin_dir, '.enforced'))
       disabled = not enforced and os.path.exists(os.path.join(plugin_dir, '.disabled'))

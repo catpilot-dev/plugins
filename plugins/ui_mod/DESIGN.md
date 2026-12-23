@@ -72,7 +72,9 @@ regardless of tile state.
 
 `PluginsLayout` scans `PLUGINS_RUNTIME_DIR` for `plugin.json` manifests and
 renders one toggle per plugin (skipping `panel: false` and device-filtered
-plugins). Enable/disable is a `.disabled` marker file in the plugin's runtime
+plugins; the device type is `HARDWARE.get_device_type()`, as in catpilot's
+`check_compatibility`, and nothing is filtered if it cannot be read).
+Enable/disable is a `.disabled` marker file in the plugin's runtime
 dir; toggling one prompts a reboot (the plugin builder re-runs on next boot).
 Plugins in `ESSENTIAL_PLUGINS` or carrying a `.enforced` marker render as
 locked-on. A top **Plugin Updates** button runs `git fetch` / `rev-list`
