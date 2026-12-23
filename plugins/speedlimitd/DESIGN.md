@@ -458,6 +458,49 @@ Only a ramp's **start point, road class and name** are used, never its curve sha
 are unreliable here (user rule 2026-07-28), curves stay with the camera. A ramp that starts in the
 next tile (0.25° grid) is not seen.
 
+### The rule: `exit_slow.ExitSlow`
+
+**Why (2026-12-23, routes 5cb, 5e7, 5e9, 5eb, 5ef, 5f0, 197 min).** Without it the ramp limit reaches
+MAX a median 7.5 s after the driver signals (same-name guard, expressway hold, 3 s VISION hold), then
+MAX falls at 0.5 m/s² and the car follows about 3 s behind; the model sees a ramp curve late as well
+(5f0, S20 exit: first curve cap 63 m before the curve at 80 km/h, braked at 2.0 m/s²). The driver
+does not signal when he only passes an exit, so an exit-side blinker near a ramp is the
+earliest sign. In a closed-loop simulation on 19 logged exits the median speed at the ramp's first curve
+went from 59 to 50 km/h and the hardest braking from -2.00 to -1.41 m/s².
+
+`ExitSlow` is pure (the clock is passed in) and returns an exit MAX (0 = none) and a descent rate.
+
+| Step | Starts | Holds | Ends |
+|---|---|---|---|
+| 1, by map | exit-side blinker, ≥ 50 km/h, no gas, not on a ramp, a ramp start -25..300 m ahead within 10 m sideways | MAX 60, 0.5 m/s² | 60 m past the ramp start, gas, other-side blinker |
+| 1, by camera | the published lane count falls from ≥ 3 to ≤ 2 within 7 s of the last exit-side blinker tick; same speed, gas and ramp conditions; `osmHwType` not `motorway` | MAX 60, 0.5 m/s² | lanes ≥ 3 again, 5 s, gas, other-side blinker, `motorway` |
+| 2, on the ramp | from step 1 by map only: matched on a ramp, no more than 30 m before its start | MAX 46 with ≤ 2 lanes, else 60; 0.8 m/s² | main road matched again, 20 s, 3 s off the ramp with ≥ 3 lanes, other-side blinker |
+
+- **Step 1 only eases.** 60 km/h at the ordinary comfort rate is what a wrong guess may cost: a lane
+  change to the exit side within 300 m before a ramp looks the same as an exit (5ef: 89 -> 63 km/h,
+  3.5 s lost). Accepted by the user.
+- **The camera start** covers exits the map does not know. Alone it is right for about 14 of 30 signals,
+  so it never leads to step 2, and 5 s is enough for the normal road limit to follow (3 s hold). It
+  is off on expressways, where the camera undercounts lanes (route 534).
+- **Main road matched again:** two map queries in a row whose way is not a link and has the name the main
+  road had when step 1 started. It goes back to step 1, or ends when the ramp start is
+  60 m behind. It does not depend on the lane count: where the map takes a through road for a ramp (五洲大道 at
+  X610, `trunk_link` for 9 s) the camera may read 2 lanes all the way. A main road without a name, or
+  whose name changes there, leaves only the other three ends.
+- **Gas** ends step 1 until a new signal (blinker off for more than 1.5 s); a blinker still held does not start it
+  again. In step 2 gas only suspends, as everywhere else (planner_hook).
+- **Hazard lights** (both sides) are no signal of either side.
+- **Firm descent.** A drop of the normal road limit within 10 s after an exit-side signal descends at 0.8 instead of
+  0.5 m/s² for 20 s, or until the limit is above what it dropped to. *When* it drops is not changed.
+- **Clock.** A gap of more than 3 s between updates, or a clock that goes back, forgets
+  everything, old signals included. A speed that is not finite starts nothing.
+
+`why` names what holds MAX down (`map`, `camera`, `ramp`) and afterwards what ended it (`passed`, `gas`,
+`other side`, `main road`, `done` = 20 s, `wide road`, `lanes back`, `time` = 5 s, `expressway`, `gap`).
+
+The numbers were chosen in a simulation on the six routes; plan, variants and costs:
+`docs/superpowers/plans/2026-12-23-exit-slowdown.md`.
+
 ## Curve speed ownership on 1.0
 
 openpilot 1.0 added `CurveSpeed` to the e2e candidate (-0.5 m/s² at a_y >= 2.8 within
