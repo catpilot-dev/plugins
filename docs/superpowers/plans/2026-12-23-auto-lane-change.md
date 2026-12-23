@@ -12,7 +12,9 @@ confirm it by pressing steering button." Building starts after Director gate 1 a
   `steeringPressed` + signed `steeringTorque`, `bmw/carstate.py`) -> `laneChangeStarting`.
 - Blink timing on the CAN bus (0x1F6, 205 signals): one frame per blink period of 0.64 s. The first frame still has the "idle" bit set, so
   `carState` shows the blinker **0.65 s after** the first frame. A flick is 5 frames, over 3.1 s after the first one (192 of 205); a held
-  signal goes on longer. The two cannot be told apart earlier. How many flashes the lamps show is for the user to count.
+  signal goes on longer. The two cannot be told apart earlier. The user has coded the car to 5 flashes per flick
+  (2026-12-23), so one frame = one flash and the trigger is the end of the third flash. With the usual coding of 3 flashes the signal would end
+  about when the trigger comes: on such a car the feature may not start.
 - 182 signals with steering control on at >= 32 km/h: the button was pressed in 178, a median 0.1 s after the blinker came on, never
   later than 1.9 s. Not pressed: 4 (two at 43 km/h, one at 75, one at 89).
 - **The E90 has no blind-spot sensor.** openpilot's blind-spot check never sees anything on this car, today and with this change.
@@ -77,7 +79,7 @@ route): 5e7 +945 at 89 km/h and 5eb +862 at 75 (no button); 5cb +264, 5ef +1484,
 
 ## After deploy
 1. **Parked, toggle off:** modeld runs, frame drops and model execution time as before, no `hooks:` exceptions in the log. Otherwise roll back.
-2. **Parked, ignition on:** count the flashes of one flick; flick, then cancel with the stalk, twice; replay the log through
+2. **Parked, ignition on:** flick, then cancel with the stalk, twice; replay the log through
    `AutoLaneChange`. A pattern the rules do not cover stops the road check until it is fixed. The first cancel is not tried at speed.
 3. **Road, clear lanes, >= 50 km/h:** 10 lane changes without the button, each starts about 2 s after the flick. One cancel with the stalk,
    one with the brake. Toggle off: a flick alone must not start a change.
