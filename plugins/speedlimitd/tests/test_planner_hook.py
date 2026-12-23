@@ -1747,6 +1747,104 @@ class TestNoStepWhenTheTargetDrops:
     assert out == pytest.approx(95 / 3.6, abs=1e-6)
 
 
+class TestPublishedDescentRate:
+  """Exit slowdown (2026-12-23): the daemon publishes `descent`, 0.5 or 0.8 m/s2. The hook clamps it to
+  0.5..0.8 and falls back to 0.5 whenever it cannot trust it."""
+  _sm = TestCeilingInOnVCruise._sm
+  _clock = TestCeilingInOnVCruise._clock
+  _t = TestNoStepWhenTheTargetDrops._t
+
+  def _state(self, limit, label='EXIT', **kw):
+    d = mk_state(limit, label=label)
+    d.update(kw)
+    return d
+
+  def _descend(self, ph, clk, n=200, **kw):
+    """MAX 88 -> 46 with the car at 88, set speed seeded at MAX. Returns the output per tick (m/s)."""
+    ph._heartbeat_on = True
+    ph._sl_data = self._state(80)
+    self._t(ph, clk, 88, 88, n=5)
+    ph._sl_data = self._state(40, **kw)
+    return self._t(ph, clk, 46, 88, n=n)
+
+  @staticmethod
+  def _steepest(outs):
+    return max((a - b) / DT for a, b in zip(outs, outs[1:]))
+
+  @pytest.mark.parametrize('descent,rate', [
+    (0.8, 0.8), (0.5, 0.5), (0.65, 0.65), (5.0, 0.8), (0.0, 0.5), (-1.0, 0.5), (1, 0.8),
+    (None, 0.5), (float('nan'), 0.5), (float('inf'), 0.5), (float('-inf'), 0.5), ('0.8', 0.5), (True, 0.5), ([0.8], 0.5)])
+  def test_clamp_and_fallback(self, ph, monkeypatch, descent, rate):
+    outs = self._descend(ph, self._clock(ph, monkeypatch), descent=descent)
+    assert self._steepest(outs) == pytest.approx(rate, abs=1e-6)
+
+  def test_an_older_daemon_without_the_field(self, ph, monkeypatch):
+    assert self._steepest(self._descend(ph, self._clock(ph, monkeypatch))) == pytest.approx(0.5, abs=1e-6)
+
+  def test_the_firm_descent_keeps_the_jerk_limit_and_lands_softly(self, ph, monkeypatch):
+    outs = self._descend(ph, self._clock(ph, monkeypatch), n=700, descent=0.8)
+    slopes = [(b - a) / DT for a, b in zip([88 / 3.6] + outs, outs)]
+    assert all(s <= 1e-9 for s in slopes)
+    assert max(abs(b - a) for a, b in zip(slopes, slopes[1:])) <= ph.CEIL_J_DOWN * DT * 1.6      # 1.6: the discrete landing, as at 0.5
+    assert outs[-1] == pytest.approx(46 / 3.6, abs=1e-6)
+
+  @pytest.mark.parametrize('loss', ['heartbeat', 'stale'])
+  def test_heartbeat_loss_and_stale_state_fall_back(self, ph, monkeypatch, loss):
+    """Descending at 0.8 with the output above the seeded set speed; then nobody vouches any more."""
+    clk = self._clock(ph, monkeypatch)
+    outs = self._descend(ph, clk, n=100, descent=0.8)
+    assert outs[-1] > 60 / 3.6 and (outs[-2] - outs[-1]) / DT == pytest.approx(0.8, abs=1e-6)
+    v = outs[-1] * 3.6
+    if loss == 'heartbeat':
+      ph._heartbeat_on, ph._alive_data, ph._alive_t = False, None, None
+    else:
+      ph._refresh = False
+      ph._sl_data_t = clk['t'] - 5.0
+    after = self._t(ph, clk, 46, v, n=600)
+    assert self._steepest([outs[-1]] + after) <= 0.5 + 1e-6
+    assert after[-1] == pytest.approx(46 / 3.6, abs=1e-6)
+
+  def test_no_data_and_manual_do_not_use_an_old_rate(self, ph, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    outs = self._descend(ph, clk, n=100, descent=0.8)
+    ph._sl_data = {'descent': 0.8}                         # no MAX fields: as if speedlimitd were off
+    after = self._t(ph, clk, 46, outs[-1] * 3.6, n=200)
+    assert self._steepest([outs[-1]] + after) <= 0.5 + 1e-6
+
+  def test_without_a_heartbeat_from_the_start_it_is_gentle(self, ph, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    ph._sl_data = self._state(80)
+    self._t(ph, clk, 100, 88, n=5)
+    ph._sl_data = self._state(40, descent=0.8)
+    assert self._steepest(self._t(ph, clk, 100, 88, n=200)) == pytest.approx(0.5, abs=1e-6)
+
+  def test_back_to_gentle_in_the_middle_never_steepens_and_never_stops(self, ph, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    outs = self._descend(ph, clk, n=80, descent=0.8)
+    ph._sl_data = self._state(40, descent=0.5)
+    after = self._t(ph, clk, 46, 88, n=100)
+    slopes = [(a - b) / DT for a, b in zip([outs[-1]] + after, after)]
+    assert max(slopes) <= 0.8 + 1e-6 and max(slopes[12:]) <= 0.5 + 1e-6
+    assert min(slopes) >= 0.5 - 1e-6
+
+  def test_a_curve_cap_is_still_immediate(self, ph, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    self._descend(ph, clk, n=40, descent=0.8)
+    ph._sl_data = mk_state(50, source=4, safety=True, cap=50)
+    assert self._t(ph, clk, 50, 80)[0] == pytest.approx(50 / 3.6, abs=1e-6)
+
+  def test_a_lead_never_overrides_exit(self, ph, monkeypatch):
+    clk = self._clock(ph, monkeypatch)
+    ph._heartbeat_on = True
+    lead = self._sm(lead_present=True, lead_vLead=100 / 3.6)
+    ph._sl_data = self._state(40, 'VISION')
+    assert self._t(ph, clk, 46, 46, sm=lead, n=40)[-1] == pytest.approx(100 / 3.6)
+    ph._sl_data = self._state(40, 'EXIT')
+    ph._reset_all()
+    ph._gd_ms, ph._prev_out_ms = None, None
+    assert self._t(ph, clk, 46, 46, sm=lead, n=40)[-1] == pytest.approx(46 / 3.6)
+
+
 ph_A_DOWN = 0.5
 
 

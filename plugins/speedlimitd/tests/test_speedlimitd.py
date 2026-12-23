@@ -3954,7 +3954,8 @@ class TestNoMapdConsumers:
   # Added since: curveCaps (openpilot 1.0 Curve Speed toggle confirmation); the MAX block
   # fields (roadLimit/roadLabel after the VISION hold, maxKph/maxLabel, mode, maxSeq).
   ADDED_KEYS = frozenset({'curveCaps', 'roadLimit', 'roadLabel', 'maxKph', 'maxLabel',
-                          'mode', 'maxSeq', 'nameGuard', 'nameGuardRelease'})
+                          'mode', 'maxSeq', 'nameGuard', 'nameGuardRelease',
+                          'exitPhase', 'exitWhy', 'descent'})
   BASELINE_KEYS = REMAINING_KEYS | REMOVED_KEYS | LANE_WIDTH_KEYS
 
   def test_never_subscribes_mapd_services_even_when_present(self, sld):

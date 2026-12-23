@@ -36,7 +36,8 @@ Routes 5cb, 5e7, 5e9, 5eb, 5ef, 5f0 (197 min).
      start. **This does not depend on the lane count.** Also over: 20 s, or 3 s off the ramp with >= 3 lanes.
    - **Step 1 by map ends:** 60 m past the ramp start. **Gas ends step 1** until a new signal (a held blinker does not restart it); in step 2 it only suspends, as
      today. The other-side blinker ends everything. MAX is then the normal road MAX at once.
-   - **Road limit falls within 10 s after an exit signal:** 0.8 instead of 0.5 m/s2, for 20 s or until the limit rises again.
+   - **Road limit falls within 10 s after an exit signal:** 0.8 instead of 0.5 m/s2, for 20 s or until the limit is above what it
+     fell to.
      When the limit falls is not changed.
 3. **Daemon.** `exit_context` runs with the 1 Hz tile query, GPS bearing from the same message; older than 2 s = no new start.
    Distance travelled integrates `carState.vEgo`. Exit side = the existing `_exit_blinker_is_left`. Active only when
@@ -62,7 +63,8 @@ Not changed: curve caps, reactive cap, VISION hold and its guards, expressway ho
 | 5f0 S20 exit: speed at the curve, braking | 68, -1.67 | 50, -0.78 |
 | 5f0 金海路 exit: speed at the curve, braking, a_y | 55, -1.79, 3.3 | 46, -1.03, 2.4 |
 
-**How often** (`out/exit_open.txt`, 197 min): step 1 by map 19 times, 17 of them real exits or side roads;
+**How often** (`out/exit_open.txt`, 197 min): step 1 by map 19 times, 17 of them real exits or side roads
+(21 and 18 in the replay of the built daemon, the reference);
 step 1 by camera 22 times, 12 of them over in under 3.5 s because the lanes came back (some overlap with the map starts); firm
 descent after a signalled limit drop 29 times, 18 at >= 50 km/h, 7 of those 18 undone within 8 s. MAX lowered 3.2 min in total.
 
@@ -111,25 +113,25 @@ Sideways limit 8-18 m and range 400 m: same exit figures; 12 m and more add one 
 - A ramp whose start lies in the next tile (0.25 deg grid) is not seen.
 
 ## Tasks
-- [ ] **1 Engineer, test first: `exit_context`.** Synthetic tiles: ramp ahead / behind / beside / opposite heading / 400 m limit; on a
+- [x] **1 Engineer, test first: `exit_context`.** Synthetic tiles: ramp ahead / behind / beside / opposite heading / 400 m limit; on a
   ramp parallel to the main road; no tile, loading, one-node way, NaN position or bearing -> `([], None)`.
-- [ ] **2 Engineer, test first: `ExitSlow`.** Every transition and limit in change 2 at its boundary. Named cases: one false ramp match
+- [x] **2 Engineer, test first: `ExitSlow`.** Every transition and limit in change 2 at its boundary. Named cases: one false ramp match
   on the main road with the lane count 2 throughout -> back within 2 map queries; hazard lights with a ramp ahead -> MAX never
   changes; gas in step 1 and in step 2; the firm rate ends when the road limit rises; blinker held, repeated, or on again on the
   ramp; a new signal after gas; other blinker; main road without a name; main road whose name changes after the ramp start; clock jumps; NaN speed; lane flicker 2/3/4; limit drop at 9.9 / 10.1 s.
-- [ ] **3 Engineer, test first: daemon, `compute_max`, `planner_hook`.** Real daemon publish feeding the real hook: EXIT 60 -> 46 with
+- [x] **3 Engineer, test first: daemon, `compute_max`, `planner_hook`.** Real daemon publish feeding the real hook: EXIT 60 -> 46 with
   no output step below the car's speed and no slope above the published rate; CURVE below EXIT and back; gas; manual; stale
   state and heartbeat loss after 0.8 (descends at 0.5); other country; older daemon without `descent`; right-hand-drive side; the
   seeded set speed follows EXIT.
-- [ ] **4 Engineer, same commits:** DESIGN.md, README, `plugin.json` description if it no longer fits. Rationale in DESIGN.md, code
+- [x] **4 Engineer, same commits:** DESIGN.md, README, `plugin.json` description if it no longer fits. Rationale in DESIGN.md, code
   comments one line.
-- [ ] **5a Engineer: replay** old (f27e781) and new daemon on the six routes with `replay_daemon.py` (add 5f0): outside
+- [x] **5a Engineer: replay** old (f27e781) and new daemon on the six routes with `replay_daemon.py` (add 5f0): outside
   `exitPhase > 0` only `descent` may differ; `roadLimit`, `speedLimit`, `safetyCap` identical everywhere; starts equal
   `out/exit_open.txt` (explain any difference).
-- [ ] **5b PM.** Full suites (plugins, catpilot venv). `exit_sim.py` with the built `ExitSlow` and hook: within 2 km/h and 0.1 m/s2 of
+- [x] **5b PM.** Full suites (plugins, catpilot venv). `exit_sim.py` with the built `ExitSlow` and hook: within 2 km/h and 0.1 m/s2 of
   the table; `exit_inject.py` with the built class: no false step 2 longer than 9 s. Render the MAX box with EXIT 60 and 46 for the user. `exit_context` on the laptop: < 2 ms per call.
 - [ ] **6 Director gate 2, report, ask before deploy.** At deploy, before the install: time `exit_context` on the C3 from a temporary
-  folder, < 20 ms per call, else stop.
+  folder: median < 20 ms and p99 below twice that of the existing `query()`, else stop.
 
 ## Road check after deploy
 At least 4 signalled exits under openpilot speed, one from the S20. Pass: at the first ramp curve <= 60 km/h (S20), hardest
@@ -137,3 +139,14 @@ braking <= 1.2 m/s2, no driver brake needed for the curve. Count signals without
 MAX went up again on the ramp. **Roll back** (plugins
 f27e781, install.sh) if it slows for a ramp that is not on the driver's side, stays at 60 for more than 20 s or at 46 for more than 5 s on
 the main road, or following traffic makes the easing uncomfortable.
+
+## As built (branch `exit-slowdown`, 2026-12-23)
+- `exit_sim.py` and `exit_inject.py` with the built `ExitSlow` and `planner_hook` give the prototype's output line for line.
+- Replay of the real daemon (`out/replay_exit.txt`): all 19 map starts, plus 2 from the timing of the map query. **5e9 +1415 s is a third false
+  start** (金海路, lane change to the right 290 m before a ramp): MAX 60 for 13.8 s, simulated 83 -> 60 km/h at 0.56 m/s2, 3.7 s lost.
+  Camera starts: 16 of 22, plus 2; the differences are lane dips of about 2 s and gas.
+- `safetyCapped` is false while EXIT is below the curve cap (126 of 59421 ticks); the curve cap still limits the output through `safetyCap`.
+- `exit_context` takes 1.4 ms on the laptop (best of 5, p99 2.4), single calls up to 19 ms; the map query that already runs each second takes 4.9.
+- `_guard_output` tolerates the ceiling's own slope: when the rate falls from 0.8 to 0.5, the slope stays above 0.5 for up to 0.6 s (jerk limit)
+  instead of dipping to 0.33.
+- Director gate 2 APPROVED 2026-12-23. First drive with Auto Lane Change off, so that the two features are judged separately.

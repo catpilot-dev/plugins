@@ -30,6 +30,12 @@ It works out the limit from what it can see and what it knows about the road:
   faster safeguard reacts to how hard the car is actually cornering and tightens
   the cap if a curve turns out sharper than it looked.
 
+- **Exits (China).** When you signal towards the exit side at 50 km/h or more and a ramp starts within 300 m, or the
+  road narrows to two lanes, MAX eases to 60 and the car starts slowing on the main road. On the ramp it goes
+  on to 46 where the ramp has one or two lanes. If you do not take the exit, MAX returns to the road's limit shortly
+  after the ramp, or at once when you signal the other way or, before the ramp, press the gas. A lane change towards the exit side just
+  before a ramp looks the same and slows the car too. Hazard lights are ignored.
+
 Whatever these sources suggest, the car always obeys the **lowest** of them.
 
 ## What it will and won't do
@@ -44,10 +50,10 @@ Whatever these sources suggest, the car always obeys the **lowest** of them.
   guessed *drop* is also ignored while the road name has not changed (a lane-count misread at a junction
   or on faded markings), for at most 15 seconds; a new road name, an unnamed road, the exit-side blinker (right in left-hand-drive traffic, left in right-hand-drive; a signal within
   3 seconds of the drop, which usually means an exit or ramp), rises and map limits are not delayed. When MAX drops,
-  the car eases down gently (about 0.5 m/s²) rather than braking hard. Curve
+  the car eases down gently (about 0.5 m/s², 0.8 on a ramp or after an exit signal) rather than braking hard. Curve
   limits are shown as MAX with the **CURVE** label in both modes; on the way into a curve
   the number counts down in steps of 1 km/h.
-- **A faster car ahead.** With an OSM (map) limit or in manual mode, MAX is a hard
+- **A faster car ahead.** With an OSM (map) limit, at an exit or in manual mode, MAX is a hard
   limit. With a VISION (guessed) limit, if the car ahead is clearly faster, the
   guess is probably too low, so your car may follow it above MAX, never faster
   than that car's last speed and never above a curve or safety limit.
@@ -90,6 +96,7 @@ The small white label under the MAX box names where the number came from:
 - **VISION** — worked out by speedlimitd itself, from the lane count the camera
   sees or from the map saying you are on a G/S expressway. This is the normal
   label on ordinary roads.
+- **EXIT** — you signalled for an exit, or are on its ramp: 60, then 46.
 - **CURVE** — a curve or cornering safety cap is lower than MAX would otherwise be.
 - **MANUAL** — you are in manual mode; the number is your own set speed.
 

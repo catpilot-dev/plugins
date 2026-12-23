@@ -31,12 +31,14 @@ import tomllib
 import openpilot.cereal.messaging as messaging
 from openpilot.common.realtime import Ratekeeper
 
-# max_rule is a sibling module: bare name on the device (plugin dir on sys.path),
-# package form in the dev/test layout.
+# max_rule and exit_slow are sibling modules: bare names on the device (plugin dir on
+# sys.path), package form in the dev/test layout.
 try:
+  from exit_slow import DESCENT_GENTLE, MAX_GAP_S, ExitSlow
   from max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, NAME_GUARD_S, VISION_HOLD_S, VisionHold,
                         compute_max, round_half_up)
 except ImportError:
+  from plugins.speedlimitd.exit_slow import DESCENT_GENTLE, MAX_GAP_S, ExitSlow
   from plugins.speedlimitd.max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, NAME_GUARD_S, VISION_HOLD_S,
                                             VisionHold, compute_max, round_half_up)
 
@@ -44,6 +46,11 @@ except ImportError:
 # a daemon restart mid-drive keeps manual; a new session starts in speedlimitd.
 SESSION_MODE_PATH = '/data/plugins-runtime/speedlimitd/data/SessionMode'
 RHD_REFRESH_S = 30.0    # IsRhdDetected is re-read this often (never per tick)
+# Slowing down for exits (exit_slow.py; DESIGN.md "Slowing down for exits")
+EXIT_COUNTRY = 'cn'             # 60 / 46 are Chinese ramp speeds
+ON_RAMP_M = 15.0                # a *_link way at most this far away is the one under the car
+EXIT_MAP_MAX_AGE_S = 2.0        # the map context of an older fix starts nothing
+EXIT_CAR_STATE_MAX_AGE_S = 1.0  # without a newer carState there is no blinker and no speed
 SESSION_GRACE_S = 3.0   # wait this long for deviceState before defaulting to speedlimitd
 
 # Load speed tables from per-country TOML files
@@ -890,6 +897,19 @@ class SpeedLimitMiddleware:
     self._gps_lat: float = 0.0
     self._gps_lon: float = 0.0
     self._gps_valid: bool = False
+    self._gps_bearing: float = math.nan
+    self._gps_t: float = -1e9            # monotonic time of the last valid fix
+
+    # Slowing down for exits: the rule, the map context of the last fix queried, and the distance travelled
+    self._exit = ExitSlow()
+    self._exit_ramps: list = []
+    self._exit_way = None                # (highway class, name or ref, distance_m)
+    self._exit_fix_t: float = -1e9       # time of the fix the context belongs to
+    self._exit_sample: int = 0           # number of context queries
+    self._exit_pos_m: float = 0.0
+    self._exit_v: float = 0.0            # last finite speed (m/s)
+    self._exit_t = None                  # last tick
+    self._car_state_t: float = -1e9
 
     # Mode state: confirmed == speedlimitd mode, not confirmed == manual. Starts
     # in speedlimitd each onroad session; a daemon restart mid-session restores
@@ -968,6 +988,35 @@ class SpeedLimitMiddleware:
       self._rhd_t = now
       self._rhd = self._read_rhd_param() is True
     return self._rhd
+
+  def _query_exit_context(self):
+    """Ramps ahead and the way under the car, once per new fix; nothing known on any error."""
+    if self.country != EXIT_COUNTRY or self._gps_t == self._exit_fix_t:
+      return
+    self._exit_fix_t = self._gps_t
+    self._exit_sample += 1
+    try:
+      self._exit_ramps, self._exit_way = self._osm.exit_context(self._gps_lat, self._gps_lon, self._gps_bearing)
+    except Exception:
+      self._exit_ramps, self._exit_way = [], None
+
+  def _update_exit(self, now: float, exit_side: bool, other_side: bool, gas: bool, road_limit: int) -> tuple[int, float]:
+    """(exit MAX in km/h, descent rate) of this tick; (0, gentle) wherever the rule does not apply."""
+    dt = min(max(now - self._exit_t, 0.0), MAX_GAP_S) if self._exit_t is not None else 0.0
+    self._exit_t = now
+    if math.isfinite(self._v_ego):
+      self._exit_v = self._v_ego
+    self._exit_pos_m += self._exit_v * dt
+    if self.country != EXIT_COUNTRY or self.mode != MODE_SPEEDLIMITD or now - self._car_state_t > EXIT_CAR_STATE_MAX_AGE_S:
+      self._exit.reset()
+      return 0, DESCENT_GENTLE
+    fresh = now - self._exit_fix_t <= EXIT_MAP_MAX_AGE_S
+    way = self._exit_way
+    on_link = way is not None and way[0].endswith('_link') and way[2] <= ON_RAMP_M
+    on_ramp = on_link and (fresh or self._exit.phase == 2)      # an old match starts nothing, but does not end step 2
+    return self._exit.update(now, self._v_ego * 3.6, exit_side, other_side, self._exit_ramps if fresh else [], on_ramp, way,
+                             self._exit_sample, self.lane_count_stable, self._exit_pos_m, road_limit, gas,
+                             self.last_osm_hwtype == 'motorway')
 
   def _resolve_osm_default(self, country: str) -> bool:
     """One-time region default for OsmDataIntegration (first GPS fix).
@@ -1316,6 +1365,7 @@ class SpeedLimitMiddleware:
     now = time.monotonic()
 
     if self.sm.updated.get('carState', False):
+      self._car_state_t = now
       try:
         self._set_kph = float(self.sm['carState'].vCruise)
       except (TypeError, ValueError, AttributeError):
@@ -1337,6 +1387,8 @@ class SpeedLimitMiddleware:
         self._gps_lat = gps.latitude
         self._gps_lon = gps.longitude
         self._gps_valid = True
+        self._gps_bearing = getattr(gps, 'bearingDeg', math.nan)
+        self._gps_t = now
         if not self.country_detected:
           country = country_from_gps(gps.latitude, gps.longitude, self.country_bboxes)
           if country:
@@ -1358,6 +1410,7 @@ class SpeedLimitMiddleware:
         result = None
 
       self._ingest_osm_result(result)
+      self._query_exit_context()
 
       # Missing-tiles status → persisted param for the Driving-panel warning.
       # Written on first query and on every change (not every cycle).
@@ -1771,18 +1824,25 @@ class SpeedLimitMiddleware:
     # in LHD traffic, left in RHD, per IsRhdDetected). Not
     # modelV2.meta.laneChangeState: it lags the signal and also fires on ordinary lane changes (5a0-5bd replay:
     # 35 % of its releases were real drops against 48 % for the blinker). Only a real True counts.
-    lane_change = False
+    lane_change = other_blinker = gas = False
     try:
       cs_ = self.sm['carState']
-      exit_side = 'leftBlinker' if self._exit_blinker_is_left(now) else 'rightBlinker'     # only the exit side counts
-      lane_change = getattr(cs_, exit_side, False) is True
+      exit_side, other_side = ('leftBlinker', 'rightBlinker') if self._exit_blinker_is_left(now) else ('rightBlinker', 'leftBlinker')
+      lane_change = getattr(cs_, exit_side, False) is True     # only the exit side counts
+      other_blinker = getattr(cs_, other_side, False) is True
+      gas = getattr(cs_, 'gasPressed', False) is True
     except Exception:
       pass
     road_limit, road_label = self._vision_hold.update(road_val, road_label, now, self.last_road_name, lane_change)
     if self._vision_hold.last_release:
       self._guard_release, self._guard_release_t = self._vision_hold.last_release, now
+    try:
+      exit_max, descent = self._update_exit(now, lane_change, other_blinker, gas, int(road_limit))
+    except Exception:
+      self._exit.reset('error')
+      exit_max, descent = 0, DESCENT_GENTLE
     if self._session_resolved:
-      max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_cap, self._set_kph)
+      max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_cap, self._set_kph, exit_max)
     else:
       max_kph, max_label = 0, 'MANUAL'
     safety_capped = max_label == 'CURVE'   # planner_hook assigns such a MAX directly and allows no lead override
@@ -1802,6 +1862,10 @@ class SpeedLimitMiddleware:
       'nameGuard': round(self._vision_hold.guard_remaining, 1),   # s of same-name guard left on a VISION drop (0 = not holding)
       'maxKph': int(max_kph),
       'maxLabel': max_label,
+      # Exits: phase 0 none / 1 main road / 2 ramp, what holds or ended it, and the planner's descent rate (m/s2)
+      'exitPhase': self._exit.phase,
+      'exitWhy': self._exit.why,
+      'descent': descent,
       'mode': self.mode,
       'maxSeq': self._max_seq,
       'confidence': confidence,

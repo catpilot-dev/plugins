@@ -31,6 +31,13 @@ MAX_WAY_DISTANCE = 50.0  # meters — ignore ways farther than this
 LAT_DEG_TO_M = 111_320.0
 LON_DEG_TO_M = 111_320.0 * 0.85  # cos(31°) ≈ 0.85 for Shanghai
 
+# exit_context: what exit_slow.py needs to know about the map (DESIGN.md "Slowing down for exits")
+RAMP_BEHIND_M, RAMP_AHEAD_M = 40.0, 400.0   # a ramp is listed while its first node is in this range
+RAMP_COS = math.cos(math.radians(45.0))     # its first segment points along the heading
+WAY_COS = math.cos(math.radians(30.0))      # the way under the car runs along the heading
+WAY_MAX_M = 99.0                            # a way farther than this is not under the car
+CONTEXT_BOX_M = 450.0                       # ways outside this box around the car are skipped
+
 
 def _is_expressway_ref(ref: str) -> bool:
   """Check if a wayRef indicates a controlled-access expressway.
@@ -246,3 +253,47 @@ class OsmTileReader:
       'distance': best_dist,
       'refDistances': ref_distances,
     }
+
+  def exit_context(self, lat: float, lon: float, bearing_deg: float) -> tuple[list, tuple | None]:
+    """(ramps, way) for the exit rule, from the tile in memory. Never blocks, never raises.
+
+    ramps: sorted [(ahead_m, side_m)] of the starts of the *_link ways ahead (side: right is positive).
+    way:   (highway class, name or ref, distance_m) of the nearest way along the heading, or None.
+    ([], None) without a tile, while it loads, or on any error."""
+    try:
+      return self._exit_context(lat, lon, bearing_deg)
+    except Exception:
+      return [], None
+
+  def _exit_context(self, lat, lon, bearing_deg):
+    if self.schema is None or not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(bearing_deg)):
+      return [], None
+    ways = self._get_tile(_hw_tile_path(lat, lon))
+    if ways is None:
+      return [], None
+    m_per_lon = LAT_DEG_TO_M * math.cos(math.radians(lat))
+    box_lat, box_lon = CONTEXT_BOX_M / LAT_DEG_TO_M, CONTEXT_BOX_M / m_per_lon
+    sin_h, cos_h = math.sin(math.radians(bearing_deg)), math.cos(math.radians(bearing_deg))
+    lat0, lat1, lon0, lon1 = lat - box_lat, lat + box_lat, lon - box_lon, lon + box_lon
+
+    ramps, best, best_dist = [], None, WAY_MAX_M
+    for way in [w for w in ways if w[0] < lat1 and w[1] > lat0 and w[2] < lon1 and w[3] > lon0]:
+      nodes = []            # (ahead, right) of the car in metres
+      for node_lon, node_lat in way[4]:
+        east, north = (node_lon - lon) * m_per_lon, (node_lat - lat) * LAT_DEG_TO_M
+        nodes.append((east * sin_h + north * cos_h, east * cos_h - north * sin_h))
+      is_first = True
+      for (a0, r0), (a1, r1) in zip(nodes, nodes[1:]):
+        da, dr = a1 - a0, r1 - r0
+        length = math.hypot(da, dr)
+        if length == 0.0:
+          continue
+        if is_first and way[10].endswith('_link') and -RAMP_BEHIND_M <= a0 <= RAMP_AHEAD_M and da > RAMP_COS * length:
+          ramps.append((a0, r0))
+        is_first = False
+        if da >= WAY_COS * length:
+          t = min(max(-(a0 * da + r0 * dr) / (length * length), 0.0), 1.0)
+          dist = math.hypot(a0 + t * da, r0 + t * dr)
+          if dist < best_dist:
+            best, best_dist = way, dist
+    return sorted(ramps), (best[10], best[6] or best[5], best_dist) if best is not None else None

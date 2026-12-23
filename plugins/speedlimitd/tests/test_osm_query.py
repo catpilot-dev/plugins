@@ -1,4 +1,5 @@
 """Tests for osm_query — tile reading, way matching, highwayType support."""
+import math
 import os
 import sys
 import time
@@ -223,4 +224,153 @@ class TestTileMissing:
        'nodes': [(30.999, 120.999), (31.001, 121.001)]},
     ])
     reader.query(31.0, 121.0)
+    assert reader.tile_missing is False
+
+
+class TestExitContext:
+  """OsmTileReader.exit_context: the ramp starts ahead and the way under the car, in the car's frame."""
+  LAT, LON = 31.30, 121.60
+  EAST = 90.0
+
+  def _nodes(self, *points, lat=None, bearing=None):
+    """[(ahead m, right m), ...] in the car's frame -> [(lat, lon), ...]."""
+    lat, h = lat or self.LAT, math.radians(self.EAST if bearing is None else bearing)
+    ky, kx = 111_320.0, 111_320.0 * math.cos(math.radians(lat))
+    out = []
+    for f, r in points:
+      east, north = f * math.sin(h) + r * math.cos(h), f * math.cos(h) - r * math.sin(h)
+      out.append((lat + north / ky, self.LON + east / kx))
+    return out
+
+  def _reader(self, osm_query, ways, lat=None):
+    reader = osm_query.OsmTileReader()
+    path = osm_query._hw_tile_path(lat or self.LAT, self.LON)
+    _write_tile(reader.schema, path, ways)
+    reader._load_tile_bg(path)
+    return reader
+
+  def _way(self, *points, kind='trunk', bearing=None, lat=None, **kw):
+    return {'highwayType': kind, 'nodes': self._nodes(*points, bearing=bearing, lat=lat), **kw}
+
+  def _ctx(self, osm_query, *ways, bearing=None):
+    return self._reader(osm_query, ways).exit_context(self.LAT, self.LON, self.EAST if bearing is None else bearing)
+
+  # --- ramps ------------------------------------------------------------------
+
+  def test_ramp_ahead(self, osm_query):
+    ramps, way = self._ctx(osm_query, self._way((-300, 2), (600, 2), name='外环高速', ref='S20'),
+                           self._way((200, 6), (300, 25), (400, 80), kind='motorway_link'))
+    assert len(ramps) == 1 and ramps[0] == pytest.approx((200, 6), abs=0.5)
+    assert way[:2] == ('trunk', '外环高速') and way[2] == pytest.approx(2.0, abs=0.1)
+
+  @pytest.mark.parametrize('bearing', [0, 37, 90, 135, 180, 270, 359.9])
+  def test_ahead_and_side_hold_for_every_heading(self, osm_query, bearing):
+    ramps, way = self._ctx(osm_query, self._way((150, 8), (250, 20), kind='trunk_link', bearing=bearing),
+                           self._way((-50, -3), (300, -3), name='A', bearing=bearing), bearing=bearing)
+    assert ramps == [pytest.approx((150, 8), abs=0.5)]
+    assert way[1] == 'A' and way[2] == pytest.approx(3.0, abs=0.1)
+
+  @pytest.mark.parametrize('ahead,seen', [(-45, False), (-35, True), (0, True), (395, True), (405, False)])
+  def test_ramp_range(self, osm_query, ahead, seen):
+    ramps, _ = self._ctx(osm_query, self._way((ahead, 5), (ahead + 80, 10), kind='trunk_link'))
+    assert bool(ramps) is seen
+
+  def test_ramp_beside_is_listed_with_its_side(self, osm_query):
+    """The sideways limit is the rule's, not the reader's."""
+    ramps, _ = self._ctx(osm_query, self._way((100, 30), (200, 40), kind='trunk_link'),
+                         self._way((120, -30), (200, -40), kind='trunk_link'))
+    assert ramps == [pytest.approx((100, 30), abs=0.5), pytest.approx((120, -30), abs=0.5)]
+
+  def test_ramp_in_the_opposite_direction_is_not_a_ramp_ahead(self, osm_query):
+    """The end of an on-ramp of the other carriageway, or an entry ramp drawn towards the car."""
+    assert self._ctx(osm_query, self._way((200, 6), (100, 6), kind='trunk_link'))[0] == []
+
+  @pytest.mark.parametrize('side,seen', [(90, True), (110, False)])
+  def test_first_segment_within_45_degrees(self, osm_query, side, seen):
+    ramps, _ = self._ctx(osm_query, self._way((200, 0), (300, side), (400, side), kind='trunk_link'))
+    assert bool(ramps) is seen
+
+  def test_only_link_ways_are_ramps(self, osm_query):
+    assert self._ctx(osm_query, self._way((200, 5), (300, 20), kind='primary'))[0] == []
+
+  def test_ramps_are_sorted(self, osm_query):
+    ramps, _ = self._ctx(osm_query, *[self._way((f, 5), (f + 60, 10), kind='trunk_link') for f in (300, 80, 190)])
+    assert [round(f) for f, _ in ramps] == [80, 190, 300]
+
+  def test_a_doubled_first_node_does_not_hide_the_ramp(self, osm_query):
+    ramps, _ = self._ctx(osm_query, self._way((200, 5), (200, 5), (300, 20), kind='trunk_link'))
+    assert len(ramps) == 1
+
+  # --- the way under the car ----------------------------------------------------
+
+  def test_on_a_ramp_parallel_to_the_main_road(self, osm_query):
+    _, way = self._ctx(osm_query, self._way((-300, -12), (600, -12), kind='motorway', name='外环高速'),
+                       self._way((-60, 1), (200, 3), kind='motorway_link'))
+    assert way[0] == 'motorway_link' and way[1] == '' and way[2] < 3
+
+  def test_the_way_needs_a_segment_along_the_heading(self, osm_query):
+    """A crossing road right under the car (viaduct over a street) and an opposite one are not the way."""
+    ways = (self._way((0, -200), (0, 200), kind='primary', name='cross'),
+            self._way((200, 1), (-200, 1), kind='trunk', name='opposite'),
+            self._way((-200, 20), (200, 20), kind='trunk', name='along'))
+    assert self._ctx(osm_query, *ways)[1][1] == 'along'
+    assert self._ctx(osm_query, *ways[:2])[1] is None
+
+  def test_the_way_is_named_by_its_ref_without_a_name(self, osm_query):
+    assert self._ctx(osm_query, self._way((-50, 0), (50, 0), ref='S20'))[1][1] == 'S20'
+
+  def test_a_far_way_is_no_match(self, osm_query):
+    assert self._ctx(osm_query, self._way((-100, 95), (300, 95)))[1] is not None
+    assert self._ctx(osm_query, self._way((-100, 105), (300, 105)))[1] is None
+
+  def test_metres_hold_far_from_shanghai(self, osm_query):
+    lat = 45.80      # Harbin
+    way = self._way((200, 9), (300, 20), kind='trunk_link', lat=lat)
+    ramps, _ = self._reader(osm_query, [way], lat=lat).exit_context(lat, self.LON, self.EAST)
+    assert ramps == [pytest.approx((200, 9), abs=0.5)]
+
+  # --- nothing known ---------------------------------------------------------------
+
+  def test_no_tile(self, osm_query):
+    reader = osm_query.OsmTileReader()
+    assert reader.exit_context(self.LAT, self.LON, self.EAST) == ([], None)
+
+  def test_tile_still_loading(self, osm_query, monkeypatch):
+    reader = osm_query.OsmTileReader()
+    path = osm_query._hw_tile_path(self.LAT, self.LON)
+    _write_tile(reader.schema, path, [self._way((200, 6), (300, 25), kind='trunk_link')])
+    monkeypatch.setattr(reader, '_load_tile_bg', lambda p: None)
+    assert reader.exit_context(self.LAT, self.LON, self.EAST) == ([], None)
+
+  def test_no_capnp(self, osm_query):
+    reader = self._reader(osm_query, [self._way((200, 6), (300, 25), kind='trunk_link')])
+    reader.schema = None
+    assert reader.exit_context(self.LAT, self.LON, self.EAST) == ([], None)
+
+  def test_a_one_node_way_is_skipped(self, osm_query):
+    reader = self._reader(osm_query, [self._way((200, 6), (300, 25), kind='trunk_link')])
+    path = osm_query._hw_tile_path(self.LAT, self.LON)
+    good, one = reader._tile_cache[path][0], (self.LAT, self.LAT, self.LON, self.LON, [(self.LON, self.LAT)], '', '', 0, 0, 0, 'trunk_link')
+    reader._tile_cache[path] = ([one, *good, one], time.monotonic())
+    ramps, way = reader.exit_context(self.LAT, self.LON, self.EAST)
+    assert len(ramps) == 1 and way is None
+
+  @pytest.mark.parametrize('bad', [float('nan'), float('inf'), None])
+  @pytest.mark.parametrize('arg', [0, 1, 2])
+  def test_unusable_position_or_bearing(self, osm_query, arg, bad):
+    reader = self._reader(osm_query, [self._way((200, 6), (300, 25), kind='trunk_link'), self._way((-50, 0), (50, 0))])
+    args = [self.LAT, self.LON, self.EAST]
+    assert reader.exit_context(*args) != ([], None)
+    args[arg] = bad
+    assert reader.exit_context(*args) == ([], None)
+
+  def test_a_broken_tile_is_nothing(self, osm_query):
+    reader = self._reader(osm_query, [])
+    reader._tile_cache[osm_query._hw_tile_path(self.LAT, self.LON)] = ([('junk',)], time.monotonic())
+    assert reader.exit_context(self.LAT, self.LON, self.EAST) == ([], None)
+
+  def test_the_missing_tile_warning_stays_with_query(self, osm_query):
+    """tile_missing drives the Driving-panel warning; only query() writes it."""
+    reader = osm_query.OsmTileReader()
+    reader.exit_context(self.LAT, self.LON, self.EAST)
     assert reader.tile_missing is False

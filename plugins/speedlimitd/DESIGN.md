@@ -9,8 +9,8 @@ offline OSM tiles directly (`osm_query.OsmTileReader`). That tile reader is
 speedlimitd's **sole OSM source**: road identity, highway class and posted
 `maxspeed` all come from it, and no OSM data arrives over a cereal service.
 speedlimitd subscribes only to stock services: `modelV2`,
-`gpsLocationExternal`, `deviceMotion`, `carState` (the driver's set speed and the
-blinkers) and `deviceState` (the onroad session id for the persistent mode).
+`gpsLocationExternal`, `deviceMotion`, `carState` (the driver's set speed, the
+blinkers, the gas pedal and the speed) and `deviceState` (the onroad session id for the persistent mode).
 
 The governing constraint is **vision-only by default in China**: OSM
 *maxspeed* and OSM *geometry* are treated as unreliable there (roads stack in
@@ -28,6 +28,7 @@ fallback whenever OSM isn't fresh, plausible, or enabled.
 ```
 gpsLocationExternal ─► country auto-detect (bbox) ─► per-country speed table
                     └► OSM tile query (1 Hz) ─► wayRef / name / G|S class
+                                            └► ramp starts ahead, way under the car ─► exit rule ─► exit MAX, descent rate
 
 modelV2 ─► infer_lane_count ─► lane_count_stable ─► lane_count_limit ─┐
         ├► vision_speed_cap (≤2-lane narrow cap) ────────────────────┤
@@ -437,6 +438,91 @@ once (69 -> 60). The planner assigns a CURVE MAX directly and on the BMW it beco
 setpoint, past the planner's own -0.5 m/s² floor, so each of those steps was a brake pulse of
 up to 2 m/s². Only the sign values `speedLimit` and `curvatureCap` are still snapped.
 
+## Slowing down for exits
+
+### What the map says: `osm_query.OsmTileReader.exit_context`
+
+`exit_context(lat, lon, bearing_deg) -> (ramps, way)` reads the tile that `query()` already
+holds in memory and works in the car's frame (metres ahead, metres to the right):
+
+- `ramps`: sorted `[(ahead_m, side_m)]` for every `*_link` way whose first node is 40 m behind
+  to 400 m ahead and whose first segment is within 45° of the heading. A way is drawn in its
+  driving direction, so this is the point where a ramp leaves the road.
+- `way`: `(highway class, name or ref, distance_m)` of the nearest way with a segment within 30° of
+  the heading (up to 99 m), or None. The heading test is what separates it from `query()`: a street
+  crossing under a viaduct, or the opposite carriageway, is never the way the car is on. The caller
+  decides from the class and the distance whether the car is on a ramp.
+- No tile, a tile still loading, an unusable position or bearing, or any error: `([], None)`.
+  It never blocks and never raises.
+
+Only a ramp's **start point, road class and name** are used, never its curve shape: map curves
+are unreliable here (user rule 2026-07-28), curves stay with the camera. A ramp that starts in the
+next tile (0.25° grid) is not seen.
+
+### The rule: `exit_slow.ExitSlow`
+
+**Why (2026-12-23, routes 5cb, 5e7, 5e9, 5eb, 5ef, 5f0, 197 min).** Without it the ramp limit reaches
+MAX a median 7.5 s after the driver signals (same-name guard, expressway hold, 3 s VISION hold), then
+MAX falls at 0.5 m/s² and the car follows about 3 s behind; the model sees a ramp curve late as well
+(5f0, S20 exit: first curve cap 63 m before the curve at 80 km/h, braked at 2.0 m/s²). This driver
+does not normally signal when only passing an exit, so an exit-side blinker near a ramp is the
+earliest sign. In a closed-loop simulation on 19 logged exits the median speed at the ramp's first curve
+went from 59 to 50 km/h and the hardest braking from -2.00 to -1.41 m/s².
+
+`ExitSlow` is pure (the clock is passed in) and returns an exit MAX (0 = none) and a descent rate.
+
+| Step | Starts | Holds | Ends |
+|---|---|---|---|
+| 1, by map | exit-side blinker, ≥ 50 km/h, no gas, not on a ramp, a ramp start -25..300 m ahead within 10 m sideways | MAX 60, 0.5 m/s² | 60 m past the ramp start, gas, other-side blinker |
+| 1, by camera | the published lane count falls from ≥ 3 to ≤ 2 within 7 s of the last exit-side blinker tick; same speed, gas and ramp conditions; `osmHwType` not `motorway` | MAX 60, 0.5 m/s² | lanes ≥ 3 again, 5 s, gas, other-side blinker, `motorway` |
+| 2, on the ramp | from step 1 by map only: matched on a ramp, no more than 30 m before its start | MAX 46 with ≤ 2 lanes, else 60; 0.8 m/s² | main road matched again, 20 s, 3 s off the ramp with ≥ 3 lanes, other-side blinker |
+
+- **Step 1 only eases.** 60 km/h at the ordinary comfort rate is what a wrong guess may cost: a lane
+  change to the exit side within 300 m before a ramp looks the same as an exit (5ef: 89 -> 63 km/h,
+  3.5 s lost). Accepted by the user.
+- **The camera start** covers exits the map does not know. Alone it is right for about 14 of 30 signals,
+  so it never leads to step 2, and 5 s is enough for the normal road limit to follow (3 s hold). It
+  is off on expressways, where the camera undercounts lanes (route 534).
+- **Main road matched again:** two map queries in a row whose way is not a link and has the name the main
+  road had when step 1 started. It goes back to step 1, or ends when the ramp start is
+  60 m behind. It does not depend on the lane count: where the map takes a through road for a ramp (五洲大道 at
+  X610, `trunk_link` for 9 s) the camera may read 2 lanes all the way. A main road without a name, or
+  whose name changes there, leaves only the other three ends.
+- **Gas** ends step 1 until a new signal (blinker off for more than 1.5 s); a blinker still held does not start it
+  again. In step 2 gas only suspends, as everywhere else (planner_hook).
+- **Hazard lights** (both sides) are no signal of either side.
+- **Firm descent.** A drop of the normal road limit within 10 s after an exit-side signal descends at 0.8 instead of
+  0.5 m/s² for 20 s, or until the limit is above what it dropped to. *When* it drops is not changed.
+- **Clock.** A gap of more than 3 s between updates, or a clock that goes back, forgets
+  everything, old signals included. A speed that is not finite starts nothing.
+
+`why` names what holds MAX down (`map`, `camera`, `ramp`) and afterwards what ended it (`passed`, `gas`,
+`other side`, `main road`, `done` = 20 s, `wide road`, `lanes back`, `time` = 5 s, `expressway`, `gap`).
+
+### In the daemon
+
+- `exit_context` runs with the 1 Hz tile query, once per new GPS fix and with that fix's bearing. A
+  query on a repeated fix is not a new one, so a GPS loss cannot count as two matches of the main road.
+- **On a ramp** = the way under the car is a `*_link` at most 15 m away (`ON_RAMP_M`).
+- A context older than 2 s (`EXIT_MAP_MAX_AGE_S`) starts neither step 1 nor step 2. In step 2 the last
+  match keeps counting: a GPS loss under a viaduct must not lift MAX on the ramp; the 20 s still end it.
+- The distance travelled integrates `carState.vEgo`; while the speed is not finite it goes on
+  with the last finite one, so step 1 still ends.
+- The rule sees what is published: `laneCount`, `osmHwType` and `roadLimit`, the last one before the exit
+  MAX is applied. It changes `maxKph`, `maxLabel` and `descent` only. `roadLimit`, `speedLimit` and
+  `safetyCap` never depend on it, and `safetyCapped` stays CURVE only.
+- **Exit side** = `_exit_blinker_is_left`, the same as for the same-name guard (right in LHD, left in RHD traffic).
+- It runs only in China (60 and 46 are Chinese ramp speeds; an unresolved country counts as another one)
+  and in speedlimitd mode; a switch to manual, or no new `carState` for 1 s, resets it. An exception
+  in the rule resets it as well (`exitWhy` = `error`) and leaves the normal MAX.
+
+The numbers were chosen in a simulation on the six routes; plan, variants and costs:
+`docs/superpowers/plans/2026-12-23-exit-slowdown.md`.
+
+**Known limits.** An exit that is neither signalled, nor on the map, nor narrowing is slowed no earlier than
+before. A ramp the map match misses ends step 1 at 60 m, and MAX goes up until the curve cap or the limit arrives.
+A match that returns to the main road on a real ramp lifts MAX to the road MAX, as before.
+
 ## Curve speed ownership on 1.0
 
 openpilot 1.0 added `CurveSpeed` to the e2e candidate (-0.5 m/s² at a_y >= 2.8 within
@@ -493,10 +579,12 @@ Vision is noisy, so nearly every input is debounced before it moves the limit:
 `max_rule.py` (pure functions) turns the fused limit into the **MAX** the screen
 shows and the planner targets; `speedlimitd.py` publishes it as `maxKph` (integer
 km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
-`CURVE` / `MANUAL`) and `mode`.
+`EXIT` / `CURVE` / `MANUAL`) and `mode`.
 
 - **speedlimitd mode:** road limit + offset (+15 % below 80 km/h, +10 % from 80,
-  rounded half up; always applied). The curve cap (`safetyCap`, to 1 km/h) wins, labelled
+  rounded half up; always applied). An exit MAX (60 or 46, no offset, see
+  [Slowing down for exits](#slowing-down-for-exits)) below that replaces it, labelled `EXIT`; it does
+  not touch the road limit. The curve cap (`safetyCap`, to 1 km/h) wins, labelled
   `CURVE`, when it is below that, or when there is no road limit. On limit 60 (MAX 69) a cap
   of 69 changes nothing and 68 shows CURVE 68, so during a curve MAX counts down in 1 km/h
   steps. It can move up by 1 and back, and the label can alternate while the cap sits at the
@@ -536,7 +624,7 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   78 to 24 of 61 - the count of hold 4.5 s without a guard (24 of 61). Only ~41 % of the
   blocked dips recovered within 15 s, so it is a delay more than a filter.
 - **Drops** are gentle: the planner descends to a lower MAX at
-  `CEIL_A_DOWN = 0.5` m/s² (below); curve caps are assigned directly. The same holds for
+  `CEIL_A_DOWN = 0.5` m/s², or 0.8 at an exit (below); curve caps are assigned directly. The same holds for
   every other transition that lowers an output that was above the set speed (stale
   state, heartbeat loss, a lead release): an
   output guard (`_guard_output`) anchors at the previous output and descends on the
@@ -594,10 +682,17 @@ follows it. Key rules:
   limit is applied immediately rather than ramped from stale state.
 
   **Safety caps bypass the ramp** — `safetyCapped` assigns the target directly.
-  A tightening curve cannot wait out a 24 s ramp. `CEIL_A_DOWN` (0.5) is kept
-  strictly below `COMFORT_BRAKE` (0.8) so a safety cap's own distance-aware
-  profile is never gentler than the comfort ramp — a safety cap always wins by
-  simply being steeper, and the two can never fight.
+  A tightening curve cannot wait out a 24 s ramp. The descent rate is never above
+  `COMFORT_BRAKE` (0.8), so a safety cap's own distance-aware profile is never gentler
+  than the ramp and the two can never fight.
+
+  **Published descent rate.** `descent` in `speedLimitState` (0.5, or 0.8 at an
+  [exit](#slowing-down-for-exits)) sets the peak rate of the ramp and of the output guard, clamped to
+  `CEIL_A_DOWN..CEIL_A_DOWN_MAX` (0.5..0.8). It counts only from a fresh state with a fresh
+  heartbeat: a missing field (older daemon), a value that is not a finite number, stale state, no data and heartbeat
+  loss all give 0.5. When the rate falls from 0.8 to 0.5 in the middle of a descent, the slope follows at the jerk
+  limit (0.6 s); the output guard allows for the ceiling's own slope, or it would take that as a step and make the
+  car's deceleration dip to 0.3.
 
   The descent rate is the comfort knob. It started at 0.8 (= `COMFORT_BRAKE`)
   and was lowered to 0.5 after route 45f, where the ramp was confirmed binding
@@ -641,7 +736,7 @@ follows it. Key rules:
   limit is too low. When the MAX label is `VISION` (not a safety cap) and the lead
   is above MAX (enter at ×1.05, stay at ×1.00), the car may follow it above MAX —
   never faster than the lead's **last** speed (decision C), held through the
-  override hold, bounded by the daemon's `safetyCap` when > 0. `OSM` and `MANUAL`
+  override hold, bounded by the daemon's `safetyCap` when > 0. `OSM`, `EXIT` and `MANUAL`
   MAX are hard limits and `CURVE` is a safety cap: none can be overridden, and a
   fast lead never lifts a curve/reactive cap (route 2fd). Debounce: ON after
   `LEAD_OVERRIDE_ENTER_S = 0.5` s of continuous qualifying ticks, OFF
@@ -722,8 +817,8 @@ The round sign is gone; the stock MAX box is the one speed block. `ui_overlay.py
   returns `set_speed_text` = `maxKph` in display units (km/h, or mph converted and
   rounded) when `speedLimitState` is fresh and `maxKph > 0`; otherwise the stock
   set speed shows. `maxKph == 0` means "use the manual value".
-- **Label.** `ui.render_overlay` (cruise set only) draws `maxLabel` (`OSM` / `VISION` / `CURVE` /
-  `MANUAL`) centred just under the box; in manual mode it reads `MANUAL` (or
+- **Label.** `ui.render_overlay` (cruise set only) draws `maxLabel` (`OSM` / `VISION` / `EXIT` /
+  `CURVE` / `MANUAL`) centred just under the box; in manual mode it reads `MANUAL` (or
   `CURVE` when a curve cap is the shown value).
 - **Longitudinal not active** (user decisions 2026-12-18). MAX means nothing unless
   DCC / openpilot is controlling speed, so the box carries no speedlimitd
@@ -767,7 +862,10 @@ declare it, so it is not injected and slot 0 is free.
 | `mode` | the same as a word: `speedlimitd` or `manual` |
 | `maxSeq` | +1 on every mode change (the card hook's acknowledgement) |
 | `maxKph`, `maxLabel` | what the screen shows and the planner targets, see [MAX rule](#max-rule-daemon) (0 / `MANUAL` = nothing to show) |
-| `roadLimit`, `roadLabel` | the road limit after the VISION hold, without offset or curve cap, and its label (`OSM` / `VISION`) |
+| `exitPhase` | the exit rule: 0 = none, 1 = easing on the main road, 2 = on the ramp (see [Slowing down for exits](#slowing-down-for-exits)) |
+| `exitWhy` | what holds it (`map`, `camera`, `ramp`), or what ended it last (`''` = nothing yet) |
+| `descent` | the peak rate (m/s²) at which the planner descends to a lower MAX: 0.5, or 0.8 at an exit |
+| `roadLimit`, `roadLabel` | the road limit after the VISION hold, without offset, exit MAX or curve cap, and its label (`OSM` / `VISION`) |
 | `nameGuard` | seconds of same-name guard left on a VISION drop (0 = not holding) |
 | `nameGuardRelease` | why the guard last let a drop through (shown for 5 s): `lane_change`, `name_change`, `empty_name`, `expiry` |
 | `curveCaps` | this daemon's curve caps are running (`CurveSpeedEnabled`); `planner.curve_speed_enabled` keys on it |

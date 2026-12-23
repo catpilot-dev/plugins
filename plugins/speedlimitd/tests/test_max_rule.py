@@ -17,8 +17,8 @@ if _REPO_ROOT not in sys.path:
 from plugins.speedlimitd import max_rule as mr  # noqa: E402
 
 
-def cm(mode='speedlimitd', road=0, label='VISION', curve=0, set_kph=0):
-  return mr.compute_max(mode, road, label, curve, set_kph)
+def cm(mode='speedlimitd', road=0, label='VISION', curve=0, set_kph=0, **kw):
+  return mr.compute_max(mode, road, label, curve, set_kph, **kw)
 
 
 class TestOffset:
@@ -73,6 +73,33 @@ class TestComputeMax:
 
   def test_manual_no_curve(self):
     assert cm(mode='manual', road=80, label='OSM', set_kph=100) == (0, 'MANUAL')
+
+
+class TestExitMax:
+  def test_below_the_road_max(self):
+    assert cm(road=80, label='OSM', exit_max_kph=60) == (60, 'EXIT')
+    assert cm(road=60, exit_max_kph=60) == (60, 'EXIT')              # road MAX 69
+
+  @pytest.mark.parametrize('road,exit_max', [(40, 60), (40, 46), (50, 60)])
+  def test_at_or_above_the_road_max_it_changes_nothing(self, road, exit_max):
+    assert cm(road=road, exit_max_kph=exit_max) == cm(road=road)
+
+  def test_none(self):
+    assert cm(road=80, label='OSM', exit_max_kph=0) == (88, 'OSM')
+
+  @pytest.mark.parametrize('curve,expected', [(59, (59, 'CURVE')), (60, (60, 'EXIT')), (61, (60, 'EXIT')), (75, (60, 'EXIT'))])
+  def test_only_a_lower_curve_cap_wins(self, curve, expected):
+    assert cm(road=80, curve=curve, exit_max_kph=60) == expected
+
+  def test_not_in_manual_mode(self):
+    assert cm(mode='manual', road=80, set_kph=100, exit_max_kph=46) == (0, 'MANUAL')
+    assert cm(mode='manual', road=80, set_kph=100, curve=70, exit_max_kph=46) == (70, 'CURVE')
+
+  def test_not_without_a_road_limit(self):
+    assert cm(road=0, exit_max_kph=60) == (0, 'MANUAL')
+
+  def test_nan_is_none(self):
+    assert cm(road=80, exit_max_kph=float('nan')) == (88, 'VISION')
 
   def test_manual_ignores_road_limit(self):
     assert cm(mode='manual', road=60, set_kph=100, curve=0) == (0, 'MANUAL')
