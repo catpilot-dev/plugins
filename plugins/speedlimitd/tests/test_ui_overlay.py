@@ -116,18 +116,6 @@ class TestLazyInit:
     assert overlay.rl is None and overlay.gui_app is None and overlay.get_font is None
 
 
-class TestStateSubscriptionsHook:
-  """ui.state_subscriptions is a passthrough (speedLimitState lives on the plugin bus)."""
-
-  def test_passthrough(self, overlay):
-    services = ["modelV2", "controlsState", "deviceState"]
-    assert overlay.on_state_subscriptions(services) == ["modelV2", "controlsState", "deviceState"]
-
-  def test_returns_same_list(self, overlay):
-    services = ["modelV2"]
-    assert overlay.on_state_subscriptions(services) is services
-
-
 def _mouse_release(x, y):
   pos = MagicMock()
   pos.x = x

@@ -18,8 +18,6 @@ NOT WIRED — do not read these as live inputs:
   - YOLO sign reading: self.yolo_speed is never assigned (permanently 0), so
     the tier-1 branch in update() is unreachable. Sign vision is in
     development; assigning yolo_speed is the only hook it needs.
-  - Lane-width fusion: no current plugin publishes lane_centering_state, so
-    lane_width stays 0 and lane_width_class stays ''.
   - cereal/slot0.capnp: the schema of the cereal message used before
     speedLimitState moved to the plugin bus. plugin.json does not declare it, so
     it is not injected; kept only to decode old rlogs.
@@ -52,13 +50,8 @@ SESSION_GRACE_S = 3.0   # wait this long for deviceState before defaulting to sp
 SPEED_TABLES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'speed_tables')
 
 
-def load_speed_table(country: str) -> tuple[dict, dict, int, list]:
-  """Load urban/nonurban speed tables, fallback, and lane_width class table.
-
-  Returns (urban_table, nonurban_table, default_fallback, lane_width_class).
-  lane_width_class is a list of {'min': float, 'type': str} dicts sorted by
-  `min` descending (so the first match on lane_width ≥ min wins).
-  """
+def load_speed_table(country: str) -> tuple[dict, dict, int]:
+  """Load a country's speed tables: (urban_table, nonurban_table, default_fallback)."""
   path = os.path.join(SPEED_TABLES_DIR, f'{country}.toml')
   with open(path, 'rb') as f:
     data = tomllib.load(f)
@@ -66,25 +59,7 @@ def load_speed_table(country: str) -> tuple[dict, dict, int, list]:
   urban = {k: dict(v) for k, v in data.get('urban', {}).items()}
   nonurban = {k: dict(v) for k, v in data.get('nonurban', {}).items()}
   fallback = data.get('default_fallback', 40)
-  lane_width_class = sorted(
-    [dict(e) for e in data.get('lane_width_class', []) if 'min' in e and 'type' in e],
-    key=lambda e: e['min'], reverse=True,
-  )
-  return urban, nonurban, fallback, lane_width_class
-
-
-def classify_by_width(lane_width: float, table: list) -> str:
-  """Pick a road-type hint from observed lane_width via the cn.toml table.
-
-  Returns '' if no table entry matches (unconfigured country) or width is
-  non-positive.
-  """
-  if lane_width <= 0.0 or not table:
-    return ''
-  for entry in table:
-    if lane_width >= entry['min']:
-      return entry['type']
-  return ''
+  return urban, nonurban, fallback
 
 
 def load_country_bboxes() -> list[tuple[str, list]]:
@@ -113,7 +88,7 @@ def country_from_gps(lat: float, lon: float, bboxes: list) -> str | None:
 
 
 # Default to China; overridden by GPS auto-detection at runtime
-SPEED_TABLE_URBAN, SPEED_TABLE_NONURBAN, DEFAULT_FALLBACK_SPEED, LANE_WIDTH_CLASS_TABLE = load_speed_table('cn')
+SPEED_TABLE_URBAN, SPEED_TABLE_NONURBAN, DEFAULT_FALLBACK_SPEED = load_speed_table('cn')
 
 # Standard speed limit values used in China (GB 5768)
 _STANDARD_SPEEDS = [30, 40, 50, 60, 80, 100, 120]
@@ -534,18 +509,15 @@ def vision_speed_cap(model_msg) -> int:
 
 
 def infer_speed_from_road_type(highway_type: str, lane_count: int, road_context: str,
-                               width_class: str = '', osm_type: str = '') -> int:
-  """Look up fallback speed from road context + highway type + lane count + width.
+                               osm_type: str = '') -> int:
+  """Look up fallback speed from road context + highway type + lane count.
 
   For narrow roads (≤2 lanes), vision cannot distinguish a through road from
   a link/ramp, so road-type tables are not used — speed is derived directly
   from lane count: 2 lanes → 40 km/h, 1 lane → 30 km/h.
 
-  For wider roads (≥3 lanes), lane count and lane-width class both infer a
-  road class; the higher-ranked class wins when OSM's highway_type is weak.
-
-  width_class is a road-type hint derived from observed lane_width (via the
-  lane_width_class table in the country TOML); '' if unavailable.
+  For wider roads (≥3 lanes), the lane count infers a road class; the
+  higher-ranked class wins when OSM's highway_type is weak.
 
   osm_type is the OSM highway=* classification from offline_hw tiles ('' if
   unavailable). Unlike OSM maxspeed (sparse/stale in China), the highway
@@ -583,7 +555,7 @@ def infer_speed_from_road_type(highway_type: str, lane_count: int, road_context:
     lane_class = ''
 
   # When highway type comes from a known G/S expressway ref, trust it directly —
-  # don't let lane count or width promote beyond the ref classification.
+  # don't let lane count promote beyond the ref classification.
   # For inferred/lower types (secondary, primary, etc.), voting still applies.
   EXPRESSWAY_REFS = {'motorway', 'trunk'}
   if highway_type in EXPRESSWAY_REFS:
@@ -596,11 +568,7 @@ def infer_speed_from_road_type(highway_type: str, lane_count: int, road_context:
     rank = {'motorway': 4, 'trunk': 3, 'primary': 2, 'secondary': 1, 'tertiary': 0, 'residential': -1}
     hw_rank = rank.get(highway_type, -2)
     lane_rank = rank.get(lane_class, -2)
-    width_rank = rank.get(width_class, -2)
-    # Highest-ranked voter wins; width breaks ties between OSM and lane_count
-    # voters so a 3-lane road with 3.0 m lanes settles at secondary rather
-    # than being promoted to primary by lane_count alone.
-    voters = [(hw_rank, highway_type), (lane_rank, lane_class), (width_rank, width_class)]
+    voters = [(hw_rank, highway_type), (lane_rank, lane_class)]   # highest rank wins
     _, effective_type = max(voters, key=lambda v: v[0])
 
   entry = table.get(effective_type)
@@ -921,23 +889,13 @@ class SpeedLimitMiddleware:
     # Messages buffered before _cmd_init_t are stale (from a previous session)
     try:
       from openpilot.selfdrive.plugins.plugin_bus import PluginSub
-      # speedlimit_cmd_car / _ui: toggle_confirm (BMW RESUME, legacy UI tap).
+      # speedlimit_cmd_car: toggle_confirm (BMW RESUME).
       # speedlimit_mode_cmd_car / _ui: set_mode (card hook, MAX-box tap). One
       # publisher process per topic, so each sender has its own.
-      self._cmd_sub = PluginSub(['speedlimit_cmd_car', 'speedlimit_cmd_ui',
-                                 'speedlimit_mode_cmd_car', 'speedlimit_mode_cmd_ui'])
+      self._cmd_sub = PluginSub(['speedlimit_cmd_car', 'speedlimit_mode_cmd_car', 'speedlimit_mode_cmd_ui'])
       self._cmd_init_t = time.monotonic()
     except ImportError:
       self._cmd_sub = None
-
-    # Plugin bus: subscribe to lane_centering_state for lane_width fusion
-    try:
-      from openpilot.selfdrive.plugins.plugin_bus import PluginSub
-      self._lc_sub = PluginSub(['lane_centering_state'])
-    except ImportError:
-      self._lc_sub = None
-    self.lane_width: float = 0.0       # smoothed m, 0 = no observation yet
-    self.lane_width_class: str = ''    # road-type hint from lane_width_class table
 
     # YOLO detection state (placeholder for future integration)
     self.yolo_speed: int = 0
@@ -1328,7 +1286,7 @@ class SpeedLimitMiddleware:
         self._set_mode(data['mode'], now)
 
   def update(self):
-    global SPEED_TABLE_URBAN, SPEED_TABLE_NONURBAN, DEFAULT_FALLBACK_SPEED, LANE_WIDTH_CLASS_TABLE
+    global SPEED_TABLE_URBAN, SPEED_TABLE_NONURBAN, DEFAULT_FALLBACK_SPEED
     self.sm.update(0)
 
     now = time.monotonic()
@@ -1355,7 +1313,7 @@ class SpeedLimitMiddleware:
           country = country_from_gps(gps.latitude, gps.longitude, self.country_bboxes)
           if country:
             try:
-              SPEED_TABLE_URBAN, SPEED_TABLE_NONURBAN, DEFAULT_FALLBACK_SPEED, LANE_WIDTH_CLASS_TABLE = load_speed_table(country)
+              SPEED_TABLE_URBAN, SPEED_TABLE_NONURBAN, DEFAULT_FALLBACK_SPEED = load_speed_table(country)
             except FileNotFoundError:
               pass
           self.country_detected = True
@@ -1583,23 +1541,6 @@ class SpeedLimitMiddleware:
             self.curvature_cap = 0
             self._curvature_cap_relax_step_t = 0.0
 
-    # --- Lane width observation from lane_centering plugin ---
-    # Smoothed (EMA) across 5 Hz drain so a single noisy frame can't swing
-    # the road-class vote. lane_width_learned=False → fall back to default
-    # width from lane_centering; we ignore those to avoid false confidence.
-    if self._lc_sub is not None:
-      lc = self._lc_sub.drain()
-      if lc is not None:
-        _, data = lc
-        if isinstance(data, dict) and data.get('lane_width_learned'):
-          w = data.get('lane_width')
-          if isinstance(w, (int, float)) and w > 0:
-            if self.lane_width == 0.0:
-              self.lane_width = float(w)
-            else:
-              self.lane_width = 0.8 * self.lane_width + 0.2 * float(w)
-            self.lane_width_class = classify_by_width(self.lane_width, LANE_WIDTH_CLASS_TABLE)
-
     # --- YOLO timeout ---
     if self.yolo_speed > 0 and (now - self.yolo_last_seen) > self.yolo_timeout:
       self.yolo_speed = 0
@@ -1633,7 +1574,7 @@ class SpeedLimitMiddleware:
       if self.lane_count_stable >= 3 or self._gs_limit_kph == 0:
         self._gs_limit_kph = infer_speed_from_road_type(
           self.last_highway_type, self.lane_count_stable, road_ctx_for_infer,
-          width_class=self.lane_width_class, osm_type=self.last_osm_hwtype,
+          osm_type=self.last_osm_hwtype,
         )
       self._gs_last_seen_t = now
       self._gs_absent_since = None        # a G/S match resets the absence run
@@ -1861,8 +1802,6 @@ class SpeedLimitMiddleware:
       'wayRef': self.last_way_ref,
       'roadName': self.last_road_name,
       'laneCount': self.lane_count_stable,
-      'laneWidth': round(self.lane_width, 2),
-      'laneWidthClass': self.lane_width_class,
       # self.curvature_cap is the RAW enforcement value (unsnapped); the
       # published/displayed cap is snapped to a standard speed at this one
       # publish site, same as speedLimit.

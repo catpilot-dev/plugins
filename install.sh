@@ -9,9 +9,8 @@
 #   3. Inject the plugins' cereal schemas and services into the openpilot tree
 #   4. Leave .needs_restart, so plugind restarts plugin processes and the UI offroad
 #
-# The repo has no overlays/ directory any more, so the overlay_ui / overlay_opendbc
-# steps find nothing to copy; restore_removed_overlays only cleans up a device that
-# still has a manifest of files an old version overlaid.
+# The repo has no overlays/ directory any more; restore_removed_overlays only cleans
+# up a device that still has a manifest of files an old version overlaid.
 #
 # openpilot >= 0.11.2 keeps its sources under <root>/openpilot/ (cereal, selfdrive,
 # system, ...); older trees have them at <root>/. $OP_PKG points at whichever
@@ -95,7 +94,7 @@ log "openpilot root: $OPENPILOT_ROOT (sources: ${OP_PKG_REL:-./})"
 log "plugins dest:   $PLUGINS_DEST"
 $DRY_RUN && log "DRY RUN — no files will be written"
 
-# --- Align plugins branch with catpilot branch ---
+# --- 1. Align plugins branch with catpilot branch ---
 align_branch() {
   # Only align if both repos are git repos
   if [[ ! -d "$OPENPILOT_ROOT/.git" ]] || [[ ! -d "$SCRIPT_DIR/.git" ]]; then
@@ -158,32 +157,7 @@ verify_hooks() {
 
 verify_hooks
 
-# --- 1. Overlay framework modules ---
-# --- 1. Overlay UI modules ---
-overlay_ui() {
-  local src="$SCRIPT_DIR/overlays/selfdrive/ui"
-  if [[ ! -d "$src" ]]; then return; fi
-  local dst="$OP_PKG/selfdrive/ui"
-
-  log "Overlaying UI: ${OP_PKG_REL}selfdrive/ui/"
-
-  if $DRY_RUN; then
-    find "$src" -type f -name '*.py' | while read -r f; do
-      echo "  COPY ${f#$SCRIPT_DIR/} → ${dst#$OPENPILOT_ROOT/}/${f##$src/}"
-    done
-    return
-  fi
-
-  # Recursively copy all .py files, preserving directory structure
-  find "$src" -type f -name '*.py' | while read -r f; do
-    local rel="${f#$src/}"
-    local target_dir="$dst/$(dirname "$rel")"
-    mkdir -p "$target_dir"
-    cp -v "$f" "$target_dir/" 2>/dev/null || true
-  done
-}
-
-# --- 2. Overlay cereal schema + inject plugin schemas/services ---
+# --- 3. Inject plugin cereal schemas/services (run by mapd_migrate below, after step 2) ---
 overlay_cereal() {
   local cereal_dir="$OP_PKG/cereal"
 
@@ -209,7 +183,7 @@ overlay_cereal() {
 
 }
 
-# --- 3. Copy plugin packages ---
+# --- 2. Copy plugin packages ---
 install_plugins() {
   log "Installing plugins to: $PLUGINS_DEST"
 
@@ -271,30 +245,6 @@ install_plugins() {
   done
 }
 
-overlay_opendbc() {
-  local src="$SCRIPT_DIR/overlays/opendbc"
-  if [[ ! -d "$src" ]]; then return; fi
-  local dst="$OPENPILOT_ROOT/opendbc_repo/opendbc"
-
-  log "Overlaying opendbc: opendbc/"
-
-  if $DRY_RUN; then
-    find "$src" -type f -name '*.py' | while read -r f; do
-      echo "  COPY ${f#$SCRIPT_DIR/} → opendbc_repo/opendbc/${f#$src/}"
-    done
-    return
-  fi
-
-  find "$src" -type f -name '*.py' | while read -r f; do
-    local rel="${f#$src/}"
-    local target_dir="$dst/$(dirname "$rel")"
-    mkdir -p "$target_dir"
-    cp -v "$f" "$target_dir/" 2>/dev/null || true
-  done
-}
-
-overlay_ui
-overlay_opendbc
 install_plugins
 # pace_lift and lane_keeping were removed from the repo (2026-12-22). Neither had
 # cereal slots or services, so their runtime dirs can go before the cereal step.
@@ -396,7 +346,7 @@ if ! $DRY_RUN; then
     "$PLUGINS_DEST"; do
     find "$dir" -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
   done
-  # Signal plugind to restart plugin processes and UI when offroad
+  # 4. Signal plugind to restart plugin processes and UI when offroad
   touch "$PLUGINS_DEST/.needs_restart"
 fi
 

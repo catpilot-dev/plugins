@@ -175,11 +175,6 @@ def _dash_override(is_metric):
   return out
 
 
-def on_state_subscriptions(services):
-  """Hook callback for ui.state_subscriptions (no-op, speedLimitState is on the plugin bus)."""
-  return services
-
-
 def on_hud_set_speed_override(default, max_color, set_speed_color, set_speed, is_metric):
   """Hook callback for ui.hud_set_speed_override (called only while cruise is set).
 

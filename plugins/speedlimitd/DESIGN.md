@@ -670,11 +670,10 @@ in the rlog.
 | `ui.vehicle_settings` | `ui_overlay.on_vehicle_settings` | Add the "Curve Speed (speedlimitd)" toggle to ui_mod's Driving panel |
 | `ui.render_overlay` | `ui_overlay.on_render_overlay` | Draw the MAX source label and handle the MAX-box tap, only while longitudinal control is active (not LKA mode, not disengaged) |
 | `ui.hud_set_speed_override` | `ui_overlay.on_hud_set_speed_override` | Put `maxKph` (display units) in the stock MAX box while cruise is set; stock otherwise |
-| `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive |
+| `device.health_check` | `planner_hook.on_health_check` | Report whether the `speedlimitd` process is alive; a warning only while onroad (`deviceState.started`), since the process is `only_onroad` |
 
 The process itself (`speedlimitd`, `only_onroad`) is declared under
-`processes`. `ui_overlay.on_state_subscriptions` exists but is a no-op and is
-**not** registered in `plugin.json` (speedLimitState is on the plugin bus).
+`processes`. No cereal subscription hook is needed: speedLimitState is on the plugin bus.
 
 ## MAX block (UI)
 
@@ -742,8 +741,6 @@ declare it, so it is not injected and slot 0 is free.
 | `wayRef` | matched OSM ref (e.g. `G2`) |
 | `roadName` | matched OSM road name |
 | `laneCount` | `lane_count_stable` (debounced) |
-| `laneWidth` | smoothed lane width (m) from the plugin-bus topic `lane_centering_state`; always 0, no current plugin publishes that topic |
-| `laneWidthClass` | road-class hint from lane width; always `''` for the same reason |
 | `curvatureCap` | snapped proactive curve cap (km/h, 0 = none) |
 | `safetyCapped` | a safety cap is the active/binding source |
 | `safetyCap` | lowest safety-class candidate, snapped (km/h, 0 = none), published even when a guessed limit is lower; bounds the lead override |
@@ -783,8 +780,7 @@ toggle), not a param.
 `speed_tables/*.toml` — `cn` (China, GB 5768), `de` (Germany, StVO), `au`
 (Australia). Selected by GPS `bbox` (`country_from_gps`); default is China. Each
 holds `urban`/`nonurban` road-class → `{multi, single}` limits, a
-`default_fallback` and the country `bbox`. `cn` also has a `lane_width_class` table (lane width →
-road-class vote), which has no effect today (see `laneWidth` above). Adding a country is a new TOML, no code change.
+`default_fallback` and the country `bbox`. Adding a country is a new TOML, no code change.
 
 Only `cn` is road-validated (Shanghai). `de` and `au` ship as reasonable
 table values but have never been driven — treat them as starting points, not

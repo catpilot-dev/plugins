@@ -574,9 +574,11 @@ def on_curve_speed_enabled(enabled, sm):
   return enabled
 
 
-def on_health_check(acc, **kwargs):
+def on_health_check(acc, sm=None, **kwargs):
   alive = _pid_alive("speedlimitd")
-  result = {"status": "ok" if alive else "warning", "process_alive": alive}
-  if not alive:
+  # only_onroad process: dead is a fault only once deviceState says onroad
+  fault = not alive and sm is not None and sm.seen['deviceState'] and sm['deviceState'].started
+  result = {"status": "warning" if fault else "ok", "process_alive": alive}
+  if fault:
     result["warnings"] = ["speedlimitd process not running"]
   return {**acc, "speedlimitd": result}

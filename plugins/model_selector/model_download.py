@@ -34,6 +34,12 @@ class ModelType(Enum):
     DM = "dm"
 
 
+# ONNX files this openpilot loads, per model type (ModelSwapper.MODEL_CONFIGS, pinned by a test)
+MODEL_FILES = {
+    'driving': ['driving_supercombo.onnx'],
+    'dm': ['dmonitoring_model.onnx'],
+}
+
 # Model registry location (persists across reboots on C3)
 REGISTRY_FILE = Path('/data/models/model_registry.json')
 
@@ -477,10 +483,9 @@ def add_model_to_registry(model_type: str, model_id: str, name: str, commit: str
     # Determine model type key and files
     if model_type == 'driving':
         registry_key = 'driving_models'
-        files = ['driving_vision.onnx', 'driving_policy.onnx']
     else:
         registry_key = 'dm_models'
-        files = ['dmonitoring_model.onnx']
+    files = list(MODEL_FILES['driving' if model_type == 'driving' else 'dm'])
 
     # Create model entry
     model_entry = {
@@ -674,10 +679,8 @@ def scan_upstream_models(commits_data: list, skip_commits: set = None) -> dict:
         if 'DM:' in model_name or 'dmonitoring' in commit_message.lower():
             model_type = 'dm'
             model_name = model_name.replace('DM:', '').strip()
-            files = ['dmonitoring_model.onnx']
         else:
             model_type = 'driving'
-            files = ['driving_vision.onnx', 'driving_policy.onnx']
 
         clean_name = re.sub(r'[^a-z0-9_]', '', model_name.lower().replace(' ', '_'))
         pr_id = pr_number.strip('#()') if pr_number else commit_hash[:7]
@@ -688,12 +691,33 @@ def scan_upstream_models(commits_data: list, skip_commits: set = None) -> dict:
             'commit': commit_hash,
             'date': commit_date,
             'pr': pr_number,
-            'files': files,
+            'files': list(MODEL_FILES[model_type]),
             'type': model_type,
             'upstream_reverted': reverted.get(commit_hash),
         })
 
     return {'candidates': candidates, 'reverted': reverted}
+
+
+def _fetch_model_commits(per_page: int = 100) -> tuple[list, dict]:
+    """(commits touching a file in MODEL_FILES, {sha: model type}), deduped by sha.
+
+    One request per file, never the directory: that would also return refactors.
+    A commit touching both files counts as driving. Raises on any failed request.
+    """
+    commits, type_by_sha = {}, {}
+    for model_type, filenames in MODEL_FILES.items():
+        for filename in filenames:
+            response = requests.get(
+                "https://api.github.com/repos/commaai/openpilot/commits",
+                params={'path': f"{_RAW_MODEL_DIRS[0]}/{filename}", 'per_page': per_page},
+                headers=_github_headers(), timeout=30,
+            )
+            response.raise_for_status()
+            for commit in response.json():
+                commits.setdefault(commit['sha'], commit)
+                type_by_sha.setdefault(commit['sha'], model_type)
+    return list(commits.values()), type_by_sha
 
 
 def update_registry_from_github():
@@ -714,17 +738,8 @@ def update_registry_from_github():
 
     print("🔍 Checking GitHub for new openpilot models...")
 
-    # Fetch commits from GitHub API
-    github_api_url = "https://api.github.com/repos/commaai/openpilot/commits"
-    params = {
-        'path': 'selfdrive/modeld/models',
-        'per_page': 30  # Check last 30 commits to catch reverts
-    }
-
     try:
-        response = requests.get(github_api_url, params=params, headers=_github_headers())
-        response.raise_for_status()
-        commits_data = response.json()
+        commits_data, type_by_sha = _fetch_model_commits()
     except Exception as e:
         print(f"❌ Failed to fetch commits from GitHub: {e}")
         return 1
@@ -745,6 +760,10 @@ def update_registry_from_github():
     # 60/hr-shared-limit lookup is never spent on a commit whose result will
     # be thrown away.
     scan = scan_upstream_models(commits_data, skip_commits=existing_commits)
+    # The file that changed decides the type, not the commit message
+    for cand in scan['candidates']:
+        cand['type'] = type_by_sha[cand['commit']]
+        cand['files'] = list(MODEL_FILES[cand['type']])
 
     # Mark — never delete — registry entries whose commit was reverted upstream.
     # A revert is not a verdict on whether the model drives; see DESIGN.md.

@@ -350,7 +350,7 @@ class TestScanUpstreamModels:
     assert c['commit'] == 'a' * 40
     assert c['pr'] == '(#37727)'
     assert c['type'] == 'driving'
-    assert c['files'] == ['driving_vision.onnx', 'driving_policy.onnx']
+    assert c['files'] == ['driving_supercombo.onnx']
     assert c['upstream_reverted'] is None
 
   def test_detects_dm_models(self):
@@ -468,8 +468,130 @@ class TestUpdateRegistryFromGithub:
     rc = md.update_registry_from_github()
 
     assert rc in (0, None)
-    # Only the initial commits-list request happened — no PR-fallback lookup.
-    assert len(calls) == 1
+    # Only the commits-list requests happened (one per model file) — no PR-fallback lookup.
+    assert len(calls) == 2
+
+
+_MODELS = 'openpilot/selfdrive/modeld/models'
+_DRIVING_PATH = f'{_MODELS}/driving_supercombo.onnx'
+_DM_PATH = f'{_MODELS}/dmonitoring_model.onnx'
+
+
+class TestUpdateRegistryPerFile:
+  """The commits API is asked per model file, and the file decides the type."""
+
+  @pytest.fixture
+  def registry_file(self, tmp_path, monkeypatch):
+    f = tmp_path / 'model_registry.json'
+    f.write_text(json.dumps({'driving_models': {}, 'dm_models': {}}))
+    monkeypatch.setattr(md, 'REGISTRY_FILE', f)
+    return f
+
+  @staticmethod
+  def _github(monkeypatch, by_path):
+    """Fake commits API: by_path = {path: [commits] or an exception}. Returns the paths asked."""
+    asked = []
+
+    def _get(url, params=None, **kwargs):
+      assert url == 'https://api.github.com/repos/commaai/openpilot/commits', url
+      asked.append(params['path'])
+      answer = by_path[params['path']]
+      resp = MagicMock()
+      if isinstance(answer, Exception):
+        resp.raise_for_status.side_effect = answer
+      else:
+        resp.json.return_value = answer
+      return resp
+
+    monkeypatch.setattr(md.requests, 'get', _get)
+    return asked
+
+  def test_queries_each_model_file_not_the_directory(self, registry_file, monkeypatch):
+    asked = self._github(monkeypatch, {_DRIVING_PATH: [], _DM_PATH: []})
+    assert md.update_registry_from_github() == 0
+    assert asked == [_DRIVING_PATH, _DM_PATH]
+
+  def test_type_and_files_come_from_the_file_not_the_message(self, registry_file, monkeypatch):
+    # Both messages point the message heuristic at the wrong type.
+    self._github(monkeypatch, {
+      _DRIVING_PATH: [_commit('a' * 40, 'Cheddar Model (#1)\n\nalso cleans up dmonitoring')],
+      _DM_PATH: [_commit('b' * 40, 'Sleep shadow mode (#2)')],
+    })
+    assert md.update_registry_from_github() == 0
+    reg = json.loads(registry_file.read_text())
+    assert set(reg['driving_models']) == {'cheddar_model_1'}
+    assert reg['driving_models']['cheddar_model_1']['files'] == ['driving_supercombo.onnx']
+    assert set(reg['dm_models']) == {'sleep_shadow_mode_2'}
+    assert reg['dm_models']['sleep_shadow_mode_2']['files'] == ['dmonitoring_model.onnx']
+
+  def test_commit_touching_both_files_is_added_once_as_driving(self, registry_file, monkeypatch):
+    both = _commit('c' * 40, 'DM: two in one (#3)')
+    self._github(monkeypatch, {_DRIVING_PATH: [both], _DM_PATH: [both]})
+    assert md.update_registry_from_github() == 0
+    reg = json.loads(registry_file.read_text())
+    assert [m['commit'] for m in reg['driving_models'].values()] == ['c' * 40]
+    assert reg['dm_models'] == {}
+
+  def test_revert_of_a_registered_model_is_marked(self, registry_file, monkeypatch):
+    registry_file.write_text(json.dumps({'driving_models': {'nice_1': {'commit': 'a' * 40, 'pr': '(#1)'}},
+                                         'dm_models': {}}))
+    self._github(monkeypatch, {
+      _DRIVING_PATH: [_commit('d' * 40, f"Revert \"Nice (#1)\"\n\nThis reverts commit {'a' * 40}.")],
+      _DM_PATH: [],
+    })
+    assert md.update_registry_from_github() == 0
+    reg = json.loads(registry_file.read_text())
+    assert list(reg['driving_models']) == ['nice_1']
+    assert reg['driving_models']['nice_1']['upstream_reverted'] == 'd' * 40
+
+  @pytest.mark.parametrize('broken', [_DRIVING_PATH, _DM_PATH])
+  def test_any_failed_request_returns_1_and_leaves_the_registry_alone(self, registry_file, monkeypatch, broken):
+    before = registry_file.read_bytes()
+    answers = {_DRIVING_PATH: [_commit('a' * 40, 'Nice (#1)')], _DM_PATH: [_commit('b' * 40, 'DM: Eyes (#2)')]}
+    answers[broken] = md.requests.HTTPError('403 rate limit')
+    self._github(monkeypatch, answers)
+    assert md.update_registry_from_github() == 1
+    assert registry_file.read_bytes() == before
+
+  def test_upstream_entries_are_never_offered_and_need_the_unlock(self, dl_env, registry_file, monkeypatch, capsys):
+    """Connect-on-Device runs update-registry, then check-updates: only the catalog decides what is offered."""
+    self._github(monkeypatch, {_DRIVING_PATH: [_commit('a' * 40, 'Brand New Model (#9)')],
+                               _DM_PATH: [_commit('b' * 40, 'DM: Brand New Eyes (#10)')]})
+    md.check_updates()
+    before = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert md.update_registry_from_github() == 0
+    reg = json.loads(registry_file.read_text())
+    assert 'brand_new_model_9' in reg['driving_models'] and 'brand_new_eyes_10' in reg['dm_models']
+
+    capsys.readouterr()
+    md.check_updates()
+    assert json.loads(capsys.readouterr().out) == before
+
+    calls = []
+    monkeypatch.setattr(md, 'download_file', lambda url, dest, desc=None: calls.append(url))
+    assert md.download_model(md.ModelType.DRIVING, 'brand_new_model_9') == 1
+    assert md.download_model(md.ModelType.DM, 'brand_new_eyes_10') == 1
+    assert calls == []
+    assert md.download_model(md.ModelType.DRIVING, 'brand_new_model_9', allow_untested=True) == 0
+    assert [u.rsplit('/', 1)[1] for u in calls] == ['driving_supercombo.onnx']
+
+
+class TestAddModelToRegistry:
+  @pytest.mark.parametrize('model_type, key, files', [
+    ('driving', 'driving_models', ['driving_supercombo.onnx']),
+    ('dm', 'dm_models', ['dmonitoring_model.onnx']),
+  ])
+  def test_records_the_files_this_version_loads(self, tmp_path, monkeypatch, model_type, key, files):
+    f = tmp_path / 'model_registry.json'
+    f.write_text(json.dumps({'driving_models': {}, 'dm_models': {}}))
+    monkeypatch.setattr(md, 'REGISTRY_FILE', f)
+    assert md.add_model_to_registry(model_type, 'x_1', 'X', 'a' * 40, '2026-12-01', 'd', '#1') == 0
+    assert json.loads(f.read_text())[key]['x_1']['files'] == files
+
+  def test_file_names_match_the_swapper(self):
+    from plugins.model_selector.model_swapper import ModelSwapper, ModelType
+    assert md.MODEL_FILES['driving'] == ModelSwapper.MODEL_CONFIGS[ModelType.DRIVING]['onnx_files']
+    assert md.MODEL_FILES['dm'] == ModelSwapper.MODEL_CONFIGS[ModelType.DM]['onnx_files']
 
 
 class TestUpstreamLayout:
