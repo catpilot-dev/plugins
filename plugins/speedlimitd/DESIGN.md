@@ -437,6 +437,27 @@ once (69 -> 60). The planner assigns a CURVE MAX directly and on the BMW it beco
 setpoint, past the planner's own -0.5 m/s² floor, so each of those steps was a brake pulse of
 up to 2 m/s². Only the sign values `speedLimit` and `curvatureCap` are still snapped.
 
+## Slowing down for exits
+
+### What the map says: `osm_query.OsmTileReader.exit_context`
+
+`exit_context(lat, lon, bearing_deg) -> (ramps, way)` reads the tile that `query()` already
+holds in memory and works in the car's frame (metres ahead, metres to the right):
+
+- `ramps`: sorted `[(ahead_m, side_m)]` for every `*_link` way whose first node is 40 m behind
+  to 400 m ahead and whose first segment is within 45° of the heading. A way is drawn in its
+  driving direction, so this is the point where a ramp leaves the road.
+- `way`: `(highway class, name or ref, distance_m)` of the nearest way with a segment within 30° of
+  the heading (up to 99 m), or None. The heading test is what separates it from `query()`: a street
+  crossing under a viaduct, or the opposite carriageway, is never the way the car is on. The caller
+  decides from the class and the distance whether the car is on a ramp.
+- No tile, a tile still loading, an unusable position or bearing, or any error: `([], None)`.
+  It never blocks and never raises.
+
+Only a ramp's **start point, road class and name** are used, never its curve shape: map curves
+are unreliable here (user rule 2026-07-28), curves stay with the camera. A ramp that starts in the
+next tile (0.25° grid) is not seen.
+
 ## Curve speed ownership on 1.0
 
 openpilot 1.0 added `CurveSpeed` to the e2e candidate (-0.5 m/s² at a_y >= 2.8 within
