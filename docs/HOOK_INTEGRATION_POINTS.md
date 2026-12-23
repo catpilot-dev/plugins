@@ -27,6 +27,7 @@ call site exists but no current plugin registers on it.
 | `car.v_cruise_updated` | `openpilot/selfdrive/car/card.py` | speedlimitd | `(None, v_cruise_helper, CS, enabled, prev_enabled) → None` (void). Runs AFTER the stock step and after `car.cruise_initialized`, before `CS.vCruise` is written: a callback sees the stock result and may amend the helper. speedlimitd uses it to notice a driver change of its seeded set speed |
 | `selfdrived.events_filter` | `openpilot/selfdrive/selfdrived/selfdrived.py` | bmw_e9x_e8x | `(None, events, CS, CS_prev, enabled) → None` (void). bmw_e9x_e8x also uses it to strip 1.0's `startupCruiseCanceled` |
 | `selfdrived.not_running_filter` | `openpilot/selfdrive/selfdrived/selfdrived.py` | c3_compat | `(not_running, ) → subset of not_running` (frozenset; anything else is ignored) |
+| `desire.lane_change_confirm` | `openpilot/selfdrive/controls/lib/desire_helper.py` (in modeld) | bmw_e9x_e8x | `(False, carstate, lateral_active) → bool`. Called on every `DesireHelper.update` (20 Hz) whatever the lane-change state, so a callback can count time by calls. Only an explicit `True` acts: it stands in for the driver's steering press in `preLaneChange`; the blinker, speed, steering-control and blind-spot checks still apply. One extra call in `__init__` (empty `CarState`, `lateral_active=False`) loads the plugins in modeld before its first frame, so every hook module must be importable there. bmw_e9x_e8x: Auto Lane Change, default off (`data/AutoLaneChange`) |
 
 ### Planning
 

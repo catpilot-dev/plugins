@@ -1648,6 +1648,38 @@ The panda side is in *Panda safety* (LKA mode, No servo).
   the first hook call: the hook passes no `CarParams`, and selfdrived blocks on
   the `CarParams` param before its first update.
 
+## Auto Lane Change (`auto_lane_change.py`)
+
+Hook `desire.lane_change_confirm`, called by catpilot's `DesireHelper` in modeld on every model
+frame. Off by default (Driving panel toggle, file `data/AutoLaneChange` = `1`, read once a second).
+A `True` replaces the steering-wheel button; it is not a faked press, because `steeringPressed`
+also feeds driver monitoring, the learners and the lateral controller.
+
+**Nothing checks the next lane**: the E90 has no blind-spot sensor. A wrong or early start is the
+failure that matters, so every doubtful case leaves the start to the button.
+
+- **When.** On the CAN bus (0x1F6) there is one frame per flash, 0.64 s apart. The first still carries
+  the idle bit, so `carState` shows the blinker 0.64-0.66 s after it. `AUTO_AFTER_S` = 1.28 s later is
+  the end of the third flash, 1.92 s after the first frame. Traffic law asks for at least three
+  flashes before the lane change: never lower it. At 20 Hz it falls on the 26th frame after the first
+  one with the blinker (1.30 s). Time is counted in calls, so dropped frames only make it later.
+- **Conditions.** The signal began from both blinkers off while steering control was active and the
+  toggle on; since then the same single blinker, steering control and toggle without a gap and no
+  brake; `vEgo` >= 50 km/h on the trigger frame. The first miss ends it until the next signal, also when
+  the signal is held. Once per signal.
+- **Other side.** Not within 3 s of the other blinker having been on, with or without a gap: pushing
+  the stalk too far when cancelling must not send the car the other way. This looks at the other
+  blinker itself, so hazard lights block both sides for 3 s, and in left, right, left within 3 s only
+  the button starts the last one. Tracked with the toggle off too.
+- **One blinker left over from the hazard lights** is not a new signal: no idle frame announces it, so
+  its flashes cannot be counted.
+- **Flashes per flick.** The car must be coded to more than three flashes per flick (the
+  reference car: five), or the blinker ends about when the trigger comes.
+- **Replay** on routes 5cb-5f0 (205 signals, buttons removed): the 150 signals that meet the rules each
+  started once, 1.30-1.35 s after the blinker in `carState` and at least 1.98 s after the first CAN frame;
+  the other 55 did not start. Toggle off: identical to upstream on every frame.
+- The module runs in modeld: standard library only, nothing from the UI.
+
 ## Fault code scan (`dtc_scan.py`, `kwp.py`, `dtc_ui.py`)
 
 At each ignition-on the plugin reads the BMW fault memories of the modules it can reach, shows a coloured
@@ -1799,7 +1831,7 @@ overlay zone so it does not toggle the sidebar. All UI imports are lazy.
 
 ## Hooks
 
-From `plugin.json` — **ten** hooks:
+From `plugin.json` — **eleven** hooks:
 
 | Hook | Function (module) | Purpose |
 |---|---|---|
@@ -1807,7 +1839,8 @@ From `plugin.json` — **ten** hooks:
 | `controls.post_actuators` | `on_post_actuators` (`register`) | overwrites `actuators.speed` with `long_plan.vTarget` (time-aligned with aTarget) for the DCC v_error gate |
 | `car.cruise_initialized` | `on_cruise_initialized` (`register`) | cruise-ceiling memory: restore `v_cruise_kph_last` (30–145 km/h) on re-engage; otherwise (unless stock resumed the last speed) start at `INITIAL_ENGAGE_KPH` = 100 km/h or the current set speed if higher — openpilot 0.11.2 dropped its 105 km/h experimental-mode start (#39077). In speedlimitd's default mode its `car.v_cruise_update` hook writes MAX into the set speed from the next tick on, so this result only lasts without speedlimitd, without a limit from it, or in its manual mode |
 | `car.post_fingerprint` | `on_post_fingerprint` (`dtc_scan`) | fault-code scan and queued clear inside the ignition-on ELM327 window (see Fault code scan) |
-| `ui.vehicle_settings` | `on_vehicle_settings` (`register`) | append the Engine Data Overlay, Fault Code Scan, K-CAN on CAN2 (only when catpilot has the param) and Lateral Damping rows + the Resume Button note to the Driving panel's vehicle section (only when `CP.brand == 'bmw'`) |
+| `desire.lane_change_confirm` | `on_lane_change_confirm` (`auto_lane_change`) | start the lane change at the end of the third flash when the toggle is on (see Auto Lane Change) |
+| `ui.vehicle_settings` | `on_vehicle_settings` (`register`) | append the Auto Lane Change, Engine Data Overlay, Fault Code Scan, K-CAN on CAN2 (only when catpilot has the param) and Lateral Damping rows + the Resume Button note to the Driving panel's vehicle section (only when `CP.brand == 'bmw'`) |
 | `ui.render_overlay` | `on_render_overlay` (`ui_overlay`) | draw coolant temperature and fuel consumption on the driving HUD, then the fault-code service icon (`dtc_ui.draw`) |
 | `ui.pre_end_drawing` | `on_pre_end_drawing` (`dtc_ui`) | auto-close the fault page (and a stacked confirm dialog) on drive-off / 10 s / `started` False |
 | `device.health_check` | `on_health_check` (`register`) | report whether the BMW interface registered into opendbc |
@@ -1826,12 +1859,13 @@ the Driving panel.
 Params are **files in the plugin's `data/` dir** (runtime:
 `/data/plugins-runtime/bmw_e9x_e8x/data/`), read/written via `register.py`'s
 `_read_param`/`_write_param`. Never `/data/params/d/` (`CanSpeedBus2Kbps` below is
-a catpilot param). `plugin.json` declares only `CruiseCeilingMemory` and
-`TemperatureOverlay`.
+a catpilot param). `plugin.json` declares only `AutoLaneChange`,
+`CruiseCeilingMemory` and `TemperatureOverlay`.
 
 | param | default | live? | note |
 |---|---|---|---|
 | `TemperatureOverlay` | on | yes (read each frame) | coolant temp + fuel consumption on the HUD; Driving-panel toggle "Engine Data Overlay" |
+| `AutoLaneChange` | off | yes (read once a second in modeld) | `1` = the lane change starts by itself after three blinks; Driving-panel toggle |
 | `DtcScan` | off | at the next ignition-on | fault-code scan; Driving-panel toggle (off also deletes a queued clear) |
 | `LateralDamping` | `0` (Off) | latched at each engagement | selector level `0`..`3` = Off / Low / Medium / High, anything else = Off; Driving-panel selector. Rate feedback on the wheel motion, scaled by a curvature gate: none below 0.0005 1/m, full from 0.001 1/m (low-passed desired curvature). See LATERAL_CONTROLLER.md, *Current law* |
 | `LateralDampingGate` | on | latched at each engagement | no UI; `0` = damping without the curvature gate |
@@ -1862,10 +1896,11 @@ Plugin-bus topics. The `bus_logger` plugin records every topic into the rlog as
 
 ```
 bmw_e9x_e8x/
-  plugin.json           # manifest: 10 hooks, 2 declared params, safety model bmw=37
+  plugin.json           # manifest: 11 hooks, 3 declared params, safety model bmw=37
   register.py           # monkey-patch registration + 4 hook callbacks + param IO
   ui_overlay.py         # engine data overlay + LKA badge (ui.render_overlay), LKA border (ui.state_tick)
   fuel_drive.py         # last-drive fuel record for the Home screen (called from ui_overlay)
+  auto_lane_change.py   # lane change after three blinks (desire.lane_change_confirm, in modeld)
   lka_mode.py           # LKA two-stage disengagement (selfdrived.events_filter)
   dtc_scan.py, kwp.py   # fault-code scan + queued clear (car.post_fingerprint), KWP2000 framing
   dtc_ui.py             # service icon + Vehicle service page (ui.render_overlay / ui.pre_end_drawing)
