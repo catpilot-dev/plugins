@@ -1,9 +1,13 @@
-"""Driving panel — the OSM Data Integration toggle, with mapd gone.
+"""Driving panel — the Road Info and OSM Data Integration toggles, with mapd gone.
 
 Source inspection: the panel needs raylib and a UI state, so it is checked by
 what it reads and writes rather than rendered.
 """
+import ast
+import importlib.util
 import os
+
+import pytest
 
 DRIVING_PANEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'driving_panel.py')
 
@@ -30,7 +34,6 @@ def test_osm_toggle_title_and_param():
 def _load_osm_tiles_missing(media_dir, plugin_param=''):
   """Extract _osm_tiles_missing from the panel source and bind stub globals
   (the module itself needs raylib)."""
-  import ast
   tree = ast.parse(_src())
   fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_osm_tiles_missing')
   ns = {'os': os, 'MEDIA_DIR': str(media_dir),
@@ -63,3 +66,33 @@ def test_tiles_missing_persisted_param_wins(tmp_path):
 
 def test_panel_source_does_not_reference_pfeifer_dir():
   assert '0/osm/offline\'' not in _src()
+
+
+def _toggle_shows_on(stored):
+  """Evaluate the panel's own expression for the Road Info toggle's initial state."""
+  assign = next(n for n in ast.walk(ast.parse(_src()))
+                if isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'current_road')
+
+  def read_plugin_param(plugin, key, default=''):
+    assert (plugin, key) == ('ui_mod', 'RoadInfoOverlay')
+    return default if stored is None else stored.strip()
+
+  return eval(compile(ast.Expression(assign.value), DRIVING_PANEL, 'eval'), {'read_plugin_param': read_plugin_param})
+
+
+def _overlay_draws(stored, plugin_dir):
+  spec = importlib.util.spec_from_file_location(
+    'road_info_overlay_toggle_test', os.path.join(os.path.dirname(DRIVING_PANEL), 'road_info_overlay.py'))
+  mod = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(mod)
+  mod._PLUGIN_DIR = str(plugin_dir)
+  if stored is not None:
+    (plugin_dir / 'data').mkdir()
+    (plugin_dir / 'data' / 'RoadInfoOverlay').write_text(stored)
+  return mod._is_enabled()
+
+
+@pytest.mark.parametrize('stored, on', [(None, False), ('', False), ('0', False), ('1', True), ('1\n', True)])
+def test_road_info_toggle_and_overlay_agree(tmp_path, stored, on):
+  assert _toggle_shows_on(stored) is on
+  assert _overlay_draws(stored, tmp_path) is on

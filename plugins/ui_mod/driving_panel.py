@@ -146,7 +146,7 @@ class DrivingLayout(Widget):
 
     # --- Road Info / OSM (if speedlimitd plugin present) ---
     if os.path.isdir(os.path.join(PLUGINS_DIR, 'speedlimitd')):
-      current_road = read_plugin_param('ui_mod', 'RoadInfoOverlay') != '0'
+      current_road = read_plugin_param('ui_mod', 'RoadInfoOverlay') == '1'
       self._road_info = toggle_item(
         "Road Info",
         "Show current road name and highway ref (from OSM) at bottom of HUD.",

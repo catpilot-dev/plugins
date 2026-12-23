@@ -40,7 +40,7 @@ _system_font_ok = None         # None until the first label needs it
 def _is_enabled():
   try:
     with open(os.path.join(_PLUGIN_DIR, 'data', 'RoadInfoOverlay')) as f:
-      return f.read().strip() != '0'
+      return f.read().strip() == '1'
   except (FileNotFoundError, OSError):
     return False  # default off
 

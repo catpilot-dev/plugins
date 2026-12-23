@@ -141,7 +141,7 @@ number, then name (`S20 外环高速`), or whichever of the two is known. It rea
 `wayRef` / `roadName` from speedlimitd's `speedLimitState` topic over the
 plugin bus, opening a `PluginSub` only when the
 `/tmp/plugin_bus/speedLimitState` socket exists and dropping the sub when it
-disappears. Gated by ui_mod's own `RoadInfoOverlay` param (default off);
+disappears. Gated by ui_mod's own `RoadInfoOverlay` param (on only for `1`, as the toggle shows it);
 draws nothing when disabled or when the road has neither.
 
 **Font.** The UI's fonts cannot draw road names: Inter is loaded with ASCII
@@ -212,7 +212,7 @@ ui_mod's **own** param is a file in its data dir
 
 | Param | Owner / store | Meaning |
 |---|---|---|
-| `RoadInfoOverlay` | ui_mod data dir | Road-name overlay on/off (default off) |
+| `RoadInfoOverlay` | ui_mod data dir | Road-name overlay: on only for `1`, unset = off |
 | `OsmDataIntegration` | speedlimitd data dir | OSM-as-base-speed toggle; ui_mod reads/writes it like any other cross-plugin toggle — the region-resolved default and freshness/priority logic live entirely in speedlimitd |
 | `OsmTilesMissing` | speedlimitd data dir, **write-owned by speedlimitd** | Missing-offline-tiles flag consumed by `_osm_tiles_missing()` for the warning row; ui_mod only ever reads it, never writes it |
 | `LongitudinalPersonality` | openpilot `Params` | Driving personality |
