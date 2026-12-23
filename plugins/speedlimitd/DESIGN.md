@@ -423,11 +423,19 @@ cap forever.
 Both curve caps enter the same `min()` as **safety-class** (source 4) sources:
 they inherit the planner hook's gas-suspend and are in the lead-override-
 protected class — a faster lead never lifts a curve cap (route 2fd). Since
-2026-11-12 the daemon also publishes `safetyCap` (km/h, snapped): the lowest
-safety-class candidate (curve cap ≥ 30, reactive cap when engaged), 0 when none, published **even when a guessed limit is
-lower than it**. `speedLimit`/`safetyCapped` alone hide a cap above the guess,
-and a lead override of that guess would lift it; under an override the hook
-outputs `min(v_cruise, safetyCap)` (no offset, immediate) — see Lead override.
+2026-11-12 the daemon also publishes `safetyCap`: the lowest safety-class candidate
+(curve cap ≥ 30, reactive cap when engaged), rounded half up to 1 km/h and **not
+snapped**, 0 when none, published **even when a guessed limit is lower than it**.
+`speedLimit` alone hides a cap above the guess, and a lead override of that guess would
+lift it; the hook bounds its output by `safetyCap` (immediate) — see Lead override. A
+non-finite cap counts as none.
+
+**One number.** `safetyCap` is also the curve value in the [MAX rule](#max-rule-daemon), so
+the planner, the seeded set speed and the screen use the same exact cap. Until 2026-12-23
+it was snapped to 30/40/50/60/80 and a cap near the limit dropped the comfort offset at
+once (69 -> 60). The planner assigns a CURVE MAX directly and on the BMW it becomes the DCC
+setpoint, past the planner's own -0.5 m/s² floor, so each of those steps was a brake pulse of
+up to 2 m/s². Only the sign values `speedLimit` and `curvatureCap` are still snapped.
 
 ## Curve speed ownership on 1.0
 
@@ -485,10 +493,14 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
 `CURVE` / `MANUAL`) and `mode`.
 
 - **speedlimitd mode:** road limit + offset (+15 % below 80 km/h, +10 % from 80,
-  rounded half up; none when `safetyCapped`). A curve cap below that, or any curve
-  cap when there is no road limit, wins and is labelled `CURVE`.
+  rounded half up; always applied). The curve cap (`safetyCap`, to 1 km/h) wins, labelled
+  `CURVE`, when it is below that, or when there is no road limit. On limit 60 (MAX 69) a cap
+  of 69 changes nothing and 68 shows CURVE 68, so during a curve MAX counts down in 1 km/h
+  steps. It can move up by 1 and back, and the label can alternate while the cap sits at the
+  road MAX.
 - **manual mode:** MAX is the driver's own set speed (`maxKph` 0); only a curve cap
   below the set speed shows, as `CURVE`, in both modes.
+- `safetyCapped` = the published label is `CURVE`.
 - **Steadiness.** An `OSM` limit change applies at once. A `VISION` change, up or
   down, applies only after the raw value has stayed on one side of the applied value for
   `VISION_HOLD_S = 3.0 s` (`VisionHold`): a drop once it was continuously below (the
@@ -653,7 +665,7 @@ follows it. Key rules:
 **Safety-cap bound (2026-11-12, kept).** The daemon publishes `safetyCap`, the
 lowest safety-class candidate, even when a guessed limit is lower than it. With
 `safetyCap` > 0 the ceiling is clamped to it once (`_ceiling_ms = cap`, rate 0)
-and the output never exceeds it (no offset, immediately), including on the lead
+and the output never exceeds it (immediately), including on the lead
 override path. Telemetry `safetyBound` marks those ticks. A missing field or 0
 leaves the path unchanged (the override still fails closed).
 
@@ -765,9 +777,9 @@ declare it, so it is not injected and slot 0 is free.
 | `wayRef` | matched OSM ref (e.g. `G2`) |
 | `roadName` | matched OSM road name |
 | `laneCount` | `lane_count_stable` (debounced) |
-| `curvatureCap` | snapped proactive curve cap (km/h, 0 = none) |
-| `safetyCapped` | a safety cap is the active/binding source |
-| `safetyCap` | lowest safety-class candidate, snapped (km/h, 0 = none), published even when a guessed limit is lower; bounds the lead override |
+| `curvatureCap` | proactive curve cap as a sign value: snapped (km/h, 0 = none); the enforced value is `safetyCap` / `maxKph` |
+| `safetyCapped` | a curve / reactive cap is the MAX (`maxLabel` is `CURVE`) |
+| `safetyCap` | lowest safety-class candidate to 1 km/h, not snapped (0 = none), published even when a guessed limit is lower; bounds the hook's output, lead override included |
 | `reactCapEngaged` | reactive a_y cap engaged |
 | `reactCap` | reactive cap value (km/h, 0 = off) |
 | `reactLatAccel` | filtered measured `|a_y|` (m/s²) |

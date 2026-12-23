@@ -35,10 +35,10 @@ from openpilot.common.realtime import Ratekeeper
 # package form in the dev/test layout.
 try:
   from max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, NAME_GUARD_S, VISION_HOLD_S, VisionHold,
-                        compute_max)
+                        compute_max, round_half_up)
 except ImportError:
   from plugins.speedlimitd.max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, NAME_GUARD_S, VISION_HOLD_S,
-                                            VisionHold, compute_max)
+                                            VisionHold, compute_max, round_half_up)
 
 # Mode persisted per onroad session ({"session": deviceState.startedMonoTime, "mode": ...}):
 # a daemon restart mid-drive keeps manual; a new session starts in speedlimitd.
@@ -1393,7 +1393,8 @@ class SpeedLimitMiddleware:
         av = lp.angularVelocityDevice
         vd = lp.velocityDevice
         if getattr(av, 'valid', True) and getattr(vd, 'valid', True):
-          v_ego_meas = abs(float(vd.x))
+          v_dm = abs(float(vd.x))
+          v_ego_meas = v_dm if math.isfinite(v_dm) else 0.0
           a_y_meas = v_ego_meas * float(av.z)
           if v_ego_meas >= KAPPA_MEAS_MIN_V:
             kappa_meas = abs(float(av.z)) / v_ego_meas
@@ -1688,17 +1689,19 @@ class SpeedLimitMiddleware:
     # lead-override protection (route 2fd) does NOT bypass safety-class caps, so
     # a faster lead can never lift the reactive curve cap (even when the cap is
     # above a guessed limit: see safetyCap below).
-    react_cap_kph = self._react_cap_ms * 3.6 if self._react_cap_ms > 0.0 else 0.0
+    react_cap_kph = self._react_cap_ms * 3.6 if 0.0 < self._react_cap_ms < math.inf else 0.0
     react_active = react_cap_kph >= MIN_SPEED_LIMIT
+    curve_cap_kph = float(self.curvature_cap) if MIN_SPEED_LIMIT <= self.curvature_cap < math.inf else 0.0
+    curve_active = curve_cap_kph > 0.0
 
     # Take minimum across all available sources — most conservative valid reading wins.
     candidates = []
     safety_vals = []   # safety-class candidate values (km/h) -> published safetyCap
     if yolo_speed >= MIN_SPEED_LIMIT:
       candidates.append((float(yolo_speed), 1, 0.8))    # yoloDetection
-    if self.curvature_cap >= MIN_SPEED_LIMIT:
-      candidates.append((float(self.curvature_cap), 4, 0.7))  # curvatureLookahead
-      safety_vals.append(float(self.curvature_cap))
+    if curve_active:
+      candidates.append((curve_cap_kph, 4, 0.7))  # curvatureLookahead
+      safety_vals.append(curve_cap_kph)
     if react_active:
       candidates.append((react_cap_kph, 4, 0.7))  # reactiveLatAccel (safety class)
       safety_vals.append(react_cap_kph)
@@ -1722,8 +1725,8 @@ class SpeedLimitMiddleware:
     # Safety cap override — clamp the published limit to the snapped cap, so a
     # tightening curve cap takes effect without lag. Both the
     # proactive curve cap and the reactive measured-a_y cap are safety-critical.
-    if self.curvature_cap >= MIN_SPEED_LIMIT:
-      cap_snapped = snap_to_standard_speed(self.curvature_cap)
+    if curve_active:
+      cap_snapped = snap_to_standard_speed(curve_cap_kph)
       if cap_snapped < self._displayed_speed_limit:
         self._displayed_speed_limit = cap_snapped
     if react_active:
@@ -1731,24 +1734,12 @@ class SpeedLimitMiddleware:
       if react_snapped < self._displayed_speed_limit:
         self._displayed_speed_limit = react_snapped
 
-    # safetyCapped: True whenever a safety cap (proactive curve OR reactive
-    # measured-a_y) is the active (lowest) source OR is at/below the displayed
-    # limit (i.e., the limit IS being constrained by a safety cap). planner_hook uses this to skip the comfort
-    # offset AND to keep the cap in the lead-override-protected class.
-    safety_capped = source == 4 or (
-      self.curvature_cap >= MIN_SPEED_LIMIT
-      and snap_to_standard_speed(self.curvature_cap) <= self._displayed_speed_limit
-    ) or (
-      react_active
-      and snap_to_standard_speed(int(react_cap_kph)) <= self._displayed_speed_limit
-    )
-
-    # safetyCap (2026-11-12): the lowest safety-class candidate, snapped, whether
-    # or not it is the minimum. The published speedLimit is only the min(), so a
-    # curve cap ABOVE a guessed (source 2) limit is otherwise invisible to
-    # planner_hook, and a lead override of that guess would lift it (route 2fd
-    # class). The hook bounds its override output by this. 0 = no safety candidate.
-    safety_cap = snap_to_standard_speed(int(min(safety_vals))) if safety_vals else 0
+    # safetyCap (2026-11-12): the lowest safety-class candidate, to 1 km/h (not
+    # snapped), whether or not it is the minimum. The published speedLimit is only
+    # the min(), so a curve cap ABOVE a guessed (source 2) limit is otherwise
+    # invisible to planner_hook, and a lead override of that guess would lift it
+    # (route 2fd class). The hook bounds its output by this. 0 = no safety candidate.
+    safety_cap = round_half_up(min(safety_vals)) if safety_vals else 0
 
     # --- Mode management ---
     # Commands arrive from carstate (RESUME: toggle_confirm), the card hook and
@@ -1786,10 +1777,10 @@ class SpeedLimitMiddleware:
     if self._vision_hold.last_release:
       self._guard_release, self._guard_release_t = self._vision_hold.last_release, now
     if self._session_resolved:
-      max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_capped,
-                                       float(safety_cap), self._set_kph)
+      max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_cap, self._set_kph)
     else:
       max_kph, max_label = 0, 'MANUAL'
+    safety_capped = max_label == 'CURVE'   # planner_hook assigns such a MAX directly and allows no lead override
 
     # --- Publish ---
     self._sl_pub.send({
@@ -1819,12 +1810,10 @@ class SpeedLimitMiddleware:
       'wayRef': self.last_way_ref,
       'roadName': self.last_road_name,
       'laneCount': self.lane_count_stable,
-      # self.curvature_cap is the RAW enforcement value (unsnapped); the
-      # published/displayed cap is snapped to a standard speed at this one
-      # publish site, same as speedLimit.
-      'curvatureCap': snap_to_standard_speed(self.curvature_cap) if self.curvature_cap >= MIN_SPEED_LIMIT else 0,
+      # Sign value: snapped, same as speedLimit. The enforced cap is safetyCap / maxKph.
+      'curvatureCap': snap_to_standard_speed(curve_cap_kph) if curve_active else 0,
       'safetyCapped': safety_capped,
-      'safetyCap': safety_cap,                       # km/h, 0 = no safety candidate
+      'safetyCap': safety_cap,                       # km/h to 1 km/h, 0 = no safety candidate
       # Reactive measured-a_y cap telemetry (2026-07-28).
       'reactCapEngaged': self._react_cap_ms > 0.0,
       'reactCap': round(react_cap_kph, 1),          # km/h, 0 = disengaged

@@ -26,31 +26,26 @@ def offset_percent(limit_kph: float) -> int:
   return 15 if limit_kph < 80 else 10
 
 
-def _round_half_up(x: float) -> int:
+def round_half_up(x: float) -> int:
   return int(math.floor(x + 0.5))
 
 
-def compute_max(mode: str, road_limit_kph: float, road_label: str, safety_capped: bool,
+def compute_max(mode: str, road_limit_kph: float, road_label: str,
                 curve_cap_kph: float, set_kph: float) -> tuple[int, str]:
   """Return (maxKph, label). maxKph 0 means "nothing to show": the consumers
   fall back to the stock set speed (label MANUAL).
 
-  speedlimitd mode: road limit plus offset (none when safety_capped); a curve
-  cap below that, or any curve cap when there is no road limit, wins as CURVE.
-  manual mode: only a curve cap below the driver's set speed shows (CURVE)."""
+  speedlimitd mode: road limit plus offset (always); a curve cap below that, or
+  any curve cap when there is no road limit, wins as CURVE.
+  manual mode: only a curve cap below the driver's set speed shows (CURVE).
+  The curve cap is rounded to 1 km/h before it is compared."""
+  curve = round_half_up(curve_cap_kph)
   if mode == MODE_SPEEDLIMITD:
     if road_limit_kph > 0:
-      pct = 0 if safety_capped else offset_percent(road_limit_kph)
-      road_max = _round_half_up(road_limit_kph * (100 + pct) / 100.0)
-      if 0 < curve_cap_kph < road_max:
-        return _round_half_up(curve_cap_kph), 'CURVE'
-      return road_max, road_label
-    if curve_cap_kph > 0:
-      return _round_half_up(curve_cap_kph), 'CURVE'
-    return 0, 'MANUAL'
-  if 0 < curve_cap_kph < set_kph:
-    return _round_half_up(curve_cap_kph), 'CURVE'
-  return 0, 'MANUAL'
+      road_max = round_half_up(road_limit_kph * (100 + offset_percent(road_limit_kph)) / 100.0)
+      return (curve, 'CURVE') if 0 < curve < road_max else (road_max, road_label)
+    return (curve, 'CURVE') if curve > 0 else (0, 'MANUAL')
+  return (curve, 'CURVE') if 0 < curve < set_kph else (0, 'MANUAL')
 
 
 NAME_GUARD_S = 15.0   # a same-name VISION drop is ignored for at most this long (continuous raw drop)

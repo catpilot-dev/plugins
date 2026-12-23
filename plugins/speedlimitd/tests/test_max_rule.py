@@ -17,8 +17,8 @@ if _REPO_ROOT not in sys.path:
 from plugins.speedlimitd import max_rule as mr  # noqa: E402
 
 
-def cm(mode='speedlimitd', road=0, label='VISION', capped=False, curve=0, set_kph=0):
-  return mr.compute_max(mode, road, label, capped, curve, set_kph)
+def cm(mode='speedlimitd', road=0, label='VISION', curve=0, set_kph=0):
+  return mr.compute_max(mode, road, label, curve, set_kph)
 
 
 class TestOffset:
@@ -38,8 +38,16 @@ class TestComputeMax:
     assert cm(road=50, label='VISION') == (58, 'VISION')
     assert cm(road=70, label='VISION') == (81, 'VISION')
 
-  def test_safety_capped_no_offset(self):
-    assert cm(road=60, label='VISION', capped=True) == (60, 'VISION')
+  def test_a_curve_cap_near_the_limit_does_not_drop_the_offset(self):
+    assert cm(road=60, label='VISION', curve=69) == (69, 'VISION')
+    assert cm(road=60, label='VISION', curve=68) == (68, 'CURVE')
+    assert cm(road=60, label='VISION', curve=60) == (60, 'CURVE')
+
+  def test_the_curve_cap_is_rounded_before_it_is_compared(self):
+    assert cm(road=60, curve=68.4) == (68, 'CURVE')
+    assert cm(road=60, curve=68.5) == (69, 'VISION')
+    assert cm(mode='manual', set_kph=60, curve=59.5) == (0, 'MANUAL')
+    assert cm(mode='manual', set_kph=60, curve=59.4) == (59, 'CURVE')
 
   def test_curve_cap_speedlimitd(self):
     assert cm(road=80, label='OSM', curve=50) == (50, 'CURVE')

@@ -75,7 +75,7 @@ def mk_state(limit, source=2, safety=False, confirmed=True, road='A', cap=0, lab
   elif safety or source == 4:
     mx, lab = (int(limit), 'CURVE') if limit > 0 else (0, 'MANUAL')
   else:
-    mx, lab = compute_max('speedlimitd', limit, label or 'VISION', False, cap or 0, 0)
+    mx, lab = compute_max('speedlimitd', limit, label or 'VISION', cap or 0, 0)
   d.update(mode='speedlimitd' if confirmed else 'manual', maxKph=mx, maxLabel=lab,
            roadLimit=limit, roadLabel=label or 'VISION', maxSeq=0)
   return d

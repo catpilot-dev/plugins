@@ -45,7 +45,8 @@ Whatever these sources suggest, the car always obeys the **lowest** of them.
   or on faded markings), for at most 15 seconds; a new road name, an unnamed road, the exit-side blinker (right in left-hand-drive traffic, left in right-hand-drive; a signal within
   3 seconds of the drop, which usually means an exit or ramp), rises and map limits are not delayed. When MAX drops,
   the car eases down gently (about 0.5 m/s²) rather than braking hard. Curve
-  limits are shown as MAX with the **CURVE** label in both modes.
+  limits are shown as MAX with the **CURVE** label in both modes; on the way into a curve
+  the number counts down in steps of 1 km/h.
 - **A faster car ahead.** With an OSM (map) limit or in manual mode, MAX is a hard
   limit. With a VISION (guessed) limit, if the car ahead is clearly faster, the
   guess is probably too low, so your car may follow it above MAX, never faster
@@ -89,7 +90,7 @@ The small white label under the MAX box names where the number came from:
 - **VISION** — worked out by speedlimitd itself, from the lane count the camera
   sees or from the map saying you are on a G/S expressway. This is the normal
   label on ordinary roads.
-- **CURVE** — a curve or cornering safety cap is lower than the road limit.
+- **CURVE** — a curve or cornering safety cap is lower than MAX would otherwise be.
 - **MANUAL** — you are in manual mode; the number is your own set speed.
 
 ## Using OSM speed limits

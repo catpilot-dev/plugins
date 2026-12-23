@@ -1533,6 +1533,7 @@ class TestCurvatureCapEnforcementVsDisplay:
     mw.last_way_ref = 'G2'
     mw.last_highway_type = 'motorway'
     mw.curvature_cap = 87   # raw enforcement value — NOT a standard speed
+    mw._session_resolved = True   # MAX (and so safetyCapped) is published only once the session is known
     mw.update()
     published = mw._sl_pub.send.call_args[0][0]
 
@@ -1544,6 +1545,8 @@ class TestCurvatureCapEnforcementVsDisplay:
     # tighter than the 120 km/h the road inference alone would allow.
     assert published['speedLimit'] <= sld.snap_to_standard_speed(87)
     assert published['safetyCapped'] is True
+    # ...while the enforced values are exact.
+    assert published['maxKph'] == published['safetyCap'] == 87
 
   def test_curvature_cap_zero_publishes_zero(self, sld):
     mw = self._mw_for_update(sld)
@@ -1558,7 +1561,7 @@ class TestCurvatureCapEnforcementVsDisplay:
 
 
 class TestSafetyCapPublished:
-  """`safetyCap`: the lowest safety-class candidate (km/h, snapped), published
+  """`safetyCap`: the lowest safety-class candidate (to 1 km/h, not snapped), published
   even when the guessed limit is LOWER than it. The daemon publishes only the
   minimum, so without this field a curve cap above the guess is invisible to
   planner_hook and a lead override would lift it (route 2fd class)."""
@@ -1579,7 +1582,7 @@ class TestSafetyCapPublished:
     mw.curvature_cap = 62
     p = self._pub(mw)
     assert p['speedLimit'] == 40 and p['source'] == 2 and p['safetyCapped'] is False
-    assert p['safetyCap'] == sld.snap_to_standard_speed(62)
+    assert p['safetyCap'] == 62
 
   def test_reactive_cap_above_the_guess_is_published(self, sld):
     mw = self._narrow(sld)
@@ -1587,7 +1590,7 @@ class TestSafetyCapPublished:
     mw.react_lat_accel_threshold = 2.5
     p = self._pub(mw)
     assert p['speedLimit'] == 40 and p['safetyCapped'] is False
-    assert p['safetyCap'] == sld.snap_to_standard_speed(int(70.0 / 3.6 * 3.6))
+    assert p['safetyCap'] == 70
 
   def test_lowest_safety_candidate_wins(self, sld):
     mw = self._narrow(sld)
@@ -1595,8 +1598,7 @@ class TestSafetyCapPublished:
     mw._react_cap_ms = 65.0 / 3.6
     mw.react_lat_accel_threshold = 2.5
     p = self._pub(mw)
-    assert p['safetyCap'] == sld.snap_to_standard_speed(int(65.0 / 3.6 * 3.6))
-    assert p['safetyCap'] < sld.snap_to_standard_speed(90)
+    assert p['safetyCap'] == 65
 
   def test_zero_without_a_safety_candidate(self, sld):
     mw = self._narrow(sld)
@@ -1609,9 +1611,10 @@ class TestSafetyCapPublished:
     mw.last_way_ref = 'G2'
     mw.last_highway_type = 'motorway'
     mw.curvature_cap = 87
+    mw._session_resolved = True   # MAX (and so safetyCapped) is published only once the session is known
     p = self._pub(mw)
     assert p['safetyCapped'] is True
-    assert p['safetyCap'] == sld.snap_to_standard_speed(87) == p['speedLimit']
+    assert p['safetyCap'] == p['maxKph'] == 87 and p['speedLimit'] == 80
 
 
 # ============================================================
@@ -1863,6 +1866,7 @@ class TestReactiveCapIntegration:
     # Simulate an engaged reactive cap at ~60 km/h (16.67 m/s).
     mw._react_cap_ms = 60.0 / 3.6
     mw.react_lat_accel_threshold = 2.5
+    mw._session_resolved = True   # MAX (and so safetyCapped) is published only once the session is known
     mw.update()
     published = mw._sl_pub.send.call_args[0][0]
     assert published['reactCapEngaged'] is True
@@ -2450,6 +2454,7 @@ class TestLaneCountFirstInference:
     mw = self._mw(sld)
     mw.lane_count_stable = 2
     mw.curvature_cap = 30
+    mw._session_resolved = True   # MAX (and so safetyCapped) is published only once the session is known
     mw.update()
     pub = self._published(mw)
     assert pub['speedLimit'] == 30
@@ -3303,6 +3308,7 @@ class TestOsmBaseSelection:
     mw = self._mw_for_update(sld)
     self._arm(mw, 104.6)
     mw.curvature_cap = 50
+    mw._session_resolved = True   # MAX (and so safetyCapped) is published only once the session is known
     mw.update()
     pub = mw._sl_pub.send.call_args[0][0]
     assert pub['speedLimit'] <= sld.snap_to_standard_speed(50)
@@ -3321,6 +3327,7 @@ class TestOsmBaseSelection:
     mw = self._mw_for_update(sld)
     self._arm(mw, 104.6)
     mw.curvature_cap = 57
+    mw._session_resolved = True   # MAX (and so safetyCapped) is published only once the session is known
     mw.update()
     pub = mw._sl_pub.send.call_args[0][0]
     assert pub['speedLimit'] == 60
@@ -4265,9 +4272,9 @@ class TestMaxBlock:
     p = self._tick(mw, 1.0)
     assert p['mode'] == 'manual' and p['confirmed'] is False
     assert p['maxKph'] == 0 and p['maxLabel'] == 'MANUAL'
-    mw.curvature_cap = 80       # a standard speed (the published cap is snapped)
+    mw.curvature_cap = 77
     p = self._tick(mw)
-    assert p['maxKph'] == 80 and p['maxLabel'] == 'CURVE'
+    assert p['maxKph'] == 77 and p['maxLabel'] == 'CURVE'
 
   def test_subscribes_only_to_command_topics_with_a_publisher(self, sld):
     plugin_sub = sys.modules['openpilot.selfdrive.plugins.plugin_bus'].PluginSub
