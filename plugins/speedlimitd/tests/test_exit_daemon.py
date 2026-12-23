@@ -179,6 +179,16 @@ class TestCurve:
     assert r.max == (60, 'EXIT') and r.state['safetyCapped'] is False and r.state['safetyCap'] == 65
     assert r.log[-1].out <= 65
 
+  def test_a_curve_cap_above_the_exit_max_still_binds_at_once(self, road):
+    r = road(v=88.0, ramp=290.0)
+    r.go(1)
+    r.go(1, rightBlinker=True)
+    assert r.max == (60, 'EXIT') and r.log[-1].out > 80     # still easing down
+    r.mw.curvature_cap = 70
+    r.go(0.2)
+    assert r.max == (60, 'EXIT') and r.state['safetyCapped'] is False
+    assert r.log[-1].out <= 70 + 1e-6
+
 
 class TestDriver:
   def test_gas_ends_step_1(self, road):
