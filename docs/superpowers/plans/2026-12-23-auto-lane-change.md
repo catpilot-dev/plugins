@@ -10,8 +10,9 @@ confirm it by pressing steering button." Building starts after Director gate 1 a
 ## How it works today
 - `desire_helper.py` (in modeld, 20 Hz): blinker on at >= 32 km/h -> `preLaneChange`; the button press (published as
   `steeringPressed` + signed `steeringTorque`, `bmw/carstate.py`) -> `laneChangeStarting`.
-- A flick of the stalk blinks for 2.48 s: 4 periods of 0.64 s (192 of 204 signals on the CAN bus). A held signal goes on longer;
-  the car's message does not tell the two apart before 2.48 s.
+- Blink timing on the CAN bus (0x1F6, 205 signals): one frame per blink period of 0.64 s. The first frame still has the "idle" bit set, so
+  `carState` shows the blinker **0.65 s after** the first frame. A flick is 5 frames, over 3.1 s after the first one (192 of 205); a held
+  signal goes on longer. The two cannot be told apart earlier. How many flashes the lamps show is for the user to count.
 - 182 signals with steering control on at >= 32 km/h: the button was pressed in 178, a median 0.1 s after the blinker came on, never
   later than 1.9 s. Not pressed: 4 (two at 43 km/h, one at 75, one at 89).
 - **The E90 has no blind-spot sensor.** openpilot's blind-spot check never sees anything on this car, today and with this change.
@@ -25,43 +26,61 @@ confirm it by pressing steering button." Building starts after Director gate 1 a
    monitoring, lateral learning and the lateral controller.
 2. **bmw plugin, new `auto_lane_change.py`, class `AutoLaneChange`** (pure; counts calls at 20 Hz):
    `update(enabled, left, right, v_ego, brake, lateral_active) -> bool`
-   - The count starts when exactly one blinker comes on while steering control is active. True once, at 1.92 s (three full blink
-     periods), if the same blinker was on without a gap, steering control was active throughout, the brake was not pressed, and
-     v >= 50 km/h at that moment.
+   - The count starts when exactly one blinker comes on in `carState` while steering control is active. True once, `AUTO_AFTER_S = 1.28` s
+     later = three blink periods after the first frame, **about 1.9 s after the flick**, if the same blinker was on without a gap, steering
+     control was active throughout, the brake was not pressed, and v >= 50 km/h at that moment.
    - Once per signal: a held signal does not start a second change; the button still does.
    - Both blinkers on, the other blinker, blinker off, brake or steering control off cancels until the next signal.
+   - **A signal to the other side within 3 s of the end of the last one never starts by itself**, with or without a gap: pushing the stalk too
+     far when cancelling must not send the car the other way. The button works. (No such signal within 5 s in the seven drives.)
+   - The brake is the pedal: during 126 min of openpilot speed control it read pressed in 9 of 37860 samples, 3 of 1618 while slowing
+     harder than 0.6 m/s2. Cruise braking does not block the feature.
    - Dropped model frames only make it later, never earlier.
 3. **Toggle** "Auto Lane Change" in the BMW rows of the Driving panel (`ui.vehicle_settings`), file `data/AutoLaneChange`, **off by default**:
    "Start the lane change by itself after three blinks, from 50 km/h. The car does not check the next lane: look before you signal.
-   Push the stalk the other way or brake to cancel." Read about once a second, so it works at once.
+   To cancel before it starts, push the stalk the other way or brake. After that, only steering stops it." Read about once a second, so it works at once.
 4. The button works as today, before and after the three blinks, also below 50 km/h.
 
 Not changed: lateral control, lane-change length, blinker handling, the alert text "Steer Left to Start Lane Change Once Safe".
 
 ## Effect on the logged signals
-178 of 182 were confirmed anyway; with the toggle on, those changes start about 1.8 s later if the button is not used. The two
-unconfirmed signals at >= 50 km/h (5e7 at 89, 5eb at 75) would have started a lane change; the two at 43 would not. 25 of the 178 were
-below 50 km/h and keep needing the button.
+178 of 182 were confirmed anyway; without the button they start about 1.2 s later than now. 25 of the 178 were below 50 km/h and keep
+needing the button. Lane changes that did not run in the log and would start: 5e7 at 89 and 5eb at 75 km/h (no button), and 5cb +318 s,
+5ef +1539 s, 5f0 +428 s (button pressed, no change started). 5e9 +1556 s and 5ef +453 s started only after a second press and would start
+on the first signal.
 
 ## Risks and limits
-- **Nothing checks the next lane.** The driver has about 1.9 s from the flick to cancel; once the change has started, it stops only by
-  taking over (stock behaviour).
+- **Nothing checks the next lane.** The driver has about 1.9 s from the flick to cancel; once the change has started, only
+  steering against it stops it, the brake does not (stock behaviour).
 - A signal for something else (a turn, pulling out, a warning to others) at >= 50 km/h starts a lane change if there is a lane to go to.
 - Signalling for an exit also starts a lane change; with the exit slowdown the car also eases off then.
+- **modeld loads the plugins**, also with the toggle off: today it loads none. The first `hooks.run` imports all hook modules of the
+  installed plugins, two of them with raylib. It did so on the 0.11 base from May to November 2026, not on 1.0. The toggle does not
+  undo this: the way back is the previous catpilot commit and a reboot.
 - About 4 % of lane changes break off half-way (known 0.11.2 issue, on hold); not changed.
 
 ## Tasks
 - [ ] **1 Engineer, test first, catpilot:** the hook. Without a plugin and with a failing plugin the state sequence equals stock for button,
-  no button, blind spot, low speed; `True` starts in the blinker's direction; non-bool = stock. Hook tables in DESIGN.md.
-- [ ] **2 Engineer, test first, plugins:** `AutoLaneChange` (each condition at its boundary: 1.85 / 1.92 s, 49.9 / 50 km/h, brake for one frame,
-  hazard lights, switched side, blinker already on when steering control starts, held signal, two flicks in a row, NaN speed), the
+  no button, blind spot, low speed; `True` starts in the blinker's direction and does nothing outside `preLaneChange`, with a blind spot or
+  without steering control; non-bool = stock. The warm-up call in `__init__` passes an empty `car.CarState`. Hook tables in DESIGN.md.
+- [ ] **2 Engineer, test first, plugins:** `AutoLaneChange` (each condition at its boundary: 1.25 / 1.30 s, 49.9 / 50 km/h, brake for one frame,
+  hazard lights, switched side without a gap and after 0.5 / 2.9 / 3.1 s, blinker already on when steering control starts, held signal, two flicks in a row, NaN speed), the
   hook function, the toggle, `plugin.json`, README, `docs/HOOK_INTEGRATION_POINTS.md`.
-- [ ] **3 Engineer:** real `DesireHelper` + real hook on the logged signals (carState and latActive at the model's rate): toggle off = identical
-  to stock; toggle on without the button = starts at 1.9-2.0 s where expected.
-- [ ] **4 PM:** both suites, own replay, hook time per call (< 0.1 ms on the laptop), render of the Driving panel.
+- [ ] **3 Engineer:** real `DesireHelper` + real hook on the logged signals (carState and latActive at the model's rate; add brake). Expected set,
+  written down before the run: one blinker on through the trigger, steering control on throughout, no brake, >= 50 km/h. Pass: (a) toggle
+  off = identical to stock; (b) toggle on, buttons removed = every signal of the set starts 1.25-1.40 s after the blinker in `carState` and no other,
+  each non-start listed with its reason; (c) toggle on with the logged buttons = no start that stock did not have, except the ones
+  listed above.
+- [ ] **4 PM:** both suites, own replay, hook time per call (< 0.1 ms on the laptop), `DesireHelper()` with the real plugin set in a fresh process:
+  load time, memory, no logged exception. Render of the Driving panel.
 - [ ] **5 Director gate 2, report, ask before deploy** (catpilot change: needs a reboot).
 
-## Road check after deploy
-Toggle on, 10 lane changes at >= 50 km/h on a clear road, no button: each starts about 2 s after the flick. Once: cancel with the stalk;
-once: cancel with the brake. Then toggle off: a flick alone must not start a change. **Turn the toggle off** if a change starts
-without a signal, to the wrong side, or after a cancel.
+## After deploy
+1. **Parked, toggle off:** modeld runs, frame drops and model execution time as before, no `hooks:` exceptions in the log. Otherwise roll back.
+2. **Parked, ignition on:** count the flashes of one flick; flick, then cancel with the stalk, twice; read the log. The first cancel is
+   not tried at speed.
+3. **Road, clear lanes, >= 50 km/h:** 10 lane changes without the button, each starts about 2 s after the flick. One cancel with the stalk,
+   one with the brake. Toggle off: a flick alone must not start a change.
+
+**Turn the toggle off** if a change starts without a signal, to the wrong side, or after a cancel. Record `desire_helper.py` as patched in
+`REBASE_LEDGER_v1.0.md`.
