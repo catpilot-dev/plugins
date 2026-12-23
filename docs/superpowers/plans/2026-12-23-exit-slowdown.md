@@ -31,11 +31,10 @@ Routes 5cb, 5e7, 5e9, 5eb, 5ef, 5f0 (197 min).
      exit-side blinker tick (about 5 s after a 2 s signal), v >= 50, no gas, published `osmHwType` not `motorway` (the camera
      undercounts lanes on expressways, route 534). MAX 60, 0.5 m/s2, until the lanes are back or 5 s; by then the normal road limit has
      followed (3 s hold).
-   - **Step 2, on the ramp**, only from step 1 by map: `on_ramp` no more than 30 m before the ramp start, or, past the ramp start,
-     two map queries in a row (1 Hz) that do not match the main road. 0.8 m/s2, MAX 46 (= today's ramp MAX) with <= 2 lanes, else 60.
+   - **Step 2, on the ramp**, only from step 1 by map: `on_ramp` no more than 30 m before the ramp start. 0.8 m/s2, MAX 46 (= today's ramp MAX) with <= 2 lanes, else 60.
    - **Back from step 2:** two map queries in a row that match the main road by name -> step 1, or over when 60 m past the ramp
      start. **This does not depend on the lane count.** Also over: 20 s, or 3 s off the ramp with >= 3 lanes.
-   - **Step 1 by map ends:** 60 m past the ramp start. **Gas ends step 1** (until the next signal); in step 2 it only suspends, as
+   - **Step 1 by map ends:** 60 m past the ramp start. **Gas ends step 1** until a new signal (a held blinker does not restart it); in step 2 it only suspends, as
      today. The other-side blinker ends everything. MAX is then the normal road MAX at once.
    - **Road limit falls within 10 s after an exit signal:** 0.8 instead of 0.5 m/s2, for 20 s or until the limit rises again.
      When the limit falls is not changed.
@@ -64,13 +63,19 @@ Not changed: curve caps, reactive cap, VISION hold and its guards, expressway ho
 | 5f0 金海路 exit: speed at the curve, braking, a_y | 55, -1.79, 3.3 | 46, -1.03, 2.4 |
 
 **How often** (`out/exit_open.txt`, 197 min): step 1 by map 19 times, 17 of them real exits or side roads;
-step 1 by camera 24 times, 12 of them over in under 3.5 s because the lanes came back (some overlap with the map starts); firm
-descent after a signalled limit drop 29 times, 18 at >= 50 km/h, 7 of those 18 undone within 8 s. MAX lowered 3.4 min in total.
+step 1 by camera 22 times, 12 of them over in under 3.5 s because the lanes came back (some overlap with the map starts); firm
+descent after a signalled limit drop 29 times, 18 at >= 50 km/h, 7 of those 18 undone within 8 s. MAX lowered 3.2 min in total.
 
 **Cost when it is not an exit**
 - **By map:** worst is 5ef +767 s, a lane change to the right 266 m before a ramp not taken: 89 -> 63 km/h over about 15 s at
   0.56 m/s2 on the expressway, 3.5 s lost. 5cb +1214 s (ramp 18 m ahead, briefly matched as the ramp): 80 -> 74.
-- **By camera:** up to 6 km/h for a moment, 0.5 s lost each (8 cases). Alone, the camera rule is right for about 14 of 30 signals
+- **By map, where the map takes the through road for a ramp:** 五洲大道 at X610 is matched as `trunk_link` for about 9 s. A signalled
+  lane change up to 300 m before it gives a false step 2 of 8.8 s: MAX 60 at 0.8 m/s2 (84 -> 60), or 46 if the camera reads 2 lanes
+  (84 -> 46). These are MAX targets, not simulated speeds.
+- **Stress test** (`exit_inject.py`): a 3 s signal injected at each of 235 moments over 20 ramps the driver passed without
+  signalling. False step 2 in 32, at most 8.8 s. Median loss of the MAX target per pass 18 km/h, worst 26; with lanes forced to 2: 19
+  and 38.
+- **By camera (gains little: 金海路 46 instead of 48 km/h and -1.03 instead of -1.22 at the curve):** up to 6 km/h for a moment, 0.5 s lost each (8 cases). Alone, the camera rule is right for about 14 of 30 signals
   (`lane_rule.py`), so it only eases.
 - **Firmer descent after a signalled limit drop:** fires after any exit-side signal, also far from exits. Where the drop was undone
   within 8 s, braking is up to 0.76 instead of 0.56 m/s2 and the speed up to 4 km/h lower (`exit_firm.py`; 5cb +394 s goes 8
@@ -86,16 +91,20 @@ descent after a signalled limit drop 29 times, 18 at >= 50 km/h, 7 of those 18 u
 | main road MAX 70 (no camera rule) | -1.41 / 2.56, 54 km/h at the curve | 19 |
 | range 200 m (no camera rule) | -2.00 / 2.58 | 0 |
 | ramp starts 40 m later than mapped (no camera rule) | -1.41 / 2.56 | 20 |
-| **lane count always 2**, with / without the main-road release | -1.41 / 2.56 | 23 / 35 |
+| lane count always 2, with / without the main-road release (12 logged signals; see the stress test) | -1.41 / 2.56 | 23 / 35 |
 
 Sideways limit 8-18 m and range 400 m: same exit figures; 12 m and more add one false start.
 
 ## Risks and limits
 - The settings were chosen on the same six drives, on the user's usual roads. 5f0 is the only one not used for the curve change.
 - The simulated car is 3 km/h slower at the curve than the logs (median; -14..+9, 21 approaches). It never presses the gas.
-- Easing off starts on the main road, in front of following traffic: at most 0.5 m/s2 and never below 60 there. The user chose the
+- Easing off starts on the main road, in front of following traffic: 0.5 m/s2 and not below 60 in step 1. **A
+  false step 2 goes further**: 0.8 m/s2, and down to 46 when the camera reads 2 lanes (see the cost above). The user chose the
   start at the signal and says "normally when passing by exits, I will not blink". A lane change to the right within 300 m before
-  a ramp is still taken for an exit; **the user has to accept the 89 -> 63 case before the build.**
+  a ramp is still taken for an exit; **the user has to accept the 89 -> 63 and 84 -> 60 cases before the build.**
+- A false step 2 on a main road without a name, or whose name changes there, ends only by the ramp match, lane count or 20 s.
+- The camera rule can start again when the lanes flicker under a held blinker; 5 s is per start.
+- A real ramp that the map match misses (5e7 +531 s) ends step 1 at 60 m; MAX goes up until the curve cap or the limit arrives.
 - An exit that is neither signalled, nor on the map, nor narrowing is not slowed earlier than today.
 - A map match that returns to the main road on a real ramp lifts MAX to the normal road MAX, as today (5e9 +1530 s).
 - A ramp whose start lies in the next tile (0.25 deg grid) is not seen.
@@ -106,7 +115,7 @@ Sideways limit 8-18 m and range 400 m: same exit figures; 12 m and more add one 
 - [ ] **2 Engineer, test first: `ExitSlow`.** Every transition and limit in change 2 at its boundary. Named cases: one false ramp match
   on the main road with the lane count 2 throughout -> back within 2 map queries; hazard lights with a ramp ahead -> MAX never
   changes; gas in step 1 and in step 2; the firm rate ends when the road limit rises; blinker held, repeated, or on again on the
-  ramp; other blinker; main road without a name; clock jumps; NaN speed; lane flicker 2/3/4; limit drop at 9.9 / 10.1 s.
+  ramp; a new signal after gas; other blinker; main road without a name; main road whose name changes after the ramp start; clock jumps; NaN speed; lane flicker 2/3/4; limit drop at 9.9 / 10.1 s.
 - [ ] **3 Engineer, test first: daemon, `compute_max`, `planner_hook`.** Real daemon publish feeding the real hook: EXIT 60 -> 46 with
   no output step below the car's speed and no slope above the published rate; CURVE below EXIT and back; gas; manual; stale
   state and heartbeat loss after 0.8 (descends at 0.5); other country; older daemon without `descent`; right-hand-drive side; the
@@ -117,7 +126,7 @@ Sideways limit 8-18 m and range 400 m: same exit figures; 12 m and more add one 
   `exitPhase > 0` only `descent` may differ; `roadLimit`, `speedLimit`, `safetyCap` identical everywhere; starts equal
   `out/exit_open.txt` (explain any difference).
 - [ ] **5b PM.** Full suites (plugins, catpilot venv). `exit_sim.py` with the built `ExitSlow` and hook: within 2 km/h and 0.1 m/s2 of
-  the table. Render the MAX box with EXIT 60 and 46 for the user. `exit_context` on the laptop: < 2 ms per call.
+  the table; `exit_inject.py` with the built class: no false step 2 longer than 9 s. Render the MAX box with EXIT 60 and 46 for the user. `exit_context` on the laptop: < 2 ms per call.
 - [ ] **6 Director gate 2, report, ask before deploy.** At deploy, before the install: time `exit_context` on the C3 from a temporary
   folder, < 20 ms per call, else stop.
 
@@ -125,5 +134,5 @@ Sideways limit 8-18 m and range 400 m: same exit figures; 12 m and more add one 
 At least 4 signalled exits under openpilot speed, one from the S20. Pass: at the first ramp curve <= 60 km/h (S20), hardest
 braking <= 1.2 m/s2, no driver brake needed for the curve. Count signals without an exit that lowered MAX, and exits where
 MAX went up again on the ramp. **Roll back** (plugins
-f27e781, install.sh) if it slows for a ramp that is not on the driver's side, stays at 60 or 46 for more than 10 s on the main
-road, or following traffic makes the easing uncomfortable.
+f27e781, install.sh) if it slows for a ramp that is not on the driver's side, stays at 60 for more than 20 s or at 46 for more than 5 s on
+the main road, or following traffic makes the easing uncomfortable.
