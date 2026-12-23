@@ -557,10 +557,12 @@ Vision is noisy, so nearly every input is debounced before it moves the limit:
 `max_rule.py` (pure functions) turns the fused limit into the **MAX** the screen
 shows and the planner targets; `speedlimitd.py` publishes it as `maxKph` (integer
 km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
-`CURVE` / `MANUAL`) and `mode`.
+`EXIT` / `CURVE` / `MANUAL`) and `mode`.
 
 - **speedlimitd mode:** road limit + offset (+15 % below 80 km/h, +10 % from 80,
-  rounded half up; always applied). The curve cap (`safetyCap`, to 1 km/h) wins, labelled
+  rounded half up; always applied). An exit MAX (60 or 46, no offset, see
+  [Slowing down for exits](#slowing-down-for-exits)) below that replaces it, labelled `EXIT`; it does
+  not touch the road limit. The curve cap (`safetyCap`, to 1 km/h) wins, labelled
   `CURVE`, when it is below that, or when there is no road limit. On limit 60 (MAX 69) a cap
   of 69 changes nothing and 68 shows CURVE 68, so during a curve MAX counts down in 1 km/h
   steps. It can move up by 1 and back, and the label can alternate while the cap sits at the
@@ -600,7 +602,7 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   78 to 24 of 61 - the count of hold 4.5 s without a guard (24 of 61). Only ~41 % of the
   blocked dips recovered within 15 s, so it is a delay more than a filter.
 - **Drops** are gentle: the planner descends to a lower MAX at
-  `CEIL_A_DOWN = 0.5` m/s² (below); curve caps are assigned directly. The same holds for
+  `CEIL_A_DOWN = 0.5` m/s², or 0.8 at an exit (below); curve caps are assigned directly. The same holds for
   every other transition that lowers an output that was above the set speed (stale
   state, heartbeat loss, a lead release): an
   output guard (`_guard_output`) anchors at the previous output and descends on the
@@ -658,10 +660,17 @@ follows it. Key rules:
   limit is applied immediately rather than ramped from stale state.
 
   **Safety caps bypass the ramp** — `safetyCapped` assigns the target directly.
-  A tightening curve cannot wait out a 24 s ramp. `CEIL_A_DOWN` (0.5) is kept
-  strictly below `COMFORT_BRAKE` (0.8) so a safety cap's own distance-aware
-  profile is never gentler than the comfort ramp — a safety cap always wins by
-  simply being steeper, and the two can never fight.
+  A tightening curve cannot wait out a 24 s ramp. The descent rate is never above
+  `COMFORT_BRAKE` (0.8), so a safety cap's own distance-aware profile is never gentler
+  than the ramp and the two can never fight.
+
+  **Published descent rate.** `descent` in `speedLimitState` (0.5, or 0.8 at an
+  [exit](#slowing-down-for-exits)) sets the peak rate of the ramp and of the output guard, clamped to
+  `CEIL_A_DOWN..CEIL_A_DOWN_MAX` (0.5..0.8). It counts only from a fresh state with a fresh
+  heartbeat: a missing field (older daemon), a value that is not a finite number, stale state, no data and heartbeat
+  loss all give 0.5. When the rate falls from 0.8 to 0.5 in the middle of a descent, the slope follows at the jerk
+  limit (0.6 s); the output guard allows for the ceiling's own slope, or it would take that as a step and make the
+  car's deceleration dip to 0.3.
 
   The descent rate is the comfort knob. It started at 0.8 (= `COMFORT_BRAKE`)
   and was lowered to 0.5 after route 45f, where the ramp was confirmed binding
@@ -705,7 +714,7 @@ follows it. Key rules:
   limit is too low. When the MAX label is `VISION` (not a safety cap) and the lead
   is above MAX (enter at ×1.05, stay at ×1.00), the car may follow it above MAX —
   never faster than the lead's **last** speed (decision C), held through the
-  override hold, bounded by the daemon's `safetyCap` when > 0. `OSM` and `MANUAL`
+  override hold, bounded by the daemon's `safetyCap` when > 0. `OSM`, `EXIT` and `MANUAL`
   MAX are hard limits and `CURVE` is a safety cap: none can be overridden, and a
   fast lead never lifts a curve/reactive cap (route 2fd). Debounce: ON after
   `LEAD_OVERRIDE_ENTER_S = 0.5` s of continuous qualifying ticks, OFF

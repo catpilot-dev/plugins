@@ -14,7 +14,7 @@ except ImportError:
 # suggests the guess is wrong, so the car may follow it above MAX — never faster than
 # the lead: the override target is the followed lead's LAST speed (decision C,
 # 2026-12-17), held through the override hold, after which the ceiling descends to MAX
-# at CEIL_A_DOWN. OSM and MANUAL MAX are hard limits (no override); a CURVE MAX is a
+# at CEIL_A_DOWN. OSM, EXIT and MANUAL MAX are hard limits (no override); a CURVE MAX is a
 # safety cap (no override). While ON the output is also bounded by the daemon's
 # `safetyCap` (the lowest safety-class candidate, published even when a guessed limit
 # is lower than it), so a fast lead never lifts a curve cap (route 2fd).
@@ -39,10 +39,9 @@ LEAD_OVERRIDE_HOLD_S = 1.0   # s since the last qualifying tick before it turns 
 # Only the DESCENT is shaped. A rising limit is a release, not a manoeuvre:
 # the ceiling goes straight to the higher target and DCC's own ~+0.5 m/s²
 # envelope shapes the acceleration from there.
-CEIL_A_DOWN = 0.5    # m/s²  peak descent rate — deliberately gentler than
-                     #       speedlimitd's COMFORT_BRAKE (0.8), so the comfort ramp
-                     #       is always the gentler of the two and a safety cap
-                     #       still wins simply by being steeper
+CEIL_A_DOWN = 0.5    # m/s²  peak descent rate, and the fallback for the published one
+CEIL_A_DOWN_MAX = 0.8  # m/s²  highest `descent` accepted from the daemon (exits): speedlimitd's
+                     #       COMFORT_BRAKE, so the ramp is never steeper than a safety cap
 CEIL_J_DOWN = 0.5    # m/s³  jerk limit on the descent
 CEIL_DT_MAX = 0.2    # s     dt clamp (plannerd ticks at DT_MDL = 0.05)
 
@@ -176,8 +175,16 @@ def _heartbeat_fresh(now) -> bool:
   return now - _alive_t <= HEARTBEAT_MAX_AGE_S and now - t <= HEARTBEAT_MAX_AGE_S
 
 
-def _advance_ceiling(ceiling_ms, rate_ms2, target_ms, dt):
-  """Advance the allowed-speed ceiling one tick toward target_ms.
+def _descent_rate(state) -> float:
+  """The daemon's `descent` (m/s2) within CEIL_A_DOWN..CEIL_A_DOWN_MAX; CEIL_A_DOWN if missing or not a finite number."""
+  d = state.get('descent')
+  if isinstance(d, bool) or not isinstance(d, (int, float)) or not math.isfinite(d):
+    return CEIL_A_DOWN
+  return min(max(d, CEIL_A_DOWN), CEIL_A_DOWN_MAX)
+
+
+def _advance_ceiling(ceiling_ms, rate_ms2, target_ms, dt, a_down=CEIL_A_DOWN):
+  """Advance the allowed-speed ceiling one tick toward target_ms, at a_down at most.
 
   Returns (ceiling_ms, rate_ms2). A pure function of its arguments and the
   CEIL_* constants — no vehicle state, no clock — so the trajectory for a
@@ -204,7 +211,7 @@ def _advance_ceiling(ceiling_ms, rate_ms2, target_ms, dt):
   # bleed starts late, and the ceiling lands on the target with slope still on
   # it (measured: −0.15 m/s² left at arrival, 6× the jerk step).
   reach = math.sqrt(2.0 * CEIL_J_DOWN * max(0.0, -err - abs(rate_ms2) * dt))
-  want = -min(CEIL_A_DOWN, reach)
+  want = -min(a_down, reach)
 
   rate_ms2 += max(-dj, min(dj, want - rate_ms2))
   ceiling_ms += rate_ms2 * dt
@@ -248,13 +255,13 @@ def _gas_pressed(sm) -> bool:
     return False
 
 
-def _guard_output(out, v_cruise, v_ego, now, hard, enabled=True):
+def _guard_output(out, v_cruise, v_ego, now, hard, enabled=True, a_down=CEIL_A_DOWN):
   """Continuity of the raised output. While the planner raises above the set speed (a MAX
   above it, a lead override), ANY transition that lowers the output — tap / RESUME / stalk
   latch to manual, stale state, heartbeat loss, a lead release — must descend, not step.
   So when the previous output was above the previous set speed (ours, not the driver's) and
   this tick would drop it by more than the descent rate allows, the output is held and comes
-  down on the jerk-limited ceiling profile (CEIL_A_DOWN / CEIL_J_DOWN) from its last slope.
+  down on the jerk-limited ceiling profile (a_down / CEIL_J_DOWN) from its last slope.
   The held value never exceeds what the car is doing: it is anchored at
   min(previous output, max(v_ego, new target)) and clamped to max(v_ego, target) on every
   tick. A cap far above the car would let it accelerate after the driver asked it to hold or
@@ -267,12 +274,13 @@ def _guard_output(out, v_cruise, v_ego, now, hard, enabled=True):
   dt = min(max(now - _gd_last_t, 0.0), CEIL_DT_MAX) if _gd_last_t is not None else 0.0
   _gd_last_t = now
   final = out
+  ramp = max(a_down, -_ceiling_rate)       # a ceiling still easing off a firmer rate is no step
   if enabled:
     if _gd_ms is None and _prev_out_ms is not None and _prev_vin_ms is not None \
-        and _prev_out_ms > _prev_vin_ms + 1e-6 and out < _prev_out_ms - CEIL_A_DOWN * dt - 1e-6:
-      _gd_ms, _gd_rate = min(_prev_out_ms, max(v_ego, out)), min(0.0, max(-CEIL_A_DOWN, _out_slope))
+        and _prev_out_ms > _prev_vin_ms + 1e-6 and out < _prev_out_ms - ramp * dt - 1e-6:
+      _gd_ms, _gd_rate = min(_prev_out_ms, max(v_ego, out)), min(0.0, max(-a_down, _out_slope))
     if _gd_ms is not None:
-      g, r = _advance_ceiling(_gd_ms, _gd_rate, out, dt)
+      g, r = _advance_ceiling(_gd_ms, _gd_rate, out, dt, a_down)
       if g > max(v_ego, out) + 1e-9:
         g, r = max(v_ego, out), 0.0          # never above what the car is doing
       if hard is not None and g > hard:
@@ -315,9 +323,10 @@ def on_v_cruise(v_cruise, v_ego, sm):
         'maxKph': 0, 'maxLabel': '', 'mode': '', 'raiseAllowed': False}
 
   hard = [None]    # a curve / safety cap bounding this tick's output: never held above by the guard
+  a_down = CEIL_A_DOWN   # this tick's descent rate; only a fresh, vouched-for state changes it
 
   def _emit(out, state, guard=True):
-    out = _guard_output(out, v_cruise, v_ego, time.monotonic(), hard[0], enabled=guard)
+    out = _guard_output(out, v_cruise, v_ego, time.monotonic(), hard[0], enabled=guard, a_down=a_down)
     tl['state'] = state
     tl['vCruiseOut'] = round(out * KPH, 1)
     tl['capActive'] = out < v_cruise - 1e-9
@@ -380,6 +389,8 @@ def on_v_cruise(v_cruise, v_ego, sm):
   safety_capped = _sl_data.get('safetyCapped', True)
   target_ms = max_kph * CV.KPH_TO_MS
   raise_allowed = _heartbeat_fresh(now)
+  if raise_allowed:
+    a_down = _descent_rate(_sl_data)
   # safetyCap (km/h) from the daemon; None = an older daemon without the field,
   # in which case the override fails closed (nothing qualifies).
   safety_cap_kph = _sl_data.get('safetyCap')
@@ -425,10 +436,10 @@ def on_v_cruise(v_cruise, v_ego, sm):
                   anchorTo=round(anchored * KPH, 2))
         _ceiling_ms, _ceiling_rate = anchored, 0.0
     dt = min(max(now - _last_t, 0.0), CEIL_DT_MAX) if _last_t is not None else 0.0
-    _ceiling_ms, _ceiling_rate = _advance_ceiling(_ceiling_ms, _ceiling_rate, target_ms, dt)
+    _ceiling_ms, _ceiling_rate = _advance_ceiling(_ceiling_ms, _ceiling_rate, target_ms, dt, a_down)
     if _after_gas and not gas and v_ego > _ceiling_ms:
       # Gas released above MAX: no hold floor — anchor at v_ego and descend to MAX
-      # at CEIL_A_DOWN, instead of dropping the output to MAX in one step.
+      # at the descent rate, instead of dropping the output to MAX in one step.
       tl.update(anchored=True, anchorFrom=round(_ceiling_ms * KPH, 2), anchorTo=round(v_ego * KPH, 2))
       _ceiling_ms, _ceiling_rate = v_ego, 0.0
   _was_manual = False
@@ -444,7 +455,7 @@ def on_v_cruise(v_cruise, v_ego, sm):
   _after_gas = False
 
   # Lead override (debounced, VISION only). Qualifying = a VISION MAX that is not
-  # a safety cap and a lead above MAX (enter x1.05, stay x1.00). OSM / MANUAL /
+  # a safety cap and a lead above MAX (enter x1.05, stay x1.00). OSM / EXIT / MANUAL /
   # CURVE: MAX is a hard limit. A safety-capped tick clears it with no hold and no
   # re-anchor (the cap was assigned directly above). The release re-anchor runs
   # here so the output can never fall below v_ego on the release tick.

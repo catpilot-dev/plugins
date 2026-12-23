@@ -1,8 +1,8 @@
 """The speedlimitd MAX rule — pure functions, no I/O, no clock of their own.
 
 MAX is the allowable maximum speed the driving screen shows and the planner
-obeys: the road limit plus its comfort offset, a curve cap, or the driver's
-manual set speed. This module holds the arithmetic; speedlimitd.py feeds it and
+obeys: the road limit plus its comfort offset, the exit MAX, a curve cap, or the
+driver's manual set speed. This module holds the arithmetic; speedlimitd.py feeds it and
 publishes the result in speedLimitState (maxKph / maxLabel).
 
 Spec: docs/superpowers/specs/2026-12-17-speedlimitd-max-block-design.md
@@ -31,18 +31,21 @@ def round_half_up(x: float) -> int:
 
 
 def compute_max(mode: str, road_limit_kph: float, road_label: str,
-                curve_cap_kph: float, set_kph: float) -> tuple[int, str]:
+                curve_cap_kph: float, set_kph: float, exit_max_kph: float = 0) -> tuple[int, str]:
   """Return (maxKph, label). maxKph 0 means "nothing to show": the consumers
   fall back to the stock set speed (label MANUAL).
 
-  speedlimitd mode: road limit plus offset (always); a curve cap below that, or
-  any curve cap when there is no road limit, wins as CURVE.
+  speedlimitd mode: road limit plus offset (always); an exit MAX (exit_slow.py, no
+  offset, 0 = none) below that wins as EXIT; a curve cap below either, or any curve
+  cap when there is no road limit, wins as CURVE.
   manual mode: only a curve cap below the driver's set speed shows (CURVE).
   The curve cap is rounded to 1 km/h before it is compared."""
   curve = round_half_up(curve_cap_kph)
   if mode == MODE_SPEEDLIMITD:
     if road_limit_kph > 0:
       road_max = round_half_up(road_limit_kph * (100 + offset_percent(road_limit_kph)) / 100.0)
+      if 0 < exit_max_kph < road_max:
+        road_max, road_label = round_half_up(exit_max_kph), 'EXIT'
       return (curve, 'CURVE') if 0 < curve < road_max else (road_max, road_label)
     return (curve, 'CURVE') if curve > 0 else (0, 'MANUAL')
   return (curve, 'CURVE') if 0 < curve < set_kph else (0, 'MANUAL')
