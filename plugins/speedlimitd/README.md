@@ -33,7 +33,7 @@ It works out the limit from what it can see and what it knows about the road:
 - **Exits (China).** When you signal towards the exit side at 50 km/h or more and a ramp starts within 300 m, or the
   road narrows to two lanes, MAX eases to 60 and the car starts slowing on the main road. On the ramp it goes
   on to 46 where the ramp has one or two lanes. If you do not take the exit, MAX returns to the road's limit shortly
-  after the ramp, or at once when you press the gas or signal the other way. A lane change towards the exit side just
+  after the ramp, or at once when you signal the other way or, before the ramp, press the gas. A lane change towards the exit side just
   before a ramp looks the same and slows the car too. Hazard lights are ignored.
 
 Whatever these sources suggest, the car always obeys the **lowest** of them.

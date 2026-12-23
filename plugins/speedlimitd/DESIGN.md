@@ -464,8 +464,8 @@ next tile (0.25° grid) is not seen.
 **Why (2026-12-23, routes 5cb, 5e7, 5e9, 5eb, 5ef, 5f0, 197 min).** Without it the ramp limit reaches
 MAX a median 7.5 s after the driver signals (same-name guard, expressway hold, 3 s VISION hold), then
 MAX falls at 0.5 m/s² and the car follows about 3 s behind; the model sees a ramp curve late as well
-(5f0, S20 exit: first curve cap 63 m before the curve at 80 km/h, braked at 2.0 m/s²). The driver
-does not signal when he only passes an exit, so an exit-side blinker near a ramp is the
+(5f0, S20 exit: first curve cap 63 m before the curve at 80 km/h, braked at 2.0 m/s²). This driver
+does not normally signal when only passing an exit, so an exit-side blinker near a ramp is the
 earliest sign. In a closed-loop simulation on 19 logged exits the median speed at the ramp's first curve
 went from 59 to 50 km/h and the hardest braking from -2.00 to -1.41 m/s².
 

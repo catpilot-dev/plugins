@@ -36,7 +36,8 @@ Routes 5cb, 5e7, 5e9, 5eb, 5ef, 5f0 (197 min).
      start. **This does not depend on the lane count.** Also over: 20 s, or 3 s off the ramp with >= 3 lanes.
    - **Step 1 by map ends:** 60 m past the ramp start. **Gas ends step 1** until a new signal (a held blinker does not restart it); in step 2 it only suspends, as
      today. The other-side blinker ends everything. MAX is then the normal road MAX at once.
-   - **Road limit falls within 10 s after an exit signal:** 0.8 instead of 0.5 m/s2, for 20 s or until the limit rises again.
+   - **Road limit falls within 10 s after an exit signal:** 0.8 instead of 0.5 m/s2, for 20 s or until the limit is above what it
+     fell to.
      When the limit falls is not changed.
 3. **Daemon.** `exit_context` runs with the 1 Hz tile query, GPS bearing from the same message; older than 2 s = no new start.
    Distance travelled integrates `carState.vEgo`. Exit side = the existing `_exit_blinker_is_left`. Active only when
@@ -137,3 +138,11 @@ braking <= 1.2 m/s2, no driver brake needed for the curve. Count signals without
 MAX went up again on the ramp. **Roll back** (plugins
 f27e781, install.sh) if it slows for a ramp that is not on the driver's side, stays at 60 for more than 20 s or at 46 for more than 5 s on
 the main road, or following traffic makes the easing uncomfortable.
+
+## As built (branch `exit-slowdown`, 2026-12-23)
+- `exit_sim.py` and `exit_inject.py` with the built `ExitSlow` and `planner_hook` give the prototype's output line for line.
+- Replay of the real daemon (`out/replay_exit.txt`): all 19 map starts, plus 2 from the timing of the map query. **5e9 +1415 s is a third false
+  start** (金海路, lane change to the right 290 m before a ramp): MAX 60 for 13.8 s, simulated 83 -> 60 km/h at 0.56 m/s2, 3.7 s lost.
+  Camera starts: 16 of 22, plus 2; the differences are lane dips of about 2 s and gas.
+- `safetyCapped` is false while EXIT is below the curve cap (126 of 59421 ticks); the curve cap still limits the output through `safetyCap`.
+- `exit_context` takes 1.4 ms on the laptop (best of 5, p99 2.4), single calls up to 19 ms; the map query that already runs each second takes 4.9.
