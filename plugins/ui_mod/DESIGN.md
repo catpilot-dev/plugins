@@ -141,19 +141,22 @@ from the newest realdata dir), fully guarded so no failure can escape `_save`.
 
 ## Personality ring (`brand_emblem.py`)
 
-A 12 px ring on the edge of the onroad emblem's circle shows the driving personality:
+A 12 px ring on the edge of the onroad emblem's circle shows the driving personality, in
+openpilot's own colours (read from its tables, so they follow upstream):
 
 | Personality | Colour |
 |---|---|
-| Aggressive | yellow (255, 214, 0) |
-| Standard | green (76, 175, 80) |
-| Relaxed | blue (33, 150, 243) |
+| Aggressive | background of a warning alert: `ALERT_COLORS[userPrompt]`, orange (0xDA6F25) |
+| Standard | border while engaged: `BORDER_COLORS[ENGAGED]`, green (0x167F40) |
+| Relaxed | border while disengaged: `BORDER_COLORS[DISENGAGED]`, dark blue (0x122839) |
 
-It is read from `ui_state.sm['selfdriveState'].personality` every frame, engaged or
-not, so a change (the BMW's long press of RESUME, the Driving panel) shows at once. It
-is drawn between the circle and the icon, in the gap the icon already leaves, so neither
-moves. No ring when:
+It is read from `ui_state.sm['selfdriveState'].personality` every frame, so a change (the
+BMW's long press of RESUME, the Driving panel) shows at once. It is drawn between the circle
+and the icon, in the gap the icon already leaves, so neither moves. No ring when:
 
+- openpilot does not control the speed: disengaged or BMW LKA mode (not `ui_state.engaged`, or
+  `carState.cruiseState.enabled` false). Same test as the MAX box in speedlimitd, so the two
+  come and go together, and a gas press keeps both;
 - no `selfdriveState` has been received this drive
   (`ui_state.received_since_started`): the capnp default is `aggressive` and would flash
   yellow at each start. `sm.seen` stays true across drives and `sm.updated` flickers;

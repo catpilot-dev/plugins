@@ -89,15 +89,25 @@ def stage(emblem, monkeypatch, tmp_path):
   state = types.SimpleNamespace(rl=FakeRl(), ui_state=types.SimpleNamespace(CP=None), icons=icons, clock=clock)
   selfdrive = types.SimpleNamespace(personality='standard')
   state.received = {'selfdriveState'}
-  state.ui_state.sm = {'selfdriveState': selfdrive}
+  car_state = types.SimpleNamespace(cruiseState=types.SimpleNamespace(enabled=True))
+  state.ui_state.sm = {'selfdriveState': selfdrive, 'carState': car_state}
+  state.ui_state.engaged = True
   state.ui_state.has_longitudinal_control = True
   state.ui_state.received_since_started = lambda service: service in state.received
   fake_config = types.ModuleType('config')
   fake_config.PLUGINS_REPO_DIR = str(tmp_path)
   ui_mod = types.ModuleType('openpilot.selfdrive.ui.ui_state')
   ui_mod.ui_state = state.ui_state
-  for name in ('openpilot', 'openpilot.selfdrive', 'openpilot.selfdrive.ui'):
+  ui_mod.UIStatus = types.SimpleNamespace(DISENGAGED='disengaged', OVERRIDE='override', ENGAGED='engaged')
+  for name in ('openpilot', 'openpilot.selfdrive', 'openpilot.selfdrive.ui', 'openpilot.selfdrive.ui.onroad'):
     monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+  road_view = types.ModuleType('openpilot.selfdrive.ui.onroad.augmented_road_view')
+  road_view.BORDER_COLORS = {'disengaged': 'border blue', 'override': 'border grey', 'engaged': 'border green'}
+  alerts = types.ModuleType('openpilot.selfdrive.ui.onroad.alert_renderer')
+  alerts.AlertStatus = types.SimpleNamespace(normal='normal', userPrompt='userPrompt', critical='critical')
+  alerts.ALERT_COLORS = {'normal': 'alert black', 'userPrompt': 'alert orange', 'critical': 'alert red'}
+  monkeypatch.setitem(sys.modules, road_view.__name__, road_view)
+  monkeypatch.setitem(sys.modules, alerts.__name__, alerts)
   monkeypatch.setitem(sys.modules, 'openpilot.selfdrive.ui.ui_state', ui_mod)
   monkeypatch.setitem(sys.modules, 'config', fake_config)
   monkeypatch.syspath_prepend(_DIR)   # the registry puts the plugin's dir on sys.path
@@ -111,8 +121,13 @@ def stage(emblem, monkeypatch, tmp_path):
   def set_personality(personality):
     selfdrive.personality = personality
 
+  def set_mode(engaged, cruise):
+    state.ui_state.engaged = engaged
+    car_state.cruiseState.enabled = cruise
+
   state.set_car = set_car
   state.set_personality = set_personality
+  state.set_mode = set_mode
   state.draw = lambda: emblem.on_render_overlay(None, state.content)
   return state
 
@@ -159,7 +174,7 @@ class TestDrawing:
 
 class TestPersonalityRing:
   CX, CY = 30 + 1780 - 30 - 96, 30 + 30 + 96
-  YELLOW, GREEN, BLUE = (255, 214, 0, 255), (76, 175, 80, 255), (33, 150, 243, 255)
+  YELLOW, GREEN, BLUE = 'alert orange', 'border green', 'border blue'   # the stock tables' own colours
 
   def emblem_only(self, rl):
     """The emblem is drawn exactly as it is without a ring."""
@@ -189,6 +204,22 @@ class TestPersonalityRing:
       stage.set_personality(personality)
       stage.draw()
     assert [ring[-1] for ring in stage.rl.rings] == [self.YELLOW, self.GREEN, self.BLUE, self.YELLOW]
+
+  @pytest.mark.parametrize('engaged, cruise', [(True, False), (False, False), (False, True)])   # LKA mode, disengaged
+  def test_none_while_openpilot_does_not_control_the_speed(self, emblem, stage, engaged, cruise):
+    stage.set_car('bmw')
+    stage.set_mode(engaged, cruise)
+    stage.draw()
+    self.emblem_only(stage.rl)
+
+  def test_comes_and_goes_with_speed_control(self, emblem, stage):
+    stage.set_car('bmw')
+    counts = []
+    for mode in ((True, True), (True, False), (True, True), (False, False)):
+      stage.set_mode(*mode)
+      stage.draw()
+      counts.append(len(stage.rl.rings))
+    assert counts == [1, 1, 2, 2]
 
   def test_none_until_received_this_drive(self, emblem, stage):
     stage.received.clear()   # the capnp default is aggressive: it would flash yellow
