@@ -9,8 +9,9 @@ The brand comes from ui_state.CP, which 1.0's UI params thread fills in after th
 the car is known the lookup is retried every VEHICLE_RETRY_S (not every frame). The icon is loaded and
 resized once. Which icon: brand_logo.logo_name. A car with no icon in logos/icons draws nothing.
 
-The ring follows selfdriveState.personality every frame, engaged or not. No ring before the first
-selfdriveState of the drive (the capnp default would show as Aggressive) or without longitudinal control.
+The ring follows selfdriveState.personality every frame, in openpilot's own border and alert colours. It shows
+only while openpilot controls the speed: none in BMW LKA mode, disengaged, or without longitudinal control, and
+none before the first selfdriveState of the drive (the capnp default would show as Aggressive).
 
 ALL imports MUST be lazy (inside functions, not module level) — hooks load during __init__
 mid-import, and module-level UI imports will crash.
@@ -23,11 +24,6 @@ BUTTON_SIZE = 192      # stock UI_CONFIG.button_size (0.11.2)
 ICON_MAX = BUTTON_SIZE - 24   # the icon fits the circle with a 12 px gap to its edge
 BG_RGBA = (0, 0, 0, 77)       # 30 % black
 RING_WIDTH = 12        # the gap between the icon and the circle's edge
-RING_RGBA = {          # by selfdriveState.personality
-  'aggressive': (255, 214, 0, 255),   # yellow
-  'standard': (76, 175, 80, 255),     # green
-  'relaxed': (33, 150, 243, 255),     # blue
-}
 VEHICLE_RETRY_S = 1.0  # ui_state.CP arrives after the first frames: ask again until it has
 
 _texture = None        # the resized white icon, once loaded
@@ -74,20 +70,28 @@ def _resolve(rl):
     _texture = None
 
 
-def _ring_rgba():
+def _ring_color():
   """The personality's colour, or None for no ring."""
-  from openpilot.selfdrive.ui.ui_state import ui_state
+  from openpilot.selfdrive.ui.ui_state import UIStatus, ui_state
   if not ui_state.has_longitudinal_control or not ui_state.received_since_started('selfdriveState'):
     return None
-  return RING_RGBA.get(str(ui_state.sm['selfdriveState'].personality))
+  if not (ui_state.engaged and ui_state.sm['carState'].cruiseState.enabled):   # LKA mode or disengaged
+    return None
+  from openpilot.selfdrive.ui.onroad.alert_renderer import ALERT_COLORS, AlertStatus
+  from openpilot.selfdrive.ui.onroad.augmented_road_view import BORDER_COLORS
+  return {
+    'aggressive': ALERT_COLORS[AlertStatus.userPrompt],
+    'standard': BORDER_COLORS[UIStatus.ENGAGED],
+    'relaxed': BORDER_COLORS[UIStatus.DISENGAGED],
+  }.get(str(ui_state.sm['selfdriveState'].personality))
 
 
 def _draw_ring(rl, cx, cy, radius):
   """Never raises: the emblem is drawn with or without a ring."""
   try:
-    rgba = _ring_rgba()
-    if rgba is not None:
-      rl.draw_ring(rl.Vector2(cx, cy), radius - RING_WIDTH, radius, 0, 360, 36, rl.Color(*rgba))
+    color = _ring_color()
+    if color is not None:
+      rl.draw_ring(rl.Vector2(cx, cy), radius - RING_WIDTH, radius, 0, 360, 36, color)
   except Exception:
     pass
 
