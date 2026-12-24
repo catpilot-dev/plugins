@@ -577,6 +577,9 @@ once on a slower road and holding 10 s otherwise gives 2.98 and 5.
   40 for 13 s, and the OSM gate does not trust these in China. User's decision 2026-12-24: 60.
 - A road limit still held from a YOLO sign after the sign value timed out counts as the guess (YOLO is never
   assigned today).
+- **MAX dips to 46 inside a ramp** for 1 to 7 s where the map tags a short piece of it as an ordinary road
+  (`tertiary`, `primary`): 14 times in the seven drives, always at the same places (S20 to 龙东大道, 杨高中路,
+  申江路, 津行路). The price of ending at once on a slower road.
 - GPS loss next to a ramp did not occur in the seven drives: those rules rest on unit tests.
 
 ## Curve speed ownership on 1.0
