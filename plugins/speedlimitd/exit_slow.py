@@ -1,12 +1,13 @@
-"""The exit rule: a lower MAX from the driver's exit signal until the ramp. Pure, no I/O, the clock is passed in.
+"""The ramp rules. Pure, no I/O, the clock is passed in.
 
-Step 1 eases to EXIT_MAIN_KPH on the main road: started by the map (a ramp start ahead) or by the camera (the
-road narrows). Step 2, on the ramp, goes to EXIT_RAMP_KPH. speedlimitd.py feeds it and hands the result to
-max_rule.compute_max. Reasons, measurements and limits: DESIGN.md "Slowing down for exits".
+ExitSlow: a lower MAX from the driver's exit signal until the ramp. Step 1 eases to EXIT_KPH on the main road:
+started by the map (a ramp start ahead) or by the camera (the road narrows). Step 2, on the ramp, holds it.
+OnRamp: whether the car is on a motorway or trunk ramp, where a guessed road MAX is at least RAMP_MAX_KPH.
+speedlimitd.py feeds both and hands the results to max_rule.compute_max. Reasons, measurements and limits:
+DESIGN.md "Slowing down for exits" and "MAX on ramps".
 """
 
-EXIT_MAIN_KPH = 60            # step 1, and step 2 while the camera sees 3 lanes or more
-EXIT_RAMP_KPH = 46            # step 2 with 2 lanes or fewer: the ordinary ramp MAX (40 + 15 %)
+EXIT_KPH = 60                 # step 1 and step 2
 DESCENT_GENTLE = 0.5          # m/s2, planner_hook.CEIL_A_DOWN
 DESCENT_FIRM = 0.8            # m/s2, speedlimitd.COMFORT_BRAKE
 
@@ -26,6 +27,12 @@ NEW_SIGNAL_GAP_S = 1.5        # a blinker off for longer than this starts a new 
 DROP_SIGNAL_S = 10.0          # a road limit drop this soon after a signal descends at DESCENT_FIRM
 DROP_KEEP_S = 20.0            # for this long, or until the limit rises
 MAX_GAP_S = 3.0               # a longer gap between updates, or a clock going back, forgets everything
+
+RAMP_MAX_KPH = 60             # the least road MAX on a ramp
+RAMP_END_S = 10.0             # kept this long after the last tick on a ramp
+RAMP_START_QUERIES = 2        # map queries in a row on a ramp before it counts
+RAMP_CLASSES = ('motorway_link', 'trunk_link')
+FAST_CLASSES = ('motorway', 'trunk') + RAMP_CLASSES   # a fresh match of any other class ends the ramp at once
 
 
 class ExitSlow:
@@ -87,8 +94,8 @@ class ExitSlow:
     self._camera_step(t, may_start, other_side, lanes, gas, expressway)
 
     if self._step == 2:
-      return (EXIT_RAMP_KPH if lanes <= 2 else EXIT_MAIN_KPH), DESCENT_FIRM
-    return (EXIT_MAIN_KPH if self.phase else 0), (DESCENT_FIRM if self._drop else DESCENT_GENTLE)
+      return EXIT_KPH, DESCENT_FIRM
+    return (EXIT_KPH if self.phase else 0), (DESCENT_FIRM if self._drop else DESCENT_GENTLE)
 
   def _signalled(self, t: float, within_s: float) -> bool:
     return self._signal_t is not None and t - self._signal_t <= within_s
@@ -154,3 +161,34 @@ class ExitSlow:
 
   def _end(self, why: str):
     self._step, self._ended = 0, why
+
+
+class OnRamp:
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self._on = False
+    self._sample = None           # number of the last map query seen
+    self._matches = 0             # map queries in a row on a ramp
+    self._ramp_t = 0.0            # last tick on a ramp while on
+    self._t = None
+
+  def update(self, t: float, on_ramp: bool, way_class: str, fresh: bool, sample: int, step2: bool) -> bool:
+    """One tick -> the car is on a ramp.
+
+    on_ramp: the matched way is one of RAMP_CLASSES under the car; way_class: its highway class, '' without a match;
+    fresh: the match is not old; sample: its query number; step2: ExitSlow is in step 2, one match is enough."""
+    if self._t is not None and not 0.0 <= t - self._t <= MAX_GAP_S:
+      self.reset()
+    self._t = t
+    if sample != self._sample:
+      self._sample = sample
+      self._matches = self._matches + 1 if on_ramp else 0
+    if fresh and way_class and way_class not in FAST_CLASSES:
+      self._on = False
+    elif on_ramp and (self._on or step2 or self._matches >= RAMP_START_QUERIES):
+      self._on, self._ramp_t = True, t
+    elif t - self._ramp_t > RAMP_END_S:
+      self._on = False
+    return self._on

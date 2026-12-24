@@ -23,7 +23,11 @@ It works out the limit from what it can see and what it knows about the road:
   the map's posted numbers directly, where they're reliable.
 - **The camera.** It counts how many lanes the road has from the driving model
   and turns that into a sensible limit: a wide multi-lane road gets a higher
-  limit than a narrow two-lane street or an on/off ramp.
+  limit than a narrow two-lane street.
+- **Ramps (China).** Where the map shows you on a motorway or trunk-road ramp, MAX is at least 60 where the
+  camera's lane count would give 46. A one-lane ramp stays at 35, and curves still slow the car. It lasts
+  about 10 seconds past the ramp, and ends at once on an ordinary road. Ramps are often signed 40 or lower;
+  watch the signs.
 - **Curves.** It looks ahead at how sharp the road bends and works out a
   comfortable speed for the curve, then starts easing the cap down *before* you
   reach it so the slowdown is gradual, not a last-second lurch. A second,
@@ -31,8 +35,8 @@ It works out the limit from what it can see and what it knows about the road:
   the cap if a curve turns out sharper than it looked.
 
 - **Exits (China).** When you signal towards the exit side at 50 km/h or more and a ramp starts within 300 m, or the
-  road narrows to two lanes, MAX eases to 60 and the car starts slowing on the main road. On the ramp it goes
-  on to 46 where the ramp has one or two lanes. If you do not take the exit, MAX returns to the road's limit shortly
+  road narrows to two lanes, MAX eases to 60 and the car starts slowing on the main road. On the ramp it stays
+  at 60, or lower where the ramp's own limit is lower. If you do not take the exit, MAX returns to the road's limit shortly
   after the ramp, or at once when you signal the other way or, before the ramp, press the gas. A lane change towards the exit side just
   before a ramp looks the same and slows the car too. Hazard lights are ignored.
 
@@ -41,7 +45,7 @@ Whatever these sources suggest, the car always obeys the **lowest** of them.
 ## What it will and won't do
 
 - **In speedlimitd mode the car drives up to MAX.** MAX is the road's limit plus
-  a small comfort margin (15 % below 80 km/h, 10 % from 80), or a curve limit when
+  a small comfort margin (15 % below 80 km/h, 10 % from 80), 60 on a ramp (see above), or a curve limit when
   a bend is the lower number. openpilot's set speed follows it, so the car speeds
   up when MAX rises as well as slowing when it falls.
 - **How fast it reacts.** A map (OSM) limit takes effect at once. A limit the
@@ -50,7 +54,7 @@ Whatever these sources suggest, the car always obeys the **lowest** of them.
   guessed *drop* is also ignored while the road name has not changed (a lane-count misread at a junction
   or on faded markings), for at most 15 seconds; a new road name, an unnamed road, the exit-side blinker (right in left-hand-drive traffic, left in right-hand-drive; a signal within
   3 seconds of the drop, which usually means an exit or ramp), rises and map limits are not delayed. When MAX drops,
-  the car eases down gently (about 0.5 m/s², 0.8 on a ramp or after an exit signal) rather than braking hard. Curve
+  the car eases down gently (about 0.5 m/s², 0.8 on an exit ramp or after an exit signal) rather than braking hard. Curve
   limits are shown as MAX with the **CURVE** label in both modes; on the way into a curve
   the number counts down in steps of 1 km/h.
 - **A faster car ahead.** With an OSM (map) limit, at an exit or in manual mode, MAX is a hard
@@ -95,8 +99,8 @@ The small white label under the MAX box names where the number came from:
 - **OSM** — a posted speed limit read from OpenStreetMap map data.
 - **VISION** — worked out by speedlimitd itself, from the lane count the camera
   sees or from the map saying you are on a G/S expressway. This is the normal
-  label on ordinary roads.
-- **EXIT** — you signalled for an exit, or are on its ramp: 60, then 46.
+  label on ordinary roads, and on ramps where MAX is 60.
+- **EXIT** — you signalled for an exit, or are on its ramp: 60.
 - **CURVE** — a curve or cornering safety cap is lower than MAX would otherwise be.
 - **MANUAL** — you are in manual mode; the number is your own set speed.
 

@@ -79,7 +79,7 @@ def road(rig):  # noqa: F811
 
 
 class TestExit:
-  def test_60_then_46_without_a_step_or_a_slope_above_the_published_rate(self, road):
+  def test_60_on_the_main_road_and_the_ramp_without_a_step_or_a_slope_above_the_published_rate(self, road):
     r = road(v=88.0)
     r.go(1)
     assert r.max == (88, 'OSM') and (r.state['exitPhase'], r.state['exitWhy'], r.state['descent']) == (0, '', 0.5)
@@ -95,9 +95,9 @@ class TestExit:
     assert r.max == (60, 'EXIT') and (r.state['exitPhase'], r.state['exitWhy'], r.state['descent']) == (2, 'ramp', 0.8)
     r.mw.lane_count_stable = 2
     r.go(0.2)
-    assert r.max == (46, 'EXIT')
+    assert r.max == (60, 'EXIT')
     r.go(16)
-    assert r.v == pytest.approx(46, abs=0.5)
+    assert r.v == pytest.approx(60, abs=0.5)
     start = next(i for i, x in enumerate(r.log) if x.exitPhase)
     assert r.log[start].out >= r.log[start].v - 0.1        # it begins at the car's speed
     for a, b in zip(r.log[start:], r.log[start + 1:]):

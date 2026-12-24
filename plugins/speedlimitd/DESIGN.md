@@ -28,7 +28,7 @@ fallback whenever OSM isn't fresh, plausible, or enabled.
 ```
 gpsLocationExternal ─► country auto-detect (bbox) ─► per-country speed table
                     └► OSM tile query (1 Hz) ─► wayRef / name / G|S class
-                                            └► ramp starts ahead, way under the car ─► exit rule ─► exit MAX, descent rate
+                                            └► ramp starts ahead, way under the car ─► exit rule, ramp rule ─► exit MAX, descent rate, on a ramp
 
 modelV2 ─► infer_lane_count ─► lane_count_stable ─► lane_count_limit ─┐
         ├► vision_speed_cap (≤2-lane narrow cap) ────────────────────┤
@@ -466,8 +466,10 @@ MAX a median 7.5 s after the driver signals (same-name guard, expressway hold, 3
 MAX falls at 0.5 m/s² and the car follows about 3 s behind; the model sees a ramp curve late as well
 (5f0, S20 exit: first curve cap 63 m before the curve at 80 km/h, braked at 2.0 m/s²). This driver
 does not normally signal when only passing an exit, so an exit-side blinker near a ramp is the
-earliest sign. In a closed-loop simulation on 19 logged exits the median speed at the ramp's first curve
-went from 59 to 50 km/h and the hardest braking from -2.00 to -1.41 m/s².
+earliest sign. In a closed-loop simulation on 26 signalled exits (2026-12-24, with 60 on the ramp) the median
+speed at the ramp's first curve is 59 km/h, the same as without the rule, but the hardest braking is -1.41
+instead of -2.00 m/s² and the highest a_y 2.38 instead of 3.29: the early easing on the main road keeps that
+gain. (With the first version's 46 on the ramp the median was 51 km/h and the hardest braking also -1.41.)
 
 `ExitSlow` is pure (the clock is passed in) and returns an exit MAX (0 = none) and a descent rate.
 
@@ -475,11 +477,13 @@ went from 59 to 50 km/h and the hardest braking from -2.00 to -1.41 m/s².
 |---|---|---|---|
 | 1, by map | exit-side blinker, ≥ 50 km/h, no gas, not on a ramp, a ramp start -25..300 m ahead within 10 m sideways | MAX 60, 0.5 m/s² | 60 m past the ramp start, gas, other-side blinker |
 | 1, by camera | the published lane count falls from ≥ 3 to ≤ 2 within 7 s of the last exit-side blinker tick; same speed, gas and ramp conditions; `osmHwType` not `motorway` | MAX 60, 0.5 m/s² | lanes ≥ 3 again, 5 s, gas, other-side blinker, `motorway` |
-| 2, on the ramp | from step 1 by map only: matched on a ramp, no more than 30 m before its start | MAX 46 with ≤ 2 lanes, else 60; 0.8 m/s² | main road matched again, 20 s, 3 s off the ramp with ≥ 3 lanes, other-side blinker |
+| 2, on the ramp | from step 1 by map only: matched on a ramp, no more than 30 m before its start | MAX 60 for any lane count; 0.8 m/s² | main road matched again, 20 s, 3 s off the ramp with ≥ 3 lanes, other-side blinker |
 
 - **Step 1 only eases.** 60 km/h at the ordinary comfort rate is what a wrong guess may cost: a lane
   change to the exit side within 300 m before a ramp looks the same as an exit (5ef: 89 -> 63 km/h,
   3.5 s lost). Accepted by the user.
+- **60 on the ramp** (`EXIT_KPH`, both steps; user 2026-12-24, before that 46 with two lanes or fewer).
+  A lower road MAX still wins: 35 once a one-lane ramp's limit is 30. Curves are the curve cap's job.
 - **The camera start** covers exits the map does not know. Alone it is right for about 14 of 30 signals,
   so it never leads to step 2, and 5 s is enough for the normal road limit to follow (3 s hold). It
   is off on expressways, where the camera undercounts lanes (route 534).
@@ -503,18 +507,20 @@ went from 59 to 50 km/h and the hardest braking from -2.00 to -1.41 m/s².
 
 - `exit_context` runs with the 1 Hz tile query, once per new GPS fix and with that fix's bearing. A
   query on a repeated fix is not a new one, so a GPS loss cannot count as two matches of the main road.
-- **On a ramp** = the way under the car is a `*_link` at most 15 m away (`ON_RAMP_M`).
-- A context older than 2 s (`EXIT_MAP_MAX_AGE_S`) starts neither step 1 nor step 2. In step 2 the last
-  match keeps counting: a GPS loss under a viaduct must not lift MAX on the ramp; the 20 s still end it.
+- **On a ramp**, for the exit rule, = the way under the car is a `*_link` at most 15 m away (`ON_RAMP_M`).
+  [MAX on ramps](#max-on-ramps) counts `motorway_link` and `trunk_link` only.
+- A context older than 2 s (`EXIT_MAP_MAX_AGE_S`) starts neither step 1 nor step 2, and no ramp. In step 2 the
+  last match keeps counting, for both rules: a GPS loss under a viaduct must not change MAX on the ramp; the
+  20 s still end step 2.
 - The distance travelled integrates `carState.vEgo`; while the speed is not finite it goes on
   with the last finite one, so step 1 still ends.
-- The rule sees what is published: `laneCount`, `osmHwType` and `roadLimit`, the last one before the exit
-  MAX is applied. It changes `maxKph`, `maxLabel` and `descent` only. `roadLimit`, `speedLimit` and
-  `safetyCap` never depend on it, and `safetyCapped` stays CURVE only.
+- The exit rule sees what is published: `laneCount`, `osmHwType` and `roadLimit`, the last one before the exit
+  MAX is applied. The two rules change `maxKph`, `maxLabel`, `descent` (exit rule only) and `rampMax` only.
+  `roadLimit`, `speedLimit` and `safetyCap` never depend on them, and `safetyCapped` stays CURVE only.
 - **Exit side** = `_exit_blinker_is_left`, the same as for the same-name guard (right in LHD, left in RHD traffic).
-- It runs only in China (60 and 46 are Chinese ramp speeds; an unresolved country counts as another one)
-  and in speedlimitd mode; a switch to manual, or no new `carState` for 1 s, resets it. An exception
-  in the rule resets it as well (`exitWhy` = `error`) and leaves the normal MAX.
+- Both rules run only in China (60 is a Chinese ramp speed; an unresolved country counts as another one)
+  and in speedlimitd mode; a switch to manual, or no new `carState` for 1 s, resets them. An exception
+  in either resets both (`exitWhy` = `error`) and leaves the normal MAX.
 
 The numbers were chosen in a simulation on the six routes; plan, variants and costs:
 `docs/superpowers/plans/2026-12-23-exit-slowdown.md`.
@@ -522,6 +528,56 @@ The numbers were chosen in a simulation on the six routes; plan, variants and co
 **Known limits.** An exit that is neither signalled, nor on the map, nor narrowing is slowed no earlier than
 before. A ramp the map match misses ends step 1 at 60 m, and MAX goes up until the curve cap or the limit arrives.
 A match that returns to the main road on a real ramp lifts MAX to the road MAX, as before.
+
+## MAX on ramps
+
+**Why (2026-12-24, routes 5cb, 5e7, 5e9, 5eb, 5ef, 5f0, 5f2; user: "MAX on ramps from 46 to 60").** A ramp has
+one or two lanes, so the lane guess is 40 and MAX 46. 95 of 192 gas presses came at MAX 46 or lower, 68 of
+them on ramps, and with MAX 46 on a ramp the car was above 50 km/h 54 % of the time. Curves stay with the
+curve cap, which passed its road check on 5f2.
+
+`exit_slow.OnRamp` (pure, like `ExitSlow`) says whether the car is on a ramp; `max_rule.compute_max` then
+raises a road MAX that comes from a `VISION` limit of 40 or more to at least `RAMP_MAX_KPH = 60`, without an
+offset on top. The label stays `VISION`, so a lead above 63 km/h is followed above it. The exit MAX and a
+curve cap are compared with the raised value as usual: a cap of 59 wins as `CURVE`, 60 does not.
+
+- **Starts** with two map queries in a row (`RAMP_START_QUERIES`) on a `motorway_link` or `trunk_link` at most
+  15 m away, so a single wrong fix does nothing. In exit step 2 one is enough.
+- **Ends at once** with a fresh match of any class other than `motorway`, `trunk` and their links, also in
+  exit step 2: the car is on an ordinary road, often before a turn.
+- **Otherwise ends 10 s after the last ramp match** (`RAMP_END_S`): on a fast road, with no match or no GPS.
+  That gives the road limit time to rise at a merge, and a gap in the match does not flicker. With no GPS the
+  last context still counts for 2 s, so 60 lasts up to about 12 s after the last fix.
+- **Not raised:** a limit of 30 (one lane, MAX 35), an `OSM` limit, a limit while a YOLO sign value is active
+  (`yolo_speed >= 30`), and any road that is not a motorway or trunk ramp: two-lane streets keep 46, and so do
+  `primary_link` and below (short slip roads at junctions).
+- `rampMax` is true on the ticks where this raised the road MAX (also when a curve cap below then wins).
+  `roadLimit`, `speedLimit`, `safetyCap`, `roadLabel` and `descent` never depend on it. The planner eases
+  down from 60 as from any MAX.
+
+**Cost, measured** in a closed-loop simulation of the rule on 70 ramp stretches of the seven drives (no lead
+cars, run 20 s past the last ramp match; about 14 are short passes where nothing changes), before -> after:
+a_y p50 / p90 1.58 / 2.25 -> 1.73 / 2.39 m/s²; stretches above 2.0: 16 -> 21, above 2.5: 5 -> 6 (the five
+are turns below 32 km/h); braking harder than 1.2 m/s²: 11 -> 12, harder than 1.5: 2 -> 5, worst -1.80 in
+both; 376 s saved. The end of the ramp decides most of it: a plain 3 s hold gave a_y 4.16 at 55 km/h at a
+turn right after a ramp and 12 merges where the car first slowed by more than 3 km/h (4 before); ending at
+once on a slower road and holding 10 s otherwise gives 2.98 and 5.
+
+**Known limits.**
+- **A queue at the end of a ramp** is met at 60 instead of 46. Seven drives had four stops on ramps, all
+  braked by the driver, the hardest -2.2 to -3.2 m/s². The driver brakes as before, from a higher speed.
+- **A turn right after the ramp** is met faster (5eb +525: 46 instead of 39 km/h, a_y 2.98 instead of 2.10).
+  The curve cap sees such a turn about 1 s before it.
+- **A second curve on an S-shaped ramp:** the car speeds up between the curves and the camera's cap comes late
+  (5eb +1064, 77 -> 34 in about 2 s): a_y from 2.03 at 46 km/h to 2.79 at 53 km/h, against 1.70 to 1.96 with
+  MAX 46, depending on where the simulated run starts (4, 8 or 14 s before the ramp).
+- **A way tagged wrongly** as a ramp for its whole length gets 60 on a two-lane road; only single wrong fixes
+  are filtered.
+- **Posted limits:** many ramps are signed 40 or lower. The map carries 30 on 2 of the 58 raised stretches (175 s) and
+  40 for 13 s, and the OSM gate does not trust these in China. User's decision 2026-12-24: 60.
+- A road limit still held from a YOLO sign after the sign value timed out counts as the guess (YOLO is never
+  assigned today).
+- GPS loss next to a ramp did not occur in the seven drives: those rules rest on unit tests.
 
 ## Curve speed ownership on 1.0
 
@@ -582,8 +638,9 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
 `EXIT` / `CURVE` / `MANUAL`) and `mode`.
 
 - **speedlimitd mode:** road limit + offset (+15 % below 80 km/h, +10 % from 80,
-  rounded half up; always applied). An exit MAX (60 or 46, no offset, see
-  [Slowing down for exits](#slowing-down-for-exits)) below that replaces it, labelled `EXIT`; it does
+  rounded half up; always applied). On a motorway or trunk ramp a `VISION` limit of 40 or more gives at
+  least 60, no offset on top, still labelled `VISION` ([MAX on ramps](#max-on-ramps)). An exit MAX (60, no
+  offset, see [Slowing down for exits](#slowing-down-for-exits)) below that replaces it, labelled `EXIT`; it does
   not touch the road limit. The curve cap (`safetyCap`, to 1 km/h) wins, labelled
   `CURVE`, when it is below that, or when there is no road limit. On limit 60 (MAX 69) a cap
   of 69 changes nothing and 68 shows CURVE 68, so during a curve MAX counts down in 1 km/h
@@ -865,6 +922,7 @@ declare it, so it is not injected and slot 0 is free.
 | `exitPhase` | the exit rule: 0 = none, 1 = easing on the main road, 2 = on the ramp (see [Slowing down for exits](#slowing-down-for-exits)) |
 | `exitWhy` | what holds it (`map`, `camera`, `ramp`), or what ended it last (`''` = nothing yet) |
 | `descent` | the peak rate (m/s²) at which the planner descends to a lower MAX: 0.5, or 0.8 at an exit |
+| `rampMax` | the ramp floor raised the road MAX to 60 (see [MAX on ramps](#max-on-ramps)) |
 | `roadLimit`, `roadLabel` | the road limit after the VISION hold, without offset, exit MAX or curve cap, and its label (`OSM` / `VISION`) |
 | `nameGuard` | seconds of same-name guard left on a VISION drop (0 = not holding) |
 | `nameGuardRelease` | why the guard last let a drop through (shown for 5 s): `lane_change`, `name_change`, `empty_name`, `expiry` |

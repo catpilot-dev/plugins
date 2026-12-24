@@ -34,20 +34,20 @@ from openpilot.common.realtime import Ratekeeper
 # max_rule and exit_slow are sibling modules: bare names on the device (plugin dir on
 # sys.path), package form in the dev/test layout.
 try:
-  from exit_slow import DESCENT_GENTLE, MAX_GAP_S, ExitSlow
+  from exit_slow import DESCENT_GENTLE, MAX_GAP_S, RAMP_CLASSES, ExitSlow, OnRamp
   from max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, NAME_GUARD_S, VISION_HOLD_S, VisionHold,
-                        compute_max, round_half_up)
+                        compute_max, ramp_raises, round_half_up)
 except ImportError:
-  from plugins.speedlimitd.exit_slow import DESCENT_GENTLE, MAX_GAP_S, ExitSlow
+  from plugins.speedlimitd.exit_slow import DESCENT_GENTLE, MAX_GAP_S, RAMP_CLASSES, ExitSlow, OnRamp
   from plugins.speedlimitd.max_rule import (MODE_MANUAL, MODE_SPEEDLIMITD, NAME_GUARD_S, VISION_HOLD_S,
-                                            VisionHold, compute_max, round_half_up)
+                                            VisionHold, compute_max, ramp_raises, round_half_up)
 
 # Mode persisted per onroad session ({"session": deviceState.startedMonoTime, "mode": ...}):
 # a daemon restart mid-drive keeps manual; a new session starts in speedlimitd.
 SESSION_MODE_PATH = '/data/plugins-runtime/speedlimitd/data/SessionMode'
 RHD_REFRESH_S = 30.0    # IsRhdDetected is re-read this often (never per tick)
-# Slowing down for exits (exit_slow.py; DESIGN.md "Slowing down for exits")
-EXIT_COUNTRY = 'cn'             # 60 / 46 are Chinese ramp speeds
+# The ramp rules (exit_slow.py; DESIGN.md "Slowing down for exits" and "MAX on ramps")
+EXIT_COUNTRY = 'cn'             # 60 is a Chinese ramp speed
 ON_RAMP_M = 15.0                # a *_link way at most this far away is the one under the car
 EXIT_MAP_MAX_AGE_S = 2.0        # the map context of an older fix starts nothing
 EXIT_CAR_STATE_MAX_AGE_S = 1.0  # without a newer carState there is no blinker and no speed
@@ -900,8 +900,9 @@ class SpeedLimitMiddleware:
     self._gps_bearing: float = math.nan
     self._gps_t: float = -1e9            # monotonic time of the last valid fix
 
-    # Slowing down for exits: the rule, the map context of the last fix queried, and the distance travelled
+    # The ramp rules, the map context of the last fix queried, and the distance travelled
     self._exit = ExitSlow()
+    self._ramp = OnRamp()
     self._exit_ramps: list = []
     self._exit_way = None                # (highway class, name or ref, distance_m)
     self._exit_fix_t: float = -1e9       # time of the fix the context belongs to
@@ -1000,8 +1001,8 @@ class SpeedLimitMiddleware:
     except Exception:
       self._exit_ramps, self._exit_way = [], None
 
-  def _update_exit(self, now: float, exit_side: bool, other_side: bool, gas: bool, road_limit: int) -> tuple[int, float]:
-    """(exit MAX in km/h, descent rate) of this tick; (0, gentle) wherever the rule does not apply."""
+  def _update_exit(self, now: float, exit_side: bool, other_side: bool, gas: bool, road_limit: int) -> tuple[int, float, bool]:
+    """(exit MAX in km/h, descent rate, on a ramp) of this tick; (0, gentle, False) wherever the rules do not apply."""
     dt = min(max(now - self._exit_t, 0.0), MAX_GAP_S) if self._exit_t is not None else 0.0
     self._exit_t = now
     if math.isfinite(self._v_ego):
@@ -1009,14 +1010,20 @@ class SpeedLimitMiddleware:
     self._exit_pos_m += self._exit_v * dt
     if self.country != EXIT_COUNTRY or self.mode != MODE_SPEEDLIMITD or now - self._car_state_t > EXIT_CAR_STATE_MAX_AGE_S:
       self._exit.reset()
-      return 0, DESCENT_GENTLE
+      self._ramp.reset()
+      return 0, DESCENT_GENTLE, False
     fresh = now - self._exit_fix_t <= EXIT_MAP_MAX_AGE_S
     way = self._exit_way
-    on_link = way is not None and way[0].endswith('_link') and way[2] <= ON_RAMP_M
+    way_class = way[0] if way else ''
+    near = way is not None and way[2] <= ON_RAMP_M
+    on_link = near and way_class.endswith('_link')
     on_ramp = on_link and (fresh or self._exit.phase == 2)      # an old match starts nothing, but does not end step 2
-    return self._exit.update(now, self._v_ego * 3.6, exit_side, other_side, self._exit_ramps if fresh else [], on_ramp, way,
-                             self._exit_sample, self.lane_count_stable, self._exit_pos_m, road_limit, gas,
-                             self.last_osm_hwtype == 'motorway')
+    exit_max, descent = self._exit.update(now, self._v_ego * 3.6, exit_side, other_side, self._exit_ramps if fresh else [],
+                                          on_ramp, way, self._exit_sample, self.lane_count_stable, self._exit_pos_m,
+                                          road_limit, gas, self.last_osm_hwtype == 'motorway')
+    step2 = self._exit.phase == 2
+    fast_ramp = near and way_class in RAMP_CLASSES and (fresh or step2)
+    return exit_max, descent, self._ramp.update(now, fast_ramp, way_class, fresh, self._exit_sample, step2)
 
   def _resolve_osm_default(self, country: str) -> bool:
     """One-time region default for OsmDataIntegration (first GPS fix).
@@ -1837,12 +1844,16 @@ class SpeedLimitMiddleware:
     if self._vision_hold.last_release:
       self._guard_release, self._guard_release_t = self._vision_hold.last_release, now
     try:
-      exit_max, descent = self._update_exit(now, lane_change, other_blinker, gas, int(road_limit))
+      exit_max, descent, on_ramp = self._update_exit(now, lane_change, other_blinker, gas, int(road_limit))
     except Exception:
       self._exit.reset('error')
-      exit_max, descent = 0, DESCENT_GENTLE
+      self._ramp.reset()
+      exit_max, descent, on_ramp = 0, DESCENT_GENTLE, False
+    # The ramp floor: not while a sign value is active
+    ramp_max = (self._session_resolved and on_ramp and yolo_speed < MIN_SPEED_LIMIT
+                and ramp_raises(road_limit, road_label))
     if self._session_resolved:
-      max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_cap, self._set_kph, exit_max)
+      max_kph, max_label = compute_max(self.mode, road_limit, road_label, safety_cap, self._set_kph, exit_max, ramp_max)
     else:
       max_kph, max_label = 0, 'MANUAL'
     safety_capped = max_label == 'CURVE'   # planner_hook assigns such a MAX directly and allows no lead override
@@ -1866,6 +1877,7 @@ class SpeedLimitMiddleware:
       'exitPhase': self._exit.phase,
       'exitWhy': self._exit.why,
       'descent': descent,
+      'rampMax': ramp_max,                           # the ramp floor raised the road MAX (DESIGN.md "MAX on ramps")
       'mode': self.mode,
       'maxSeq': self._max_seq,
       'confidence': confidence,

@@ -75,6 +75,36 @@ class TestComputeMax:
     assert cm(mode='manual', road=80, label='OSM', set_kph=100) == (0, 'MANUAL')
 
 
+class TestRampMax:
+  @pytest.mark.parametrize('road', [40, 50])
+  def test_a_guess_of_40_or_more_is_at_least_60(self, road):
+    assert cm(road=road, label='VISION', ramp=True) == (60, 'VISION')
+    assert mr.ramp_raises(road, 'VISION') is True
+
+  @pytest.mark.parametrize('road,label,expected', [
+    (30, 'VISION', 35), (40, 'OSM', 46), (50, 'OSM', 58), (60, 'VISION', 69), (80, 'VISION', 88)])
+  def test_not_raised(self, road, label, expected):
+    assert cm(road=road, label=label, ramp=True) == (expected, label)
+    assert mr.ramp_raises(road, label) is False
+
+  def test_not_off_a_ramp(self):
+    assert cm(road=40, label='VISION') == (46, 'VISION')
+
+  def test_a_curve_cap_below_60_wins(self):
+    assert cm(road=40, ramp=True, curve=59) == (59, 'CURVE')
+    assert cm(road=40, ramp=True, curve=60) == (60, 'VISION')
+    assert cm(road=40, ramp=True, curve=46) == (46, 'CURVE')
+
+  def test_the_exit_max_is_compared_with_the_raised_max(self):
+    assert cm(road=40, ramp=True, exit_max_kph=60) == (60, 'VISION')
+    assert cm(road=40, ramp=True, exit_max_kph=50) == (50, 'EXIT')
+
+  def test_no_road_limit_and_manual(self):
+    assert cm(road=0, ramp=True) == (0, 'MANUAL')
+    assert cm(mode='manual', road=40, set_kph=50, ramp=True) == (0, 'MANUAL')
+    assert cm(mode='manual', road=40, set_kph=80, curve=55, ramp=True) == (55, 'CURVE')
+
+
 class TestExitMax:
   def test_below_the_road_max(self):
     assert cm(road=80, label='OSM', exit_max_kph=60) == (60, 'EXIT')
