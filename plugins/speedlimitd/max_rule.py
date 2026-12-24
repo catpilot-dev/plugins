@@ -10,6 +10,12 @@ Spec: docs/superpowers/specs/2026-12-17-speedlimitd-max-block-design.md
 import math
 from collections import deque
 
+# Sibling module: bare name on the device, package form in the dev/test layout (as in speedlimitd.py).
+try:
+  from exit_slow import RAMP_MAX_KPH
+except ImportError:
+  from plugins.speedlimitd.exit_slow import RAMP_MAX_KPH
+
 # A VISION limit change (rise or dip) must hold this long before it is applied.
 # 2026-12-17: 3.0 s (was 4.5 s, sized from routes 5a0..5ba: smallest hold >= 3.0 s removing
 # >= 90 % of the 5-s flickers). The first drive (5bb) found 4.5 s slow; replayed on 5a0..5bb,
@@ -19,6 +25,7 @@ VISION_HOLD_S = 3.0
 
 MODE_SPEEDLIMITD = 'speedlimitd'
 MODE_MANUAL = 'manual'
+RAMP_MIN_LIMIT_KPH = 40   # a guess of 30 (one lane) is not raised on a ramp
 
 
 def offset_percent(limit_kph: float) -> int:
@@ -30,20 +37,33 @@ def round_half_up(x: float) -> int:
   return int(math.floor(x + 0.5))
 
 
+def _road_max(road_limit_kph: float) -> int:
+  return round_half_up(road_limit_kph * (100 + offset_percent(road_limit_kph)) / 100.0)
+
+
+def ramp_raises(road_limit_kph: float, road_label: str) -> bool:
+  """On a ramp, RAMP_MAX_KPH raises this road MAX: a guessed limit of 40 or more whose MAX is below it."""
+  return road_label == 'VISION' and road_limit_kph >= RAMP_MIN_LIMIT_KPH and _road_max(road_limit_kph) < RAMP_MAX_KPH
+
+
 def compute_max(mode: str, road_limit_kph: float, road_label: str,
-                curve_cap_kph: float, set_kph: float, exit_max_kph: float = 0) -> tuple[int, str]:
+                curve_cap_kph: float, set_kph: float, exit_max_kph: float = 0,
+                ramp: bool = False) -> tuple[int, str]:
   """Return (maxKph, label). maxKph 0 means "nothing to show": the consumers
   fall back to the stock set speed (label MANUAL).
 
-  speedlimitd mode: road limit plus offset (always); an exit MAX (exit_slow.py, no
-  offset, 0 = none) below that wins as EXIT; a curve cap below either, or any curve
-  cap when there is no road limit, wins as CURVE.
+  speedlimitd mode: road limit plus offset (always); on a ramp (`ramp`, exit_slow.OnRamp) a
+  VISION limit of 40 or more gives at least RAMP_MAX_KPH, no offset on top; an exit MAX
+  (exit_slow.py, no offset, 0 = none) below the road MAX wins as EXIT; a curve cap below
+  either, or any curve cap when there is no road limit, wins as CURVE.
   manual mode: only a curve cap below the driver's set speed shows (CURVE).
   The curve cap is rounded to 1 km/h before it is compared."""
   curve = round_half_up(curve_cap_kph)
   if mode == MODE_SPEEDLIMITD:
     if road_limit_kph > 0:
-      road_max = round_half_up(road_limit_kph * (100 + offset_percent(road_limit_kph)) / 100.0)
+      road_max = _road_max(road_limit_kph)
+      if ramp and ramp_raises(road_limit_kph, road_label):
+        road_max = RAMP_MAX_KPH
       if 0 < exit_max_kph < road_max:
         road_max, road_label = round_half_up(exit_max_kph), 'EXIT'
       return (curve, 'CURVE') if 0 < curve < road_max else (road_max, road_label)

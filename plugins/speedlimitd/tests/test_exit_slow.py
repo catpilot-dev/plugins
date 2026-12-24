@@ -13,7 +13,7 @@ _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..',
 if _REPO_ROOT not in sys.path:
   sys.path.insert(0, _REPO_ROOT)
 
-from plugins.speedlimitd.exit_slow import ExitSlow, MAX_GAP_S  # noqa: E402
+from plugins.speedlimitd.exit_slow import ExitSlow, MAX_GAP_S, OnRamp  # noqa: E402
 
 DT = 0.2
 OFF, GENTLE, FIRM = 0, 0.5, 0.8
@@ -149,8 +149,8 @@ class TestGas:
 
   def test_gas_in_step_2_only_suspends(self):
     d = on_the_ramp(lanes=2)
-    assert all(o == (46, FIRM) for o in d.run(2, gas=True))
-    assert d.tick(gas=False) == (46, FIRM)
+    assert all(o == (60, FIRM) for o in d.run(2, gas=True))
+    assert d.tick(gas=False) == (60, FIRM)
 
   def test_gas_ends_the_camera_step_until_a_new_signal(self):
     d = Drive(ramp=None)
@@ -165,14 +165,14 @@ class TestGas:
 
 
 class TestStep2:
-  def test_the_ramp_match_starts_it(self):
+  def test_the_ramp_match_starts_it_and_60_for_any_lane_count(self):
     d = Drive(ramp=150.0, lanes=4)
     d.tick(exit=True)
     d.to_ramp_start()
     assert d.tick(on_ramp=True) == (60, FIRM) and d.x.phase == 2 and d.x.why == 'ramp'
     assert d.tick(lanes=3) == (60, FIRM)
-    assert d.tick(lanes=2) == (46, FIRM)
-    assert d.tick(lanes=1) == (46, FIRM)
+    assert d.tick(lanes=2) == (60, FIRM)
+    assert d.tick(lanes=1) == (60, FIRM)
 
   @pytest.mark.parametrize('before,step', [(30.0, 2), (30.1, 1)])
   def test_at_most_30_m_before_the_ramp_start(self, before, step):
@@ -197,13 +197,13 @@ class TestStep2:
 
   def test_ends_after_20_s(self):
     d = on_the_ramp(lanes=2)
-    assert d.run(19.8)[-1] == (46, FIRM)
+    assert d.run(19.8)[-1] == (60, FIRM)
     assert d.run(0.6)[-1][0] == OFF and d.x.why == 'done'
 
   def test_a_held_or_repeated_blinker_on_the_ramp_changes_nothing(self):
     d = on_the_ramp(lanes=2)
     outs = d.run(4, exit=True) + d.run(3, exit=False) + d.run(3, exit=True)
-    assert all(o == (46, FIRM) for o in outs)
+    assert all(o == (60, FIRM) for o in outs)
     d.run(10)
     assert all(m == OFF for m, _ in d.run(10)), 'and starts nothing new after the 20 s'
 
@@ -236,7 +236,7 @@ class TestBackToTheMainRoad:
     d = Drive(ramp=30.0, lanes=2, v=60.0)
     d.run(1, exit=True)
     d.run(1, on_ramp=True)
-    assert d.x.phase == 2 and d.out == (46, FIRM)
+    assert d.x.phase == 2 and d.out == (60, FIRM)
     d.run(1.0, on_ramp=False)                              # first query back on the main road
     assert d.x.phase == 2
     d.run(0.2)                                             # second
@@ -270,7 +270,7 @@ class TestBackToTheMainRoad:
   def test_without_the_same_name_the_20_s_limit_ends_it(self, before, after):
     d = on_the_ramp(lanes=2, way=before)
     d.run(19.8, on_ramp=False, way=after)
-    assert d.x.phase == 2 and d.out == (46, FIRM)
+    assert d.x.phase == 2 and d.out == (60, FIRM)
     d.run(0.4)
     assert d.x.phase == 0
 
@@ -288,7 +288,7 @@ class TestBackToTheMainRoad:
     d.run(1, on_ramp=True)
     d.run(2.4, on_ramp=False)
     assert d.x.phase == 1
-    assert d.tick(on_ramp=True) == (46, FIRM)
+    assert d.tick(on_ramp=True) == (60, FIRM)
 
 
 class TestCameraStep:
@@ -432,11 +432,11 @@ class TestClockAndGarbage:
   def test_a_short_gap_is_ridden_out(self):
     d = on_the_ramp(lanes=2)
     d.t += MAX_GAP_S - 2 * DT
-    assert d.tick() == (46, FIRM)
+    assert d.tick() == (60, FIRM)
 
   def test_nan_speed_does_not_disturb_a_running_step(self):
     d = on_the_ramp(lanes=2)
-    assert all(o == (46, FIRM) for o in d.run(1, v=float('nan')))
+    assert all(o == (60, FIRM) for o in d.run(1, v=float('nan')))
 
   def test_reset(self):
     d = on_the_ramp(lanes=2)
@@ -445,7 +445,7 @@ class TestClockAndGarbage:
     assert d.tick(on_ramp=True) == (OFF, GENTLE)
 
   def test_random_input_stays_inside_the_limits(self):
-    """Whatever comes in: MAX 0 / 46 / 60, rate 0.5 / 0.8, 46 only with 2 lanes, never longer than allowed."""
+    """Whatever comes in: MAX 0 / 60, rate 0.5 / 0.8, never longer than allowed."""
     rng = random.Random(1)
     for _ in range(200):
       x, t, pos, two = ExitSlow(), 0.0, 0.0, 0.0
@@ -459,6 +459,98 @@ class TestClockAndGarbage:
                             rng.choice([40, 60, 80]), rng.random() < .1, rng.random() < .3)
         pos += 4
         two = two + DT if x.phase == 2 else 0.0
-        assert mx in (0, 46, 60) and rate in (0.5, 0.8) and (mx > 0) == (x.phase > 0)
-        assert mx != 46 or (x.phase == 2 and lanes <= 2)
+        assert mx in (0, 60) and rate in (0.5, 0.8) and (mx > 0) == (x.phase > 0)
         assert two <= 20.0 + 2 * DT
+
+
+class Link:
+  """OnRamp with one map query per second; a tick says what that query matched."""
+
+  def __init__(self):
+    self.x, self.t, self.k = OnRamp(), 1000.0, 0
+
+  def tick(self, on=False, cls=None, fresh=True, step2=False, dt=DT):
+    out = self.x.update(self.t, on, ('trunk_link' if on else '') if cls is None else cls, fresh, self.k // 5, step2)
+    self.t += dt
+    self.k += 1
+    return out
+
+  def run(self, seconds, **kw):
+    return [self.tick(**kw) for _ in range(round(seconds / DT))]
+
+
+def on_a_link():
+  d = Link()
+  assert d.run(3, on=True)[-1]
+  return d
+
+
+class TestOnRamp:
+  def test_on_with_the_second_query_in_a_row(self):
+    d = Link()
+    assert not any(d.run(1, on=True))
+    assert d.tick(on=True) is True
+
+  def test_ticks_of_one_query_count_once(self):
+    x = OnRamp()
+    assert not any(x.update(i * DT, True, 'trunk_link', True, 1, False) for i in range(40))
+
+  def test_one_false_match_does_nothing(self):
+    d = Link()
+    assert not any(d.run(1, on=True) + d.run(5, cls='trunk'))
+
+  def test_two_matches_with_another_between_are_not_in_a_row(self):
+    d = Link()
+    assert not any(d.run(1, on=True) + d.run(1) + d.run(1, on=True))
+
+  def test_one_match_is_enough_in_exit_step_2(self):
+    assert Link().tick(on=True, step2=True) is True
+
+  def test_off_10_s_after_the_last_ramp_tick(self):
+    d = on_a_link()
+    assert all(d.run(10.0 - DT))
+    assert not d.run(0.6)[-1]
+
+  def test_a_gap_in_the_match_does_not_flicker(self):
+    d = on_a_link()
+    assert all(d.run(8) + d.run(1, on=True) + d.run(8))
+
+  def test_a_stale_context_in_step_2_keeps_it_and_the_10_s_run_from_its_last_tick(self):
+    d = on_a_link()
+    assert all(d.run(30, on=True, fresh=False, step2=True))
+    assert all(d.run(10.0 - DT, fresh=False))
+    assert not d.run(0.6, fresh=False)[-1]
+
+  @pytest.mark.parametrize('cls', ['motorway', 'trunk', 'motorway_link', 'trunk_link', ''])
+  def test_a_fast_road_or_no_match_does_not_end_it_early(self, cls):
+    assert all(on_a_link().run(9, cls=cls))
+
+  @pytest.mark.parametrize('step2', [False, True])
+  @pytest.mark.parametrize('cls', ['primary', 'primary_link', 'secondary', 'tertiary', 'residential'])
+  def test_a_fresh_match_of_a_slower_road_ends_it_at_once(self, cls, step2):
+    d = on_a_link()
+    assert d.tick(cls=cls, step2=step2) is False
+    assert not any(d.run(2, step2=step2)), 'it stays off'
+    assert not any(d.run(1, on=True)), 'two queries again'
+
+  @pytest.mark.parametrize('cls', ['primary', 'tertiary'])
+  def test_a_stale_match_of_a_slower_road_does_not_end_it(self, cls):
+    assert all(on_a_link().run(5, cls=cls, fresh=False))
+
+  @pytest.mark.parametrize('jump', [-0.1, -500.0, MAX_GAP_S + 0.1, 3600.0])
+  def test_a_clock_jump_or_a_long_gap_forgets_everything(self, jump):
+    d = on_a_link()
+    d.t += jump - DT
+    assert d.tick() is False
+    assert not any(d.run(1, on=True)), 'two queries again'
+
+  def test_a_short_gap_is_ridden_out(self):
+    d = on_a_link()
+    d.t += MAX_GAP_S - 2 * DT
+    assert d.tick() is True
+
+  def test_reset(self):
+    d = on_a_link()
+    d.x.reset()
+    assert d.tick() is False
+    assert not any(d.run(0.6, on=True))
