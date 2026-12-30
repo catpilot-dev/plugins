@@ -125,9 +125,13 @@ def _stock_weston(tmp_path, fail=''):
   fake = tmp_path / 'bin'
   fake.mkdir()
   log = tmp_path / 'calls.log'
-  _script(fake / 'sudo', f'echo "$*" >> {log}\ncase "$*" in *"{fail or "no-such-command"}"*) exit 1;; esac\nexit 0')
-  subprocess.run(['bash', str(PLUGIN / 'stock_weston.sh')], env={'PATH': f'{fake}:{os.environ["PATH"]}'},
-                 cwd=tmp_path, capture_output=True, text=True, timeout=60)
+  stop = f'case "$*" in *"{fail or "no-such-command"}"*) exit 1;; esac\nexit 0'
+  _script(fake / 'sudo', f'echo "$*" >> {log}\n{stop}')
+  _script(fake / 'timeout', f'echo "timeout $1 $2 $3" >> {log}\nshift 3\nexec "$@"')
+  _script(fake / 'python3', f'echo "python ${{1##*/}} $2" >> {log}\nset -- "python $*"\n{stop}')
+  env = {'PATH': f'{fake}:{os.environ["PATH"]}', 'C3_COMPAT_PYTHON': str(fake / 'python3')}
+  r = subprocess.run(['bash', str(PLUGIN / 'stock_weston.sh')], env=env,
+                     cwd=tmp_path, capture_output=True, text=True, timeout=60)
   return log.read_text().splitlines()
 
 
@@ -138,13 +142,17 @@ def test_weston_is_unmasked_and_the_stock_units_enabled(tmp_path):
     'rm -f /etc/systemd/system/weston-ready.service',   # boot_patch's stub; the stock unit is in /usr/lib
     'systemctl daemon-reload',
     'systemctl reenable weston weston-ready',
+    'timeout -k 5 30',                                  # then the screens' Python files, time-limited
+    'python raylib_patch.py --restore-stock',
     'mount -o remount,ro /',
   ]
 
 
-@pytest.mark.parametrize('fail', ['remount,rw', 'unmask', 'reenable'])
+@pytest.mark.parametrize('fail', ['remount,rw', 'unmask', 'reenable', 'restore-stock'])
 def test_a_failing_step_still_reseals_the_rootfs(tmp_path, fail):
-  assert _stock_weston(tmp_path, fail)[-1] == 'mount -o remount,ro /'
+  calls = _stock_weston(tmp_path, fail)
+  assert calls[-1] == 'mount -o remount,ro /'
+  assert 'python raylib_patch.py --restore-stock' in calls
 
 
 def test_the_next_catpilot_boot_masks_weston_again():

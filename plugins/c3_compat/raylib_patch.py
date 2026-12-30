@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Swap the venv's stock raylib comma backend for the one that rotates on the CPU (raylib_cpu_rotate/).
+"""The comma three's raylib files in the venv; see DESIGN.md. Always exits 0: it stops neither boot nor uninstall.
 
-Run by boot_patch.sh on the comma three after venv_sync. Replaces only the exact file from the wheel
-catpilot's uv.lock pins; see DESIGN.md. Always exits 0: it never stops the boot.
+Default, run by boot_patch.sh after venv_sync: swap the backend of the wheel catpilot's uv.lock pins for the
+one that rotates on the CPU (raylib_cpu_rotate/).
+--restore-stock, run by stock_weston.sh at uninstall: put back AGNOS's own raylib/pyray .py files (raylib_stock/).
 """
 import argparse
+import contextlib
 import hashlib
 import logging
 import lzma
@@ -19,6 +21,8 @@ log = logging.getLogger("raylib_patch")
 SO = "_raylib_comma.abi3.so"
 TARGET = Path("/usr/local/venv/lib/python3.12/site-packages/raylib_nb") / SO
 ASSETS = Path(__file__).resolve().parent / "raylib_cpu_rotate"
+SITE = Path("/usr/local/venv/lib/python3.12/site-packages")
+STOCK = Path(__file__).resolve().parent / "raylib_stock"
 
 
 def _sha256(data: bytes) -> str:
@@ -36,26 +40,31 @@ def _sudo(*args: str, check: bool = True) -> bool:
   return r.returncode == 0
 
 
+@contextlib.contextmanager
+def _writable_root():
+  try:
+    _sudo("mount", "-o", "remount,rw", "/", check=False)
+    yield
+  finally:
+    if not _sudo("mount", "-o", "remount,ro", "/", check=False):
+      log.warning("WARNING: could not remount / read-only")
+
+
 def _replace(target: Path, data: bytes, want: str, mode: int):
-  """Atomic: copy next to the target, read it back, rename over it. The rootfs is rw only meanwhile."""
+  """Atomic: copy next to the target, read it back, rename over it. Needs the rootfs writable."""
   staging = target.with_name(target.name + ".c3_new")
-  with tempfile.NamedTemporaryFile(prefix="raylib_", suffix=".so") as tmp:
+  with tempfile.NamedTemporaryFile(prefix="raylib_") as tmp:
     tmp.write(data)
     tmp.flush()
     try:
-      _sudo("mount", "-o", "remount,rw", "/", check=False)
-      _sudo("install", "-m", f"{mode:o}", tmp.name, str(staging))
+      _sudo("install", "-D", "-m", f"{mode:o}", tmp.name, str(staging))
       if _sha256(staging.read_bytes()) != want:
         raise OSError("the copy does not read back as written")
       _sudo("sync", str(staging))
       _sudo("mv", "-f", str(staging), str(target))
     finally:
-      try:
-        if staging.exists():
-          _sudo("rm", "-f", str(staging), check=False)
-      finally:
-        if not _sudo("mount", "-o", "remount,ro", "/", check=False):
-          log.warning("WARNING: could not remount / read-only")
+      if staging.exists():
+        _sudo("rm", "-f", str(staging), check=False)
 
 
 def patch_raylib(target: Path = TARGET, assets: Path = ASSETS) -> str:
@@ -74,7 +83,9 @@ def patch_raylib(target: Path = TARGET, assets: Path = ASSETS) -> str:
     data = lzma.decompress((assets / f"{SO}.xz").read_bytes())
     if _sha256(data) != patched:
       raise OSError(f"{SO}.xz does not match its sha256")
-    _replace(target, data, patched, stat.S_IMODE(target.stat().st_mode))
+    mode = stat.S_IMODE(target.stat().st_mode)
+    with _writable_root():
+      _replace(target, data, patched, mode)
   except Exception as e:  # never stops the boot
     log.warning("WARNING: screen library not installed: %s", e)
     return "failed"
@@ -82,13 +93,51 @@ def patch_raylib(target: Path = TARGET, assets: Path = ASSETS) -> str:
   return "replaced"
 
 
+def restore_stock(site: Path = SITE, assets: Path = STOCK) -> str:
+  """'current' | 'restored' | 'no-library' | 'failed'; the last two log one warning."""
+  try:
+    want_so, so = (assets / "stock_so.sha256").read_text().split()
+    if not (site / so).is_file() or _sha256((site / so).read_bytes()) != want_so:
+      log.warning("WARNING: the stock %s is not in the venv, so AGNOS's setup and reset screens cannot be restored; "
+                  "flash AGNOS 12.8 to get them back", so)
+      return "no-library"
+    pending = []  # every asset is checked before the first file is written
+    for line in (assets / "SHA256SUMS").read_text().splitlines():
+      want, rel = line.split()
+      target = site / rel
+      if target.is_file() and _sha256(target.read_bytes()) == want:
+        continue
+      data = lzma.decompress((assets / f"{rel}.xz").read_bytes())
+      if _sha256(data) != want:
+        raise OSError(f"{rel}.xz does not match its sha256")
+      pending.append((target, data, want))
+    if not pending:
+      return "current"
+    with _writable_root():
+      for target, data, want in pending:
+        _replace(target, data, want, 0o644)
+        for pyc in target.parent.glob(f"__pycache__/{target.stem}.*.pyc"):
+          _sudo("rm", "-f", str(pyc), check=False)
+  except Exception as e:  # never blocks the uninstall
+    log.warning("WARNING: stock screen files not restored: %s", e)
+    return "failed"
+  log.info("Restored %d stock raylib files", len(pending))
+  return "restored"
+
+
 def main():
-  parser = argparse.ArgumentParser(description="Install the CPU-rotating raylib comma backend")
+  parser = argparse.ArgumentParser(description="Install the CPU-rotating raylib comma backend, or restore AGNOS's files")
   parser.add_argument("--target", type=Path, default=TARGET)
   parser.add_argument("--assets", type=Path, default=ASSETS)
+  parser.add_argument("--restore-stock", action="store_true", help="put AGNOS's raylib/pyray .py files back")
+  parser.add_argument("--site", type=Path, default=SITE)
+  parser.add_argument("--stock-assets", type=Path, default=STOCK)
   args = parser.parse_args()
   logging.basicConfig(level=logging.INFO, format="[raylib_patch] %(message)s")
-  patch_raylib(args.target, args.assets)
+  if args.restore_stock:
+    restore_stock(args.site, args.stock_assets)
+  else:
+    patch_raylib(args.target, args.assets)
 
 
 if __name__ == "__main__":

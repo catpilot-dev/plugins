@@ -189,18 +189,58 @@ framebuffer to DRM. There is no EGL/GLES any more, so the old Adreno-linked back
   `RemainAfterExit=yes` `/bin/true` stub: AGNOS `comma.sh` polls
   `systemctl is-active weston-ready` up to ~200×; a masked service stays
   "inactive" (28 s timeout), the stub reports "active" immediately (~1 s boot).
-- **§5b Uninstall (`stock_weston.sh`)** — AGNOS 12.8's own screens do need Weston: `comma.sh` waits
-  for `weston-ready` and runs `/usr/comma/reset` and `/usr/comma/setup`, Python apps on the venv's
-  `raylib` 5.5.0.2, a Wayland client. So `hardware.py`'s `uninstall()` is patched to run the script
-  after it sets `/data/__system_reset__`: unmask Weston, remove the stub, re-enable the stock
-  `weston` and `weston-ready` units, `/` re-sealed. A later catpilot boot (reset cancelled, or a
-  reinstall) masks them again.
-  **Limits.** (1) This gives back Weston only. The screens import `pyray` from `/usr/local/venv`,
-  which lives on the rootfs and survives the reset, and `comma-deps-raylib` (installed by
-  `venv_sync`) has overwritten the Python files of the stock `raylib` / `pyray` packages with its
-  own, which draw on DRM and not through Wayland: after uninstall the screens still cannot draw.
-  (2) A reset started at boot (more than 4 fingers on the screen, unmountable userdata) runs before
-  any catpilot code, with Weston masked.
+- **§5b Uninstall (`stock_weston.sh`)** — AGNOS 12.8's own screens need Weston and the image's own
+  `raylib`: `comma.sh` waits for `weston-ready` and runs `/usr/comma/reset` and `/usr/comma/setup`, Python
+  apps that `import pyray` from `/usr/local/venv` (`raylib` 5.5.0.2, a Wayland client). The venv is on the
+  rootfs and survives the reset, and `venv_sync` installs `comma-deps-raylib` over four of those packages'
+  files, after which both screens die at import. So `hardware.py`'s `uninstall()` is patched to run the
+  script after it sets `/data/__system_reset__`:
+  1. unmask Weston, remove the stub, re-enable the stock `weston` and `weston-ready` units (a later
+     catpilot boot masks them again);
+  2. `raylib_patch.py --restore-stock`: put back `raylib/{__init__,version,colors,defines,enums}.py` and
+     `pyray/__init__.py` from `raylib_stock/` (the 12.8 image's files, xz, one sha256 each; origin and
+     licence in `raylib_stock/NOTICE`). Only when the venv's `raylib/_raylib_cffi*.so` is the image's own
+     (`stock_so.sha256`), which these files belong to. Every file is checked before the first write, each
+     is replaced atomically and its stale `.pyc` removed, `/` is re-sealed, and the step has a 30 s limit.
+     A failure is a log line; the uninstall goes on.
+
+  Nothing else is rolled back: the other packages the screens import (numpy, cffi, pycapnp, pyzmq, Pillow,
+  setproctitle ...) stay at the versions `venv_sync` installed, and the image's screens start with them
+  (checked on x86_64 with comma's x86_64 build of the same `raylib`, not on the device). catpilot 1.0, its
+  plugins and COD never import `pyray` / `raylib`, so a cancelled reset boots normally with the stock
+  files; catpilot 0.11.2 does import them, and its UI would not start on them.
+
+  **Known limits.**
+  - A reset that AGNOS starts at boot (more than 4 fingers on the screen, unmountable userdata) runs
+    before any catpilot code, with Weston masked and the wheel's files in the venv: its screen cannot
+    draw. Recovery is reflashing AGNOS 12.8.
+  - A device that ran catpilot 0.11.1 or older and was not reflashed since has that release's DRM build
+    where the image's `.so` was. The restore says so and writes nothing; the screens cannot draw after
+    uninstall.
+
+  **Checking the screens without resetting** (comma three on the desk, running catpilot 1.0, ssh as
+  `comma`). `setpriv --no-new-privs` is what makes it safe: erase, reboot and power off all go through
+  `sudo`, which then refuses. Never run a screen without it, never add `--format` or `--recover`.
+
+  ```bash
+  sha256sum /usr/local/venv/lib/python3.12/site-packages/raylib/_raylib_cffi.cpython-312-aarch64-linux-gnu.so  # 0d412b67..., else stop
+  setpriv --no-new-privs sudo -n true; echo $?                  # must not be 0, else stop
+  cp -p /data/continue.sh /tmp/continue.sh.keep
+  bash /data/plugins-runtime/c3_compat/stock_weston.sh
+  sudo systemctl stop comma && sudo systemctl start weston weston-ready
+  env -u PYTHONPATH XDG_RUNTIME_DIR=/var/tmp/weston setpriv --no-new-privs timeout 30 /usr/local/venv/bin/python3 /usr/comma/reset
+  env -u PYTHONPATH XDG_RUNTIME_DIR=/var/tmp/weston setpriv --no-new-privs timeout 30 /usr/local/venv/bin/python3 /usr/comma/setup
+  cmp /data/continue.sh /tmp/continue.sh.keep && echo unchanged
+  sudo reboot                                                   # back to catpilot; do not touch the screen while it boots
+  ```
+
+  - reset: `Cancel` quits. `Confirm` twice would wipe the NVMe and userdata; here every step is refused,
+    it shows `Reset failed`, and its `Reboot` button does nothing.
+  - setup (on desk power it opens on `Low Voltage`): `Power Off` is refused, `Continue` goes on. Later
+    pages act without `sudo` (`openpilot` can rewrite `/data/continue.sh`, the Wi-Fi page can join and
+    forget networks): touch nothing past the first page.
+  - If Weston does not start or the catpilot UI stays on screen, a UI process still holds the display:
+    find it with `pgrep -af ui`, stop that PID, start Weston again.
 - `launch_env.sh` itself is no longer patched: it carries no Wayland block and exports `NO_MASTER`.
 
 ### Audio — no patch
@@ -456,9 +496,10 @@ c3_compat/
   plugin.json      # manifest: type=hook, device_filter=[tici], the hook table above
   boot_patch.sh    # all boot-time patches (sourced by launch_chffrplus.sh)
   venv_sync.py     # uv.lock → AGNOS 12.8 venv synchronizer
-  raylib_patch.py  # swaps the venv's raylib comma backend for the CPU-rotating one
+  raylib_patch.py  # venv raylib files: the CPU-rotating comma backend at boot, AGNOS's .py files at uninstall
   raylib_cpu_rotate/  # that library (.xz), sha256 files, source patch, build_c3.sh
-  stock_weston.sh  # uninstall: unmask Weston and re-enable the stock units
+  raylib_stock/    # AGNOS 12.8's raylib/pyray .py files (.xz), sha256 files, NOTICE, LICENSE
+  stock_weston.sh  # uninstall: give AGNOS's screens back their Weston and raylib files
   compat.py        # device.health_check hook + startup logging + SSD state
   ssd_health.py    # SsdMonitor: SSD ok/down/absent from sysfs/procfs
   recording_filter.py  # selfdrived.not_running_filter callback
@@ -472,7 +513,7 @@ c3_compat/
   tests/test_compat.py
   tests/test_ssd_health.py, test_recording_filter.py, test_ssd_overlay.py
   tests/test_venv_sync.py, tests/test_boot_patch_v10.py
-  tests/test_boot_patch_system.py, tests/test_raylib_patch.py
+  tests/test_boot_patch_system.py, tests/test_raylib_patch.py, tests/test_raylib_restore.py
   tests/test_health_f4.py   # host-compiles src/pandad/health_f4.h
 ```
 

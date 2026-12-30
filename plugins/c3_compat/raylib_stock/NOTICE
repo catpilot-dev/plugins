@@ -1,0 +1,8 @@
+The .py files in this directory (xz-compressed, otherwise unchanged) are the raylib and pyray Python
+files of AGNOS 12.8's /usr/local/venv, from its raylib 5.5.0.2 package.
+
+Origin: raylib-python-cffi by Richard Smith and others (https://github.com/electronstudio/raylib-python-cffi),
+as built by comma: https://github.com/commaai/raylib-python-cffi/releases/download/3/raylib-5.5.0.2-cp312-cp312-linux_aarch64.whl
+
+Licence: EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0, as stated in the file headers. The licence text
+shipped in that package is in LICENSE next to this file.
