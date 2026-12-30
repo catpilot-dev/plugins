@@ -80,9 +80,12 @@ tools/release/build_release.py --plugins <plugins repo> --plugins-commit <rev> \
   with a sha256 report next to it.
 - The generated commit is a **leaf**: `main` and `dev` only ever get source
   commits. Never merge it back.
-- The first release of a channel has the source commit as its parent. Every later
-  one on the same channel is built with `--previous <published release commit>`
-  and stacks on it, so the branch only moves forward.
+- The first release of a channel is a root commit without a parent, as comma's
+  own release branches are: a device coming from another release downloads the
+  new tree, not the source history. Its message and `payload/manifest.json` name
+  the source commit. Every later one on the same channel is built with
+  `--previous <published release commit>` and stacks on it, so the branch only
+  moves forward.
 
 ## Cutting a release
 
@@ -101,8 +104,9 @@ tools/release/build_release.py --plugins <plugins repo> --plugins-commit <rev> \
 **Test the build**
 
 5. Rehearse on a device with nothing published: an update from the previous
-   release and a fresh install, both with the network off at first boot. Then
-   drive on it.
+   release and a fresh install (catpilot's directories moved aside, nothing
+   erased), both with the network off at first boot. Then drive on it. A real
+   factory reset is a separate test; if it was not done, the notes say so.
 6. **What is published must be the build that was tested.** Record the shas of the
    plugins commit, the COD tarball and the generated commit. Any change after the
    rehearsal means a new build and the tests again.
