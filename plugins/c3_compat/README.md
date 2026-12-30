@@ -18,6 +18,11 @@ either:
 
 **WARNING: flashing wipes all data on the device (drives, settings, pairing).**
 
+**Don't factory reset or uninstall while the device runs catpilot 0.11.1 or 0.11.2.**
+Those versions replaced files that AGNOS's own reset and setup screens need, so the
+screen may stay black afterwards. Update to v1.0 first (its uninstall puts the files
+back), or flash AGNOS 12.8.
+
 Then install catpilot by entering `install.catpilot.dev` under Custom
 Software — c3_compat is bundled and applied automatically on every boot, with
 no manual setup.
