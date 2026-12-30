@@ -1,6 +1,7 @@
 """raylib_patch --restore-stock: at uninstall, put back the raylib/pyray files AGNOS's screens import.
 
-comma-deps-raylib writes over them when venv_sync installs it. A scratch site-packages and scratch assets
+comma-deps-raylib writes over the .py files when venv_sync installs it, and catpilot 0.11.1 and older wrote
+their own build over the compiled library too. A scratch site-packages and scratch assets
 in tmp dirs; `sudo` is faked (mounts only recorded). Nothing here touches the computer's venv or mounts.
 """
 import hashlib
@@ -24,9 +25,9 @@ from c3_compat.tests.test_raylib_patch import RO, RW, Sudo  # noqa: E402
 
 ASSETS = PLUGIN / 'raylib_stock'
 SO = 'raylib/_raylib_cffi.cpython-312-aarch64-linux-gnu.so'
-FILES = ['pyray/__init__.py', 'raylib/__init__.py', 'raylib/colors.py', 'raylib/defines.py',
-         'raylib/enums.py', 'raylib/version.py']
-STOCK_SO = b'the image\'s raylib cffi library' * 1000
+PY = ['pyray/__init__.py', 'raylib/__init__.py', 'raylib/colors.py', 'raylib/defines.py',
+      'raylib/enums.py', 'raylib/version.py']
+FILES = sorted([*PY, SO])
 
 
 def sha(data: bytes) -> str:
@@ -42,7 +43,8 @@ def wheel(rel):
 
 
 class Site:
-  """site-packages after venv_sync: the new wheel's .py files over the stock ones, the stock .so left."""
+  """site-packages after venv_sync on a stock image: the new wheel's .py files over the stock ones, the
+  compiled library still the image's."""
   def __init__(self, base: Path):
     self.assets = base / 'assets'
     self.site = base / 'site-packages'
@@ -52,10 +54,9 @@ class Site:
       asset.write_bytes(lzma.compress(stock(rel)))
       target = self.site / rel
       target.parent.mkdir(parents=True, exist_ok=True)
-      target.write_bytes(wheel(rel))
+      target.write_bytes(stock(rel) if rel == SO else wheel(rel))
+      target.chmod(0o755 if rel == SO else 0o644)
     (self.assets / 'SHA256SUMS').write_text(''.join(f'{sha(stock(r))}  {r}\n' for r in FILES))
-    (self.assets / 'stock_so.sha256').write_text(f'{sha(STOCK_SO)}  {SO}\n')
-    (self.site / SO).write_bytes(STOCK_SO)
 
   def restore(self):
     return rp.restore_stock(self.site, self.assets)
@@ -79,6 +80,14 @@ def sudo(monkeypatch):
   return s
 
 
+def moved(site, sudo):
+  return [str(Path(c[-1]).relative_to(site.site)) for c in sudo.calls if c[1] == 'mv']
+
+
+def mode(path):
+  return stat.S_IMODE(path.stat().st_mode)
+
+
 def warnings(caplog):
   return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
 
@@ -86,44 +95,58 @@ def warnings(caplog):
 def test_the_stock_files_come_back_in_one_writable_window(site, sudo, caplog):
   assert site.restore() == 'restored'
   assert site.contents() == {r: stock(r) for r in FILES}
-  assert all(stat.S_IMODE((site.site / r).stat().st_mode) == 0o644 for r in FILES)
+  assert all(mode(site.site / r) == 0o644 for r in PY)
   assert sudo.mounts() == [RW, RO]
   assert sudo.calls[0] == RW and sudo.calls[-1] == RO
-  assert len([c for c in sudo.calls if c[1] == 'mv']) == len(FILES), 'each file renamed into place'
+  assert moved(site, sudo) == PY, 'each .py renamed into place; the stock library is not touched'
   assert site.leftovers() == []
-  assert (site.site / SO).read_bytes() == STOCK_SO
   assert warnings(caplog) == []
 
 
 def test_stock_files_already_there_means_no_remount(site, sudo):
-  for rel in FILES:
+  for rel in PY:
     (site.site / rel).write_bytes(stock(rel))
   assert site.restore() == 'current'
   assert sudo.calls == []
 
 
 def test_only_the_files_that_differ_are_written(site, sudo):
-  for rel in FILES[:4]:
+  for rel in PY[:4]:
     (site.site / rel).write_bytes(stock(rel))
   assert site.restore() == 'restored'
-  assert [c[-1] for c in sudo.calls if c[1] == 'mv'] == [str(site.site / r) for r in FILES[4:]]
+  assert moved(site, sudo) == PY[4:]
 
 
-@pytest.mark.parametrize('so', [None, b'catpilot 0.11.1 copied its DRM build here'])
-def test_without_the_stock_library_nothing_is_written(site, sudo, caplog, so):
-  if so is None:
+@pytest.mark.parametrize('library', [b'the DRM build catpilot 0.11.1 copied here', b'something nobody knows', None],
+                         ids=['0.11.1', 'unknown', 'missing'])
+def test_any_other_library_is_replaced_by_the_stock_one(site, sudo, caplog, library):
+  if library is None:
     (site.site / SO).unlink()
   else:
-    (site.site / SO).write_bytes(so)
-  assert site.restore() == 'no-library'
-  assert sudo.calls == []
-  assert site.contents() == {r: wheel(r) for r in FILES}
-  assert len(warnings(caplog)) == 1 and 'flash' in warnings(caplog)[0]
+    (site.site / SO).write_bytes(library)
+  assert site.restore() == 'restored'
+  assert site.contents() == {r: stock(r) for r in FILES}
+  assert mode(site.site / SO) == 0o755
+  assert sorted(moved(site, sudo)) == FILES
+  assert sudo.mounts() == [RW, RO]
+  assert site.leftovers() == []
+  assert warnings(caplog) == []
 
 
+def test_a_replaced_library_alone_is_restored(site, sudo):
+  for rel in PY:
+    (site.site / rel).write_bytes(stock(rel))
+  (site.site / SO).write_bytes(b'DRM build')
+  assert site.restore() == 'restored'
+  assert moved(site, sudo) == [SO]
+
+
+@pytest.mark.parametrize('rel', [SO, PY[-1]], ids=['library', 'python'])
 @pytest.mark.parametrize('damage', ['corrupt', 'wrong', 'missing'])
-def test_a_bad_asset_writes_nothing_at_all(site, sudo, caplog, damage):
-  asset = site.assets / f'{FILES[-1]}.xz'
+def test_a_bad_asset_writes_nothing_at_all(site, sudo, caplog, damage, rel):
+  (site.site / SO).write_bytes(b'DRM build')
+  before = site.contents()
+  asset = site.assets / f'{rel}.xz'
   if damage == 'corrupt':
     asset.write_bytes(b'not xz')
   elif damage == 'wrong':
@@ -132,17 +155,25 @@ def test_a_bad_asset_writes_nothing_at_all(site, sudo, caplog, damage):
     asset.unlink()
   assert site.restore() == 'failed'
   assert sudo.calls == []
-  assert site.contents() == {r: wheel(r) for r in FILES}
+  assert site.contents() == before
+  assert len(warnings(caplog)) == 1
+
+
+def test_no_site_packages_nothing_is_created(site, sudo, caplog):
+  site.site = site.site.parent / 'nowhere'
+  assert site.restore() == 'failed'
+  assert sudo.calls == [] and not site.site.exists()
   assert len(warnings(caplog)) == 1
 
 
 @pytest.mark.parametrize('command', ['install', 'sync', 'mv'])
 def test_a_failing_write_reseals_leaves_no_temp_and_does_not_raise(site, sudo, caplog, command):
   sudo.on[command] = lambda cmd: subprocess.CompletedProcess(cmd, 1, '', 'No space left on device')
+  before = site.contents()
   assert site.restore() == 'failed'
   assert sudo.mounts() == [RW, RO] and sudo.calls[-1] == RO
   assert site.leftovers() == []
-  assert site.contents() == {r: wheel(r) for r in FILES}
+  assert site.contents() == before
   assert 'No space left' in warnings(caplog)[0]
 
 
@@ -182,6 +213,7 @@ def test_command_line_restores_through_a_real_sudo_process_and_exits_zero(site, 
   assert site.contents() == {rel: stock(rel) for rel in FILES}
   r = subprocess.run([*argv, str(tmp_path / 'nowhere')], env=env, capture_output=True, text=True, timeout=60)
   assert r.returncode == 0, r.stderr
+  assert not (tmp_path / 'nowhere').exists()
 
 
 # --- what ships ---
@@ -194,15 +226,17 @@ def test_shipped_files_match_their_sha256():
   assert sorted(str(p.relative_to(ASSETS))[:-3] for p in ASSETS.rglob('*.xz')) == FILES
 
 
-def test_shipped_pin_is_the_images_library():
-  assert (ASSETS / 'stock_so.sha256').read_text().split() == [
-    '0d412b67841aac96f81c518e81bbae788f577164a523d0a99fc457c240b1a926', SO]
+def test_shipped_library_is_the_images():
+  sums = dict(reversed(line.split()) for line in (ASSETS / 'SHA256SUMS').read_text().splitlines())
+  assert sums[SO] == '0d412b67841aac96f81c518e81bbae788f577164a523d0a99fc457c240b1a926'
+  assert lzma.decompress((ASSETS / f'{SO}.xz').read_bytes())[:4] == b'\x7fELF'
 
 
 def test_shipped_with_origin_and_licence():
   notice = (ASSETS / 'NOTICE').read_text()
   assert 'github.com/commaai/raylib-python-cffi' in notice
   assert 'EPL-2.0 OR GPL-2.0 WITH Classpath-exception-2.0' in notice
+  assert '_raylib_cffi' in notice and 'zlib' in notice   # the compiled module carries raylib itself
   assert (ASSETS / 'LICENSE').read_text().startswith('Eclipse Public License - v 2.0')
 
 

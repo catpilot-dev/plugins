@@ -3,7 +3,7 @@
 
 Default, run by boot_patch.sh after venv_sync: swap the backend of the wheel catpilot's uv.lock pins for the
 one that rotates on the CPU (raylib_cpu_rotate/).
---restore-stock, run by stock_weston.sh at uninstall: put back AGNOS's own raylib/pyray .py files (raylib_stock/).
+--restore-stock, run by stock_weston.sh at uninstall: put back AGNOS's own raylib/pyray files (raylib_stock/).
 """
 import argparse
 import contextlib
@@ -94,13 +94,10 @@ def patch_raylib(target: Path = TARGET, assets: Path = ASSETS) -> str:
 
 
 def restore_stock(site: Path = SITE, assets: Path = STOCK) -> str:
-  """'current' | 'restored' | 'no-library' | 'failed'; the last two log one warning."""
+  """'current' | 'restored' | 'failed'; the last logs one warning. Whatever differs gets the image's file."""
   try:
-    want_so, so = (assets / "stock_so.sha256").read_text().split()
-    if not (site / so).is_file() or _sha256((site / so).read_bytes()) != want_so:
-      log.warning("WARNING: the stock %s is not in the venv, so AGNOS's setup and reset screens cannot be restored; "
-                  "flash AGNOS 12.8 to get them back", so)
-      return "no-library"
+    if not site.is_dir():
+      raise OSError(f"{site} not found")
     pending = []  # every asset is checked before the first file is written
     for line in (assets / "SHA256SUMS").read_text().splitlines():
       want, rel = line.split()
@@ -115,13 +112,14 @@ def restore_stock(site: Path = SITE, assets: Path = STOCK) -> str:
       return "current"
     with _writable_root():
       for target, data, want in pending:
-        _replace(target, data, want, 0o644)
-        for pyc in target.parent.glob(f"__pycache__/{target.stem}.*.pyc"):
-          _sudo("rm", "-f", str(pyc), check=False)
+        _replace(target, data, want, 0o755 if target.suffix == ".so" else 0o644)
+        if target.suffix == ".py":
+          for pyc in target.parent.glob(f"__pycache__/{target.stem}.*.pyc"):
+            _sudo("rm", "-f", str(pyc), check=False)
   except Exception as e:  # never blocks the uninstall
     log.warning("WARNING: stock screen files not restored: %s", e)
     return "failed"
-  log.info("Restored %d stock raylib files", len(pending))
+  log.info("Restored %d stock raylib files: %s", len(pending), ", ".join(str(t.relative_to(site)) for t, _, _ in pending))
   return "restored"
 
 
@@ -129,7 +127,7 @@ def main():
   parser = argparse.ArgumentParser(description="Install the CPU-rotating raylib comma backend, or restore AGNOS's files")
   parser.add_argument("--target", type=Path, default=TARGET)
   parser.add_argument("--assets", type=Path, default=ASSETS)
-  parser.add_argument("--restore-stock", action="store_true", help="put AGNOS's raylib/pyray .py files back")
+  parser.add_argument("--restore-stock", action="store_true", help="put AGNOS's raylib/pyray files back")
   parser.add_argument("--site", type=Path, default=SITE)
   parser.add_argument("--stock-assets", type=Path, default=STOCK)
   args = parser.parse_args()
