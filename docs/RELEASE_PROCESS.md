@@ -61,12 +61,11 @@ rolling releases through these two update checks.
 
 ## The generated catpilot commit
 
-The installers and updaters on devices do not fetch Git LFS files, and a first
-boot may have no network. So the catpilot release branch is not the source
-branch: `tools/release/build_release.py` (catpilot repo) makes one commit from a
-source commit, a plugins commit and a COD tarball. LFS files become ordinary
-files, the `big_*` models and the LFS routing files are left out, and `payload/`
-is added. What it holds, and what the builder refuses, is in catpilot's
+A release is one generated commit on top of a catpilot source commit:
+`tools/release/build_release.py` (catpilot repo) adds `payload/` from a plugins
+commit and a COD tarball. Nothing else changes; LFS files stay pointers and are
+downloaded during the install or update. What the payload holds, and what the
+builder refuses, is in catpilot's
 [DESIGN.md](https://github.com/catpilot-dev/catpilot/blob/main/DESIGN.md),
 "Release branches".
 
@@ -80,12 +79,12 @@ tools/release/build_release.py --plugins <plugins repo> --plugins-commit <rev> \
   with a sha256 report next to it.
 - The generated commit is a **leaf**: `main` and `dev` only ever get source
   commits. Never merge it back.
-- The first release of a channel is a root commit without a parent, as comma's
-  own release branches are: a device coming from another release downloads the
-  new tree, not the source history. Its message and `payload/manifest.json` name
-  the source commit. Every later one on the same channel is built with
-  `--previous <published release commit>` and stacks on it, so the branch only
-  moves forward.
+- A release's parent is its source commit: the branch shows openpilot's history,
+  catpilot's commits on top, then the release. Every later one on the same
+  channel is built with `--previous <published release commit>` and stacks on it
+  (its source commit is the second parent), so the branch only moves forward.
+- Before a new base, group catpilot's commits by subject (`git diff` against the
+  old tip must be empty), so the history shows what catpilot adds to openpilot.
 
 ## Cutting a release
 
