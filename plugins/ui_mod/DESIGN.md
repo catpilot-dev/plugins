@@ -111,7 +111,9 @@ ui_mod change.
   plugin: `{'version': 1, 'drives': [{'start_time', 'fuel_l'}, ...]}` (newest
   last). It is shown only when an entry's `start_time` is within 2 s of the
   drive's (both are stamped in the same `ui_state.update()`) and the drive is
-  >= 1 km; otherwise the row keeps three cells. Any brand can write the file. Weekly stats are fetched from connect-on-device
+  >= 1 km; otherwise the row keeps three cells. Any brand can write the file. Both rows use equal
+  columns, or equal gaps when neighbours would come closer than 20 px; hours
+  under 10 have one decimal. Weekly stats are fetched from connect-on-device
   (COD): `GET http://localhost/v1.1/devices/{DongleId}/stats` on a background
   thread; a failed fetch is retried the next time the home screen is shown.
 - **`RouteMapWidget`** (left column, `route_map_widget.py`) — thin wrapper that

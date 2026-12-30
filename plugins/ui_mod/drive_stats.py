@@ -20,6 +20,7 @@ COD_BASE = "http://localhost"
 EMBLEMS_DIR = os.path.join(PLUGINS_REPO_DIR, 'logos', 'emblems')
 EMBLEM_SIZE = 260
 HEADER_GAP = 56  # px between the model name and the first stats row
+MIN_COL_GAP = 20  # px between neighbouring columns of a stats row
 VEHICLE_RETRY_S = 1.0   # CarParams arrive after the home screen is built: ask again until they have
 
 BG_COLOR = rl.Color(51, 51, 51, 255)
@@ -43,6 +44,25 @@ def read_fuel_file(path=None):
   if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('drives'), list):
     return None
   return data
+
+
+def hours_text(minutes):
+  """Driving time in hours, with one decimal below 10 h."""
+  hours = minutes / 60
+  return f"{hours:.1f}" if 0 < hours and round(hours, 1) < 10 else f"{hours:.0f}"
+
+
+def column_centers(x, w, widths):
+  """Centre of each column: equal columns, or equal gaps when neighbours would come closer than MIN_COL_GAP."""
+  col_w = w / len(widths)
+  if all((a + b) / 2 + MIN_COL_GAP <= col_w for a, b in zip(widths, widths[1:])):
+    return [x + (i + 0.5) * col_w for i in range(len(widths))]
+  gap = (w - sum(widths)) / len(widths)
+  centers, left = [], x + gap / 2
+  for width in widths:
+    centers.append(left + width / 2)
+    left += width + gap
+  return centers
 
 
 def fuel_cell(drive, fuel):
@@ -284,11 +304,10 @@ class DriveStatsWidget(Widget):
       distance = distance_m / 1609.344
       dist_unit = tr("mi")
 
-    hours = minutes / 60
     eng_pct = f"{engaged_m / total_m_eng * 100:.0f}%" if total_m_eng > 0 else "—"
     stats_row = [
       (f"{distance:.0f}", dist_unit),
-      (f"{hours:.0f}", tr("Hours")),
+      (hours_text(minutes), tr("Hours")),
       (str(routes), tr("Drives")),
       (eng_pct, tr("Engaged")),
     ]
@@ -346,10 +365,8 @@ class DriveStatsWidget(Widget):
   @staticmethod
   def _draw_stat_cols(x, y, w, cols, font_bold, font_normal):
     from openpilot.system.ui.lib.text_measure import measure_text_cached
-    col_w = w / len(cols)
-    for i, (value, unit) in enumerate(cols):
-      col_center = x + (i + 0.5) * col_w
-      val_size = measure_text_cached(font_bold, value, 68)
-      rl.draw_text_ex(font_bold, value, rl.Vector2(col_center - val_size.x / 2, y), 68, 0, VALUE_COLOR)
-      unit_size = measure_text_cached(font_normal, unit, 40)
-      rl.draw_text_ex(font_normal, unit, rl.Vector2(col_center - unit_size.x / 2, y + 72), 40, 0, LABEL_COLOR)
+    sizes = [(measure_text_cached(font_bold, value, 68).x, measure_text_cached(font_normal, unit, 40).x) for value, unit in cols]
+    centers = column_centers(x, w, [max(size) for size in sizes])
+    for (value, unit), (val_w, unit_w), center in zip(cols, sizes, centers, strict=True):
+      rl.draw_text_ex(font_bold, value, rl.Vector2(center - val_w / 2, y), 68, 0, VALUE_COLOR)
+      rl.draw_text_ex(font_normal, unit, rl.Vector2(center - unit_w / 2, y + 72), 40, 0, LABEL_COLOR)

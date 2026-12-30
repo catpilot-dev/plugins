@@ -13,8 +13,9 @@ from unittest.mock import MagicMock
 import pytest
 
 _PLUGINS_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-if _PLUGINS_DIR not in sys.path:  # plugins/config.py, on the path at runtime
-  sys.path.insert(0, _PLUGINS_DIR)
+for _dir in (_PLUGINS_DIR, os.path.join(_PLUGINS_DIR, 'ui_mod')):  # config.py and brand_logo.py, on the path at runtime
+  if _dir not in sys.path:
+    sys.path.insert(0, _dir)
 
 _MOD_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'drive_stats.py')
 
