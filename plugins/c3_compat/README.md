@@ -10,11 +10,17 @@ the Plugins panel, because the device will not run catpilot correctly without it
 ## Prerequisite — AGNOS 12.8
 
 The comma three must already be running AGNOS 12.8 before installing catpilot;
-the installer checks this and refuses with instructions otherwise. To get there,
-either:
+on another version the installer refuses, and the setup screen says only "Download
+Failed". To get there, either:
 
 + flash AGNOS 12.8 via https://flash.comma.ai/, or
 + install the latest supported stock openpilot (v0.10.0) via https://openpilot.comma.ai
+
+**After flashing, don't confirm "Update Required".** The flash image starts an older
+openpilot that would put the device back on AGNOS 12.6. Reboot, tap the comma logo
+at least 6 times and confirm the reset; the setup screen then opens on 12.8.
+If you did confirm it, let openpilot install its own update (Settings > Software),
+which returns the device to 12.8, and uninstall it afterwards.
 
 **WARNING: flashing wipes all data on the device (drives, settings, pairing).**
 

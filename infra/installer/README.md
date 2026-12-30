@@ -20,12 +20,14 @@ fork installers. The Worker bundles the padded template binaries as static
 assets and rewrites those two fields per request; the branch comes from the URL
 path (`/` resolves via the bundled `stable` pointer file).
 
-Error responses use HTTP 409 because the setup screen displays a 409 body
-verbatim to the user.
+Error responses use HTTP 409 because the setup screen of current AGNOS displays a
+409 body verbatim. The one on AGNOS 12.x shows only "Download Failed".
 
 A comma three must run AGNOS 12.8 (`c3_compat` targets exactly that version and
 catpilot never flashes AGNOS there). On any other version the Worker refuses with
-a 409 that says how to get it.
+a 409 that says how to get it. AGNOS 12.x's setup sends no device type, so any
+undeclared 12.x other than 12.8 is refused too. Tests:
+`node --test infra/installer/worker.test.mjs`.
 
 A release version is `vX.Y` or `vX.Y.Z`, as upstream names it (`v1.0`, then
 `v1.0.1`). Release branches are named `release-<version>`; the bare version name

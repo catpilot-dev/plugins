@@ -61,11 +61,14 @@ export default {
 
     // comma three gate: catpilot never flashes AGNOS on the comma three
     // (c3_compat targets 12.8 exactly), so refuse the install up front and
-    // tell the user how to get there. The setup app shows this text in its
-    // download-failed dialog.
+    // tell the user how to get there. Newer setup apps show this text; 12.x's only
+    // says "Download Failed" (see README.md).
     const deviceType = (request.headers.get("x-openpilot-device-type") || "").trim();
     const uaVersion = ((request.headers.get("user-agent") || "").match(/^AGNOSSetup-([\d.]+)/) || [])[1] || "";
-    if (deviceType === "tici" && !uaVersion.startsWith("12.8")) {
+    // AGNOS 12.x's setup sends no device type. Current 3X/four are far past 12, so
+    // an undeclared 12.x is taken for a comma three.
+    const commaThree = deviceType === "tici" || (!deviceType && /^12(\.|$)/.test(uaVersion));
+    if (commaThree && uaVersion !== "12.8") {
       return new Response(
         `catpilot on the comma three requires AGNOS 12.8 — this device runs AGNOS ${uaVersion || "unknown"}. ` +
         `First flash AGNOS 12.8 (flash.comma.ai) or install stock openpilot v0.10.0, then install catpilot again.`,
