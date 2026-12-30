@@ -83,12 +83,16 @@ def test_home_brand_emblem_appears_once_the_car_is_known_and_stays_inside_the_co
 
 
 def test_onroad_emblem_ring_follows_a_real_selfdrive_state(smoke):
-  """Real capnp personality enum, real ui_state, real raylib: nothing before the first message, then each colour."""
+  """Real capnp personality enum, real ui_state, real raylib: each colour while openpilot controls the speed, else none."""
   rings = smoke['rings']
   assert rings['emblem_loaded'] is True
-  assert rings['not_received'] == {'drawn': [], 'pixel': [0, 0, 0]}
-  for personality, color in (('aggressive', [255, 214, 0]), ('standard', [76, 175, 80]), ('relaxed', [33, 150, 243])):
-    assert rings[personality] == {'drawn': [color], 'pixel': color}, personality
+  for no_ring in ('not_received', 'lka_mode', 'disengaged'):
+    assert rings[no_ring] == {'drawn': [], 'pixel': [0, 0, 0]}, no_ring
+  # stock alert orange, engaged green and disengaged blue; the orange is slightly transparent (alpha 0xF1)
+  for personality, color, alpha in (('aggressive', [0xDA, 0x6F, 0x25], 0xF1), ('standard', [0x16, 0x7F, 0x40], 0xFF),
+                                    ('relaxed', [0x12, 0x28, 0x39], 0xFF)):
+    assert rings[personality]['drawn'] == [color], personality
+    assert rings[personality]['pixel'] == pytest.approx([c * alpha / 255 for c in color], abs=2), personality
 
 
 def test_emblem_widget_is_non_interactive_and_writes_no_params():
