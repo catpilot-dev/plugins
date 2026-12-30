@@ -4,8 +4,9 @@ Infrastructure plugin that lets the comma three (SoC: Snapdragon 845; internal
 panda: STM32F4 "Dos" board; OS: AGNOS 12.8) run the current catpilot, which is
 built against newer hardware and a newer AGNOS. Upstream openpilot's last release
 for the comma three was v0.10.0; this plugin restores its support as a set of **idempotent
-boot-time patches** applied to the deployed openpilot tree plus one runtime
-health hook — no maintained fork, no source overlays of the affected files.
+boot-time patches** applied to the deployed openpilot tree plus four runtime
+hooks (health check, recording filter, SSD icon and banner) — no maintained fork,
+no source overlays of the affected files.
 
 `plugin.json`: `id = c3-compat`, `type = hook`, `device_filter = ["tici"]`,
 `min_openpilot 1.0.0` / `max_openpilot 1.0.99`, `params = {}` (no user params).
@@ -25,25 +26,24 @@ overlay swap and the plugin install (so the patcher that runs is the copy
 `install.sh` just put in place), before the scons build:
 
 ```
-launch_chffrplus.sh
-  └─ install.sh (refreshes /data/plugins-runtime, pyzmq check), first-boot setup
-  └─ source /data/plugins-runtime/c3_compat/boot_patch.sh "$DIR"   # unless .disabled present
+launch_chffrplus.sh  (plugin_boot)
+  ├─ payload_install.sh      (release branch: this channel's plugins and COD, from payload/)
+  ├─ install.sh              (refreshes /data/plugins-runtime, pyzmq check)   # only if payload_install.sh --check passes
+  ├─ first_boot_setup.sh     (until its setup marker exists)
+  └─ source /data/plugins-runtime/c3_compat/boot_patch.sh "$DIR"   # unless .disabled; only if --check passes
        ├─ comma three only (devicetree "comma tici"); anything else: "Not a comma three", nothing patched
        ├─ pycapnp 2.1.0 pin, cache symlinks
        ├─ venv_sync.py --runtime-only   (sync the AGNOS 12.8 venv to uv.lock)
        ├─ raylib_patch.py               (CPU-rotating raylib comma backend into the venv)
        ├─ GPU/ION/DSP device permissions (kgsl-3d0 ...)
-       ├─ stop/mask Weston, install weston-ready stub
-       ├─ patch the openpilot tree (panda, pandad, spi, dfu, hardware, process_config, uninstall)
-       ├─ copy src/ (AR0231 sensor, pandad USB transport, modem.py) into the tree + hook them in
+       ├─ stop/mask Weston, install weston-ready stub; patch hardware.py's uninstall()
+       ├─ panda library and pandad.py patches for the F4
+       ├─ disable SPI; spi.py and dfu.py fall back to USB
+       ├─ copy src/ (AR0231 sensor, pandad USB transport, F4 health) into the tree + hook them in; loggerd wait
        ├─ install the comma three kernel UAPI headers under /usr/local/include
-       └─ disable SPI
+       └─ native device type, modem.py + its process
   └─ build.py (builder.py, scons), manager …
 ```
-
-A catpilot launcher that still sources the patcher before running `install.sh`
-runs the previously installed copy, so there a patcher update takes effect one
-boot after it is deployed.
 
 `C3_COMPAT_FORCE=1` skips the comma-three check and `C3_COMPAT_TREE_ONLY=1` skips every
 step that touches the device (sudo, mounts, systemd, `/usr/local`, `/dev`, the venv): the
@@ -53,7 +53,9 @@ only when it wrote something, and on a missing anchor prints
 `WARNING <file>: ... left untouched` and does not write the file at all.
 
 The `.disabled` marker in the plugin's runtime dir is the only opt-out, and it
-gates the boot patch at the launcher (`[ ! -f …/.disabled ]`). On a comma three
+gates the boot patch at the launcher (`[ ! -f …/.disabled ]`). The launcher also
+skips the patch when `payload_install.sh --check` fails: a release branch whose
+plugins checkout is on another channel. On a comma three
 `install.sh` writes `.enforced` (`[[ -f /TICI ]]`), so the plugin is always-on
 and grayed out in the Plugins panel — see **Enforcement** below.
 
@@ -141,11 +143,9 @@ Supporting boot patches:
   `/dev/ion`, `/dev/adsprpc-smd`. openpilot 1.0's `agnos_init` no longer sets them (AGNOS 16+
   does it in udev); on AGNOS 12.8 udev sometimes loses the race with the launcher and modeld's
   tinygrad QCOM runtime then cannot open the GPU.
-- **PATH/PYTHONPATH for scons** — no longer patched here: catpilot's `launch_env.sh` puts
+- **PATH/PYTHONPATH for scons** — set by catpilot, not by this plugin: `launch_env.sh` puts
   `/usr/local/venv/bin` on PATH and `launch_chffrplus.sh` (AGNOS < 16 block) adds the capnproto
   wheel's `capnpc`, the venv site-packages and `opendbc_repo`.
-- **msgfmt stub and multilang patch** — gone: 1.0 reads the `.po` files directly, there is no `.mo`
-  step.
 
 ### pycapnp / messaging-layer memory leak (boot §1b, `venv_sync` SKIP set)
 
@@ -162,8 +162,7 @@ messaging-layer fix; there is no separate MSGQ patch in this plugin.
 The comma three renders the UI directly on `/dev/dri/card0`, not through the
 Wayland/Weston compositor AGNOS 12.8 starts. openpilot 1.0 draws the UI on the CPU
 (`raylib_nb`, `comma-deps-raylib` post115): its "comma" backend blits the software
-framebuffer to DRM. There is no EGL/GLES any more, so the old Adreno-linked backend swap
-(`raylib_drm/`, patchelf'd `DT_NEEDED` entries) is gone with the render texture.
+framebuffer to DRM.
 
 - **`NO_MASTER=1`** — exported by catpilot's `launch_env.sh` for AGNOS < 16: the backend gets its DRM
   fd from a broker (`magic`, `/tmp/drmfd.sock`, AGNOS 19) and otherwise opens `/dev/dri/card0` itself
@@ -240,7 +239,6 @@ framebuffer to DRM. There is no EGL/GLES any more, so the old Adreno-linked back
     forget networks): touch nothing past the first page.
   - If Weston does not start or the catpilot UI stays on screen, a UI process still holds the display:
     find it with `pgrep -af ui`, stop that PID, start Weston again.
-- `launch_env.sh` itself is no longer patched: it carries no Wayland block and exports `NO_MASTER`.
 
 ### Audio — no patch
 
@@ -310,19 +308,16 @@ The F4's `faults_pkt` bits keep the old firmware's numbering; 1.0 added fault ty
 cereal `PandaState.FaultType` enum, so a set fault can show under a different name in `pandaStates`. Only
 `relayMalfunction` (bit 0, unchanged) is acted on by openpilot.
 
-**AR0231 BPS IO-config blob (§15, `src/camerad/bps_cfg_ar0231.inc`).** 0.11.2's auto-generated
-`cameras/bps_blobs.h` ships `bps_cfg[1]` (cereal `ImageSensor::ar0231`) as an empty placeholder.
-The cabin camera runs the BPS/ICP pipeline, so `configICP()` handed the ICP firmware an all-zero
-IO config: A5 watchdog 3 ms after the firmware download, `SFR: Assertion Failure ... hlssr.c`,
-acquire timeout, `assert(h)` in camerad. §15 writes 0.11.1's 768-byte entry back (the OX03C10
-entry is byte-identical across the two releases, so the blob format is unchanged).
+**AR0231 BPS tables (§15, `src/camerad/bps_{cfg,striping_output,settings}_ar0231.inc`).** The
+auto-generated `cameras/bps_blobs.h` ships the AR0231 slot (index 1, cereal `ImageSensor`) of all three
+BPS tables — `bps_cfg` (IO config), `bps_striping_output`, `bps_settings` — as an empty placeholder.
+The cabin camera runs the BPS/ICP pipeline: with an all-zero IO config the ICP firmware hits its A5
+watchdog at acquire (`SFR: Assertion Failure ... hlssr.c`, `assert(h)` in camerad), and with the IO
+config alone every `frame_process` fails ("BPS sync failed"). §15 writes 0.11.1's three entries back.
 
-Four pieces of comma-three support were never boot patches: upstream removed
-them with the comma three and catpilot carried them as in-repo C++ (commit
-`7a4e44e1f`) until the openpilot 0.11.2 rebase dropped that commit. Since
-0.11.2 they live here: the plugin ships the sources under `src/` and boot copies
-them into the tree before scons runs, with the hooks applied as text patches on
-the stock files (guarded by `c3_compat` markers like every other section).
+Five pieces of comma-three support follow. Boot puts them in place before scons runs: whole files ship
+under `src/` and are copied, changes to stock files are text patches (guarded by `c3_compat` markers
+like every other section).
 
 - **§15 camerad AR0231** — the comma three's image sensor; 0.11.2 ships only
   the 3X/four sensors (OS04C10, OX03C10). `src/camerad/ar0231.cc` +
@@ -372,16 +367,7 @@ mainline Linux in 5.11, so Ubuntu's headers never had them).
 Verified off-device against the 1.0 tree: the patched `pandad` builds and links on x86 with scons (USB
 handle, F4 health, `libusb` from the vendored wheel); `tests/test_boot_patch_v10.py` runs the whole
 script on a scratch copy of the tree (every patch applies, a second pass changes nothing, a missing anchor
-warns and leaves its file byte-identical) and syntax-checks the patched C++. Earlier: `spectra.cc`, `camera_qcom2.cc`, `camera_common.cc`, `ar0231.cc`
-and `v4l_encoder.cc` pass `clang++ -fsyntax-only` with the §18 header set
-(camerad itself only builds for `comma_arm64`). The device build is the gate.
-
-Build-system items also handled: the comma-deps-* wheels (venv_sync installs
-them from uv.lock); the capnproto wheel's `capnpc` first on PATH is the launcher's job.
-
-Dropped with 1.0: `QCOM_PRIORITY=12` (launch_env.sh used it to let the GPU-drawn UI preempt the models;
-the UI is drawn on the CPU now and tinygrad's KGSL context priority is fixed), the msgfmt stub, the
-multilang `.mo` patch, the Wayland/`launch_env.sh` patches and the Adreno-relinked raylib backend.
+warns and leaves its file byte-identical) and syntax-checks the patched C++.
 
 ## Runtime hook — `compat.py`
 
@@ -427,7 +413,7 @@ block device exists and `/dev/nvme0n1` is mounted rw on `/data/media`; the
 3. seen and `/sys/block/nvme0n1` gone: `down` ("nvme0n1 missing")
 4. `errors_count` above the baseline: `down` ("ext4 errors")
 5. seen and the mount gone: `down` ("not mounted")
-6. never seen: `absent` (a C3 without an NVMe gets no icon, no banner)
+6. never seen: `absent` (a C3 without an NVMe gets no red icon, no banner)
 7. otherwise `ok`
 
 **Limitation: a process that starts after the dropout reports `absent`.** The
@@ -504,7 +490,8 @@ c3_compat/
   recording_filter.py  # selfdrived.not_running_filter callback
   ssd_overlay.py   # onroad icon + offroad banner
   watchdog.sh      # on-demand vitals/dmesg snapshotter → /data/crash_diag/
-  src/camerad/     # AR0231 sensor driver (ar0231.cc, ar0231_registers.h) -> system/camerad/sensors/
+  src/camerad/     # AR0231 sensor driver (ar0231.cc, ar0231_registers.h) -> system/camerad/sensors/;
+                   # bps_{cfg,striping_output,settings}_ar0231.inc -> cameras/bps_blobs.h
   src/pandad/      # panda_usb.cc (libusb PandaUsbHandle), health_f4.h (F4 health v16) -> selfdrive/pandad/
   src/modem/       # modem.py (0.11.2's, deleted upstream in 1.0) -> common/hardware/comma/
   src/linux_include/  # comma three kernel UAPI headers (media/*.h, linux/{ion,msm_ion,v4l2-controls}.h) -> /usr/local/include
@@ -535,8 +522,7 @@ runtime dir on every boot. Path resolution goes through `config.py`
   cache symlinks persist across reboots and are re-checked idempotently each
   boot; the openpilot-tree source patches are re-applied after every overlay swap
   (guarded by `grep -q c3_compat` / marker checks so they no-op when already
-  present). A `/data/pip_packages` directory left by plugin versions for
-  openpilot ≤ 0.11.1 (stub modules) is no longer written or read and can be deleted.
+  present).
 - **AGNOS `/tmp` is a 150 MB tmpfs** — pip work is redirected to a root-FS
   TMPDIR to avoid cross-device rename failures and space exhaustion.
 - **Boot log.** Each tree-patching section reports what it actually did:

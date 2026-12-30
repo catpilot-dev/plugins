@@ -49,7 +49,8 @@ the drive's filesystem aborts and `loggerd` dies. Recovering the SSD needs a
 + Tap the red icon or banner to reboot: it asks "SSD lost. Reboot the C3 now?"
   and reboots only on Reboot. Unlike Settings, this also works while engaged, and
   a reboot at speed drops engagement for about 40 s.
-+ Neither icon shows on a comma three without an SSD, or when all is well.
++ Neither shows when all is well. The red icon and banner never show on a comma
+  three without an SSD.
 
 Both are silent: no sound, no flashing.
 
@@ -58,9 +59,6 @@ processes are down, openpilot stays engageable and an engaged drive is not
 disabled. If any process that drives the car is down (for example `modeld`,
 `camerad` or `controlsd`), even together with `loggerd`, openpilot behaves as
 upstream: no engagement, and an engaged drive soft-disables.
-
-> Release note: C3: a logging failure (loggerd / SSD) no longer blocks or ends
-> engagement; an icon shows instead.
 
 ## First boot after an update
 
