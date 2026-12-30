@@ -90,8 +90,13 @@ the plugins' `install.sh` check carry the same version, so nothing reinstalls an
   aarch64`, `cp312`) so macOS/Windows/PyPy-only packages are skipped. Unknown
   markers default to "install" (safe). `--runtime-only` (the boot mode) drops the
   dev/test/docs optional groups, but keeps the `comma-deps-*` wheels (upstream lists
-  some only under optional groups) and the `build` extra of `msgq-ipc` (nanobind,
-  scons): since 1.0 msgq is a nanobind extension that scons builds on the device. The root
+  some only under optional groups) and, on a 1.0 lock, the whole `submodules` group with
+  `msgq-ipc`'s `build` extra (nanobind, scons: since 1.0 msgq is a nanobind extension that
+  scons builds on the device). The submodules themselves have no wheel and come from the tree,
+  but what they depend on (`comma-deps-eigen` for rednose, `libusb-package` for panda, ...) is
+  reachable only through that group, and upstream installs it on the device. Without it a fresh
+  install stopped at `import eigen`. A 1.0 lock is recognised by `msgq-ipc` in the group:
+  0.11.2's lock has a `submodules` group too and keeps the selection it shipped with. The root
   is found by name: the v1.0 lock lists `msgq-ipc` (which has a `build` extra) before
   `openpilot`, and the older "first package with optional dependencies" rule then walked a
   single package, silently.

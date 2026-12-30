@@ -439,6 +439,55 @@ def test_offline_run_is_not_cached_so_the_next_boot_retries(vs, tmp_path, monkey
   assert not os.path.exists(vs.HASH_CACHE)
 
 
+
+# --- the submodules' own dependencies -----------------------------------------------------------
+# openpilot's optional `submodules` group holds the workspace packages (no wheel: built or imported from
+# the tree). Upstream installs the group on the device; what they depend on (eigen for rednose, ...) is
+# reachable only through it.
+
+def _wheel_pkg(name, deps=()):
+  d = f"dependencies = [{', '.join(f'{{ name = \"{n}\" }}' for n in deps)}]\n" if deps else ''
+  return (f'\n[[package]]\nname = "{name}"\nversion = "1.0"\n{d}'
+          f'wheels = [{{ url = "https://files.example/{name.replace("-", "_")}-1.0-py3-none-any.whl", hash = "sha256:ee" }}]\n')
+
+
+def _workspace_pkg(name, deps):
+  return (f'\n[[package]]\nname = "{name}"\nversion = "0.1"\nsource = {{ editable = "{name}_repo" }}\n'
+          f"dependencies = [{', '.join(f'{{ name = \"{n}\" }}' for n in deps)}]\n")
+
+
+SUBMODULE_GROUP = 'submodules = [{ name = "msgq-ipc" }, { name = "opendbc" }, { name = "rednose" }]'
+LOCK_V10_SUBMODULES = (LOCK_V10.replace('submodules = [{ name = "msgq-ipc" }]', SUBMODULE_GROUP)
+                       + _workspace_pkg('opendbc', ['pycryptodome'])
+                       + _workspace_pkg('rednose', ['comma-deps-eigen', 'sympy'])
+                       + _wheel_pkg('pycryptodome') + _wheel_pkg('comma-deps-eigen')
+                       + _wheel_pkg('sympy', ['mpmath']) + _wheel_pkg('mpmath'))
+SUBMODULE_DEPS = {'pycryptodome', 'comma-deps-eigen', 'sympy', 'mpmath'}
+
+
+def test_v10_walk_follows_the_dependencies_of_the_submodules_group(vs):
+  assert SUBMODULE_GROUP in LOCK_V10_SUBMODULES
+  pkgs = vs.parse_lock_packages(LOCK_V10_SUBMODULES, runtime_only=True)
+  assert SUBMODULE_DEPS | {'nanobind'} <= set(pkgs)
+  assert 'pytest' not in pkgs                                  # testing group still out
+
+
+def test_v10_workspace_packages_are_neither_installed_nor_shipped(vs):
+  _, acts = _actions_for(vs, C3_VENV_0112, LOCK_V10_SUBMODULES)
+  assert SUBMODULE_DEPS <= set(acts)
+  listed = {w['name'] for w in vs.list_wheels(LOCK_V10_SUBMODULES)}
+  assert SUBMODULE_DEPS <= listed
+  assert not {'msgq-ipc', 'opendbc', 'rednose', 'openpilot'} & (listed | set(acts))
+
+
+def test_0112_submodules_group_is_not_followed(vs):
+  """0.11.2 has the group too (with `msgq`, not `msgq-ipc`): its selection stays as released."""
+  lock = LOCK_V10_SUBMODULES.replace('{ name = "msgq-ipc" }, ', '{ name = "msgq" }, ') + _workspace_pkg('msgq', [])
+  pkgs = vs.parse_lock_packages(lock, runtime_only=True)
+  assert not (SUBMODULE_DEPS - {'comma-deps-eigen'}) & set(pkgs)
+  assert not {'msgq', 'opendbc', 'rednose', 'comma-deps-eigen'} & set(pkgs)
+
+
 # --- one pin: uv.lock, COD's requirements.txt and the plugins' install.sh agree on pyzmq ----------
 
 CAT = __import__('pathlib').Path(__file__).resolve().parents[4] / 'catpilot'
@@ -660,3 +709,17 @@ def test_real_v10_lock_lists_its_wheels(tmp_path):
     assert name in by, name
   assert all(len(w['sha256']) == 64 and w['url'].endswith('.whl') for w in by.values())
   assert by['pycapnp']['version'] == '2.1.0'
+
+
+@pytest.mark.skipif(not (CAT / 'uv.lock').is_file(), reason='sibling catpilot checkout not found')
+def test_real_v10_lock_covers_every_submodule_dependency(vs):
+  import tomllib
+  text = (CAT / 'uv.lock').read_text()
+  lock = {p['name']: p for p in tomllib.loads(text)['package']}
+  group = [d['name'] for d in lock['openpilot']['optional-dependencies']['submodules']]
+  wanted = {d['name'] for n in group for d in lock[n].get('dependencies', []) if vs._marker_applies_to_c3(d.get('marker', ''))}
+  assert 'comma-deps-eigen' in wanted
+  listed = {w['name'] for w in vs.list_wheels(text)}
+  workspace = {n for n, p in lock.items() if 'registry' not in p.get('source', {})}
+  assert wanted - workspace <= listed, sorted(wanted - workspace - listed)
+  assert not workspace & listed

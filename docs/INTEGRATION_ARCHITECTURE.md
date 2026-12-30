@@ -235,7 +235,7 @@ Details per section: `plugins/c3_compat/DESIGN.md`.
 
 **venv_sync.py**:
 - Parses `uv.lock` TOML, walks dependency graph, filters PEP 508 markers
-- `--runtime-only` mode (boot default): runtime dependencies, the `comma-deps-*` wheels and `msgq-ipc`'s build extra
+- `--runtime-only` mode (boot default): runtime dependencies, the `comma-deps-*` wheels and, on a 1.0 lock, the `submodules` group with `msgq-ipc`'s build extra
 - Hash cache at `plugin_data_dir("c3_compat") / ".venv_synced_hash"`
 
 ---

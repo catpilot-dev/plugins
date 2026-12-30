@@ -65,9 +65,10 @@ NATIVE_DEPS_PREFIX = "comma-deps-"
 # The lock entry for openpilot itself (editable '.'): the root of the dependency walk
 ROOT_PACKAGE = "openpilot"
 
-# Workspace packages that scons builds from source on the device (v1.0: msgq became a nanobind
-# extension). They sit in openpilot's optional `submodules` group, but their `build` extra
-# (nanobind, scons) is needed to build, so a runtime-only walk follows exactly that extra.
+# openpilot's optional group of its submodules (workspace packages: no wheel, built or imported from the
+# tree). v1.0 is recognised by msgq-ipc in it: there a runtime-only walk follows the whole group, and
+# msgq-ipc's `build` extra (nanobind, scons). 0.11.2 has the group too and keeps its released selection.
+SUBMODULES_GROUP = "submodules"
 BUILD_INPUT_PACKAGES = {"msgq-ipc"}
 BUILD_EXTRA = "build"
 
@@ -333,7 +334,7 @@ def parse_lock_packages(lock_text: str, runtime_only: bool = False) -> dict[str,
     other platform-specific packages.
 
     If runtime_only=True, skip optional-dependencies (dev/testing/docs/tools)
-    and only include packages needed to run openpilot.
+    and only include packages needed to build and run openpilot.
     """
     data = tomllib.loads(lock_text)
 
@@ -370,7 +371,7 @@ def _walk_deps(packages: dict, needed: set, root: str | None = None,
     """Walk the dependency graph, collecting packages reachable via C3-compatible markers.
 
     If include_optional=False, skip optional-dependencies (dev/testing/docs/tools)
-    and only walk runtime dependencies.
+    except comma-deps-* and, on v1.0, the submodules group.
     """
     # Find root package. openpilot's own lock entry is named 'openpilot'; the older heuristic
     # (first package with optional-dependencies) picks msgq-ipc on a v1.0 lock, which sorts
@@ -407,12 +408,12 @@ def _walk_deps(packages: dict, needed: set, root: str | None = None,
         # imports every one it links (c3_compat adds libusb for pandad USB) and some
         # sit only in optional groups upstream, so a runtime-only walk keeps them.
         if name == root:
-            for group_deps in pkg["opt_deps"].values():
+            for group, group_deps in pkg["opt_deps"].items():
+                v10_submodules = group == SUBMODULES_GROUP and any(d["name"] in BUILD_INPUT_PACKAGES for d in group_deps)
                 for dep in group_deps:
                     dep_name = dep["name"]
                     marker = dep.get("marker", "")
-                    if not include_optional and not (dep_name.startswith(NATIVE_DEPS_PREFIX)
-                                                     or dep_name in BUILD_INPUT_PACKAGES):
+                    if not (include_optional or v10_submodules or dep_name.startswith(NATIVE_DEPS_PREFIX)):
                         continue
                     if _marker_applies_to_c3(marker) and dep_name not in needed:
                         queue.append(dep_name)
