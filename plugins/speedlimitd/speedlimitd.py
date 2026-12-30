@@ -913,9 +913,11 @@ class SpeedLimitMiddleware:
     self._car_state_t: float = -1e9
 
     # Mode state: confirmed == speedlimitd mode, not confirmed == manual. Starts
-    # in speedlimitd each onroad session; a daemon restart mid-session restores
-    # the mode from SessionMode (below).
+    # in speedlimitd each onroad session, outside China in manual; a daemon restart
+    # mid-session restores the mode from SessionMode (below).
     self.confirmed: bool = True
+    self._mode_chosen: bool = False             # the driver changed the mode in this session
+    self._start_country_done: bool = False      # the first fix has been applied to the start mode
     self._confirm_debounce_until: float = 0.0   # one 1 s debounce shared by every mode change
     self._max_seq: int = 0                      # +1 per mode change (acks for the card hook)
     self._set_kph: float = 0.0                  # carState.vCruise: the driver's set speed
@@ -1308,8 +1310,9 @@ class SpeedLimitMiddleware:
 
   def _resolve_session(self, now: float):
     """Restore the mode of THIS onroad session (deviceState.startedMonoTime), or
-    start in speedlimitd. Until resolved the daemon publishes maxKph 0, so no
-    consumer acts on a mode that might still be restored."""
+    start in speedlimitd (manual when the last drive was outside China). Until
+    resolved the daemon publishes maxKph 0, so no consumer acts on a mode that
+    might still be restored."""
     if self._session_resolved:
       return
     if self._first_update_t is None:
@@ -1329,13 +1332,46 @@ class SpeedLimitMiddleware:
         saved = json.load(f)
       if saved.get('session') == self._session_id and saved.get('mode') in (MODE_SPEEDLIMITD, MODE_MANUAL):
         self.confirmed = saved['mode'] == MODE_SPEEDLIMITD
+        self._mode_chosen = True
+        return
     except (OSError, ValueError, AttributeError):
       pass
+    # No fix yet: where the last drive was. Unknown counts as China.
+    if not self.country_detected and self._saved_country() not in ('', 'cn'):
+      self.confirmed = False
+
+  def _saved_country(self) -> str:
+    try:
+      from config import read_plugin_param
+      return read_plugin_param('speedlimitd', 'LastCountry')
+    except Exception:
+      return ''
+
+  def _save_country(self):
+    """For the next drive's start mode: a country code, or 'other'. Best effort."""
+    country = self.country or 'other'
+    if country == self._saved_country():
+      return
+    try:
+      from config import write_plugin_param
+      write_plugin_param('speedlimitd', 'LastCountry', country)
+    except Exception:
+      pass
+
+  def _apply_start_country(self, now: float):
+    """First fix of the drive, outside China: manual, unless the driver has chosen a mode. There is no
+    limit source there (map tiles cover China only). Never switches to speedlimitd by itself."""
+    if self._start_country_done or not self.country_detected:
+      return
+    self._start_country_done = True
+    if self.country != 'cn' and not self._mode_chosen:
+      self._set_mode(MODE_MANUAL, now)
 
   def _set_mode(self, mode: str, now: float):
     """Idempotent; shared 1 s debounce across set_mode and toggle_confirm."""
     if mode == self.mode or now <= self._confirm_debounce_until:
       return
+    self._mode_chosen = True
     self.confirmed = mode == MODE_SPEEDLIMITD
     self._confirm_debounce_until = now + 1.0
     self._max_seq += 1
@@ -1405,6 +1441,7 @@ class SpeedLimitMiddleware:
               pass
           self.country_detected = True
           self.country = country or ''
+          self._save_country()
         if not self._osm_default_resolved:
           self._osm_default_resolved = self._resolve_osm_default(self.country)
 
@@ -1813,6 +1850,7 @@ class SpeedLimitMiddleware:
     self._resolve_session(now)
     if self._session_resolved:
       self._process_commands(now)
+      self._apply_start_country(now)
 
     # --- The MAX the driving screen shows and the planner targets ---
     # Road limit = min over the NON-curve candidates (yolo, base inference),

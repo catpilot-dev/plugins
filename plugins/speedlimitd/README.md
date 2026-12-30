@@ -91,7 +91,8 @@ Two things you control while driving:
   stalk switches to manual. Every switch to manual (tap, RESUME or stalk) starts at your
   current speed, rounded to the display unit; a stalk press then steps from it (at
   90 km/h one press gives 91). The mode you pick stays until you change it again — even if
-  speedlimitd restarts during the drive; a new drive starts in speedlimitd mode. Whenever the car is not controlling
+  speedlimitd restarts during the drive; a new drive starts in speedlimitd mode in China and in manual mode
+  elsewhere (see [Where it works](#where-it-works)). Whenever the car is not controlling
   your speed — cruise off, disengaged, or BMW LKA mode where you control the speed
   yourself — the MAX box shows the usual "–", with no label, and tapping it does
   nothing, and RESUME (BMW) is a plain resume there, so the mode cannot be switched; the mode you chose is remembered.
@@ -144,8 +145,8 @@ posted limit replaces the camera's guess, even when the guess is lower.
 
 ### Where it works
 
-It's tuned and tested in **Shanghai, China** only. **Outside China, use manual
-mode or turn the plugin off.** Without a posted limit from the map, the plugin
+It's tuned and tested in **Shanghai, China** only. **Outside China every drive
+starts in manual mode**, and we recommend you stay in it. Without a posted limit from the map, the plugin
 applies the Chinese lane-count speeds everywhere (30, 40, 60 or 80 km/h), so on a
 motorway MAX can be much too low, and in a town it can be too high.
 
@@ -154,8 +155,12 @@ motorway MAX can be much too low, and in a town it can be too high.
   China only. With tiles you build yourself (`tools/generate_hw_tiles.py`), it
   works on roads that carry a speed limit in OpenStreetMap; the others still get
   the speeds above.
-- Manual mode lasts for one drive. Every new drive starts in speedlimitd mode, so
-  tap the MAX box again each time. Curve slow-downs still apply in manual mode.
+- Tapping the MAX box still turns speedlimitd mode on, for that drive. Curve
+  slow-downs apply in manual mode too.
+- The plugin remembers the country of the last drive. On the very first drive, or
+  the first after you leave China, it starts in speedlimitd mode and switches to
+  manual, at your current speed, when GPS has its first position. "China" is a
+  rough box on the map here too, see above.
 - To switch it off for good, disable the plugin in **Settings → Plugins**.
 
 ## More

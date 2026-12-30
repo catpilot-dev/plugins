@@ -791,13 +791,19 @@ follows it. Key rules:
   `safetyCap` fails closed (nothing qualifies). Without the heartbeat the override
   output is also bounded by the set speed. The lead is read from `leadOne.present`.
 - **Mode** (`speedlimitd` / `manual`) is sticky and starts in speedlimitd on each
-  onroad session. It changes only on an explicit command: UI MAX-box tap (`set_mode`
+  onroad session in China, in manual elsewhere (below). It changes only on an explicit command: UI MAX-box tap (`set_mode`
   on `speedlimit_mode_cmd_ui`), short steering-wheel RESUME (`toggle_confirm` on
   `speedlimit_cmd_car`), or a stalk +/- press in speedlimitd mode (card hook,
   `set_mode` manual on `speedlimit_mode_cmd_car`). Changes are debounced 1 s and never
   happen on a limit change or disengage. A daemon restart within the same onroad
-  session restores the mode (persisted with the session id); a new drive starts in
-  speedlimitd. A switch to manual starts at the current speed (user, 2026-12-17): in
+  session restores the mode (persisted with the session id). **Start mode outside
+  China: manual** (user, 2026-12-30), because no limit source works there (see
+  [Per-country speed tables](#per-country-speed-tables)). The first fix of a drive
+  stores the country in `LastCountry`; the next drive starts from it, before any fix.
+  When the first fix shows another country and the driver has not changed the mode in
+  this session, the daemon switches to manual once, as a tap would. A missing file
+  counts as China, and the daemon never switches to speedlimitd by itself, so coming
+  back to China takes effect on the next drive. A switch to manual starts at the current speed (user, 2026-12-17): in
   speedlimitd mode, while engaged, the card hook keeps openpilot's set speed equal to
   MAX; on a tap / RESUME (the daemon reports manual with a newer `maxSeq`) it seeds
   vEgo, rounded to the display unit, once; on a stalk press it seeds vEgo before the
@@ -949,6 +955,7 @@ restart.
 | `OsmDataIntegration` | `'0'` (China) / `'1'` (elsewhere), region-resolved once on first GPS fix | Use OSM `maxspeed` as the base speed source when fresh — see [OSM Data Integration](#osm-data-integration-opportunistic-base-source) |
 | `OsmTilesMissing` | daemon-written only, no default file | Last `OsmTileReader.tile_missing` reading; consumed by ui_mod's Driving-panel warning, not read back by speedlimitd |
 | `SessionMode` | daemon-written only, no default file | JSON `{session, mode}`: the mode of this onroad session, so that a daemon restart keeps it |
+| `LastCountry` | daemon-written only, no default file | `cn`, `de`, `au` or `other`: the country of the last first fix, for the next drive's start mode |
 
 The two lateral-accel params keep a legacy `Mapd` prefix: they tune the vision
 and reactive curve caps only, and renaming them would orphan the values already
