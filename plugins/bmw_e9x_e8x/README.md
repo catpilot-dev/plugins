@@ -43,7 +43,7 @@ actuator are detected from the messages on the CAN bus.
 | Platform | Cars it covers |
 |---|---|
 | BMW E8x | 1-Series coupe / convertible (E82 / E88), 2007–13 |
-| BMW E9x | 3-Series sedan / wagon / coupe / convertible (E90 / E91 / E92 / E93), 2005–11 |
+| BMW E9x | 3-Series sedan / wagon / coupe / convertible (E90 / E91 / E92 / E93), 2004–13 |
 
 ## Settings
 

@@ -91,11 +91,11 @@ class BmwPlatformConfig(PlatformConfig):
 
 class CAR(Platforms):
   BMW_E82 = BmwPlatformConfig(
-    [BmwCarDocs("BMW E82 2004-13")],
+    [BmwCarDocs("BMW E82 2007-13")],
     CarSpecs(wheelbase=2.66, steerRatio=16.00, tireStiffnessFactor=0.8)
   )
   BMW_E90 = BmwPlatformConfig(
-    [BmwCarDocs("BMW E90 2005-11")],
+    [BmwCarDocs("BMW E90 2004-13")],
     CarSpecs(wheelbase=2.76, steerRatio=19.0, tireStiffnessFactor=0.8)
   )
 
