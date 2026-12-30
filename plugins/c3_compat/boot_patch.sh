@@ -43,8 +43,10 @@ VENV_SYNC="${C3_COMPAT_VENV_SYNC:-/data/plugins-runtime/c3_compat/venv_sync.py}"
 #     pycapnp 2.1.0 (used by openpilot 0.10.3) does not have this leak.
 if python3 -c "import capnp; exit(0 if capnp.__version__ != '2.1.0' else 1)" 2>/dev/null; then
   echo "[c3_compat] Downgrading pycapnp to 2.1.0 (memory leak fix)"
+  # the release payload's wheel when its sha256 is uv.lock's, else the index
+  _c3_whl="$("$C3_PY" "$VENV_SYNC" --payload-wheel pycapnp==2.1.0 --lock "$OPENPILOT_DIR/uv.lock" 2>/dev/null)"
   sudo mount -o remount,rw / 2>/dev/null
-  sudo /usr/local/venv/bin/pip install --quiet pycapnp==2.1.0 2>/dev/null && echo "[c3_compat] pycapnp downgraded to 2.1.0" || echo "[c3_compat] WARNING: pycapnp downgrade failed"
+  sudo /usr/local/venv/bin/pip install --quiet ${_c3_whl:+--no-deps --no-index} "${_c3_whl:-pycapnp==2.1.0}" 2>/dev/null && echo "[c3_compat] pycapnp downgraded to 2.1.0" || echo "[c3_compat] WARNING: pycapnp downgrade failed"
   sudo mount -o remount,ro / 2>/dev/null
 fi
 
@@ -65,7 +67,8 @@ done
 #    root-owned, on the read-only rootfs) comes with AGNOS 12.8 and lacks what a newer
 #    release added (openpilot 1.0: nanobind for the msgq build, raylib_nb in the
 #    comma-deps-raylib wheel, Cython, ...). venv_sync.py installs exactly the versions
-#    /data/openpilot/uv.lock pins (hash-checked wheels), nothing else, and never touches
+#    /data/openpilot/uv.lock pins (hash-checked wheels, from payload/wheels where they
+#    are there), nothing else, and never touches
 #    pycapnp (held at 2.1.0 above). It is the one owner of those pins: pyzmq for the plugin
 #    bus is pinned in uv.lock too (and COD's requirements.txt carries the same version).
 #    Fast path (<100 ms) when the lock hash and the venv fingerprint match
@@ -73,7 +76,7 @@ done
 #    network error, logs it and boot continues; the next boot retries. It remounts / rw
 #    around the install and re-seals it itself.
 if [ -f "$VENV_SYNC" ] && [ -f "$OPENPILOT_DIR/uv.lock" ]; then
-  PYTHONPATH="/data/plugins-runtime${PYTHONPATH:+:$PYTHONPATH}" "$C3_PY" "$VENV_SYNC" --runtime-only 2>&1 | while IFS= read -r line; do
+  OPENPILOT_DIR="$OPENPILOT_DIR" PYTHONPATH="/data/plugins-runtime${PYTHONPATH:+:$PYTHONPATH}" "$C3_PY" "$VENV_SYNC" --runtime-only 2>&1 | while IFS= read -r line; do
     echo "[c3_compat] $line"
   done
 fi

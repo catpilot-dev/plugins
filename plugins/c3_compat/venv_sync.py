@@ -17,6 +17,10 @@ Usage:
   python venv_sync.py --check-only        # report status, don't install
   python venv_sync.py --dry-run           # show what would be installed
   python venv_sync.py --json              # JSON output for programmatic use
+  python venv_sync.py --list-wheels --lock uv.lock    # JSON: the wheels a C3 needs (release builder)
+  python venv_sync.py --payload-wheel pyzmq==27.2.0   # path of a payload wheel matching the lock, or nothing
+
+A wheel in payload/wheels next to uv.lock is used instead of the network when its sha256 is the lock's.
 
 Designed for C3 with Python 3.12 (AGNOS 12.8 venv).
 Uses only stdlib — no extra dependencies required.
@@ -30,6 +34,8 @@ import re
 import subprocess
 import sys
 import tomllib
+from pathlib import Path
+from urllib.parse import unquote
 
 log = logging.getLogger("venv_sync")
 
@@ -72,6 +78,7 @@ PIP_INSTALL_TIMEOUT_S = 600
 # pycapnp: 2.2.2 has 6MB/s memory leak in Event.new_message() on C3;
 #          boot_patch.sh downgrades to 2.1.0 before venv_sync runs.
 SKIP_PACKAGES = {"pycapnp"}
+PYCAPNP_VERSION = "2.1.0"  # what boot_patch.sh installs
 
 
 def sha256_of(text: str) -> str:
@@ -260,6 +267,64 @@ def _marker_applies_to_c3(marker: str) -> bool:
     return result if result is not None else True
 
 
+def _pick_wheel(pkg: dict) -> tuple[str, str]:
+    """(url, sha256) of the lock entry's first wheel the C3 can use; ("", "") if none."""
+    for w in pkg.get("wheels", []):
+        url = w.get("url", "")
+        if _wheel_matches_target(url):
+            raw_hash = w.get("hash", "")
+            return url, raw_hash[7:] if raw_hash.startswith("sha256:") else ""
+    return "", ""
+
+
+def lock_wheel(lock_text: str, name: str, version: str) -> tuple[str, str]:
+    """(url, sha256) the lock pins for the C3's name==version; ("", "") if it pins none."""
+    for pkg in tomllib.loads(lock_text).get("package", []):
+        if pkg.get("name") == name and pkg.get("version") == version:
+            return _pick_wheel(pkg)
+    return "", ""
+
+
+def list_wheels(lock_text: str) -> list[dict]:
+    """The wheels a release payload needs for a C3: what the boot sync may install, plus pycapnp.
+
+    Raises rather than return a list a device could not complete its venv from.
+    """
+    wheels = {n: (p.version, p.wheel_url, p.wheel_hash)
+              for n, p in parse_lock_packages(lock_text, runtime_only=True).items()
+              if p.wheel_url and n not in SKIP_PACKAGES}
+    wheels["pycapnp"] = (PYCAPNP_VERSION, *lock_wheel(lock_text, "pycapnp", PYCAPNP_VERSION))
+    bad = sorted(n for n, (_, url, sha) in wheels.items() if not (url and sha))
+    if bad:
+        raise ValueError(f"uv.lock pins no hashed C3 wheel for: {', '.join(bad)} (pycapnp must be {PYCAPNP_VERSION})")
+    return [{"name": n, "version": v, "url": url, "sha256": sha} for n, (v, url, sha) in sorted(wheels.items())]
+
+
+def payload_dir(lock_path: str) -> str:
+    """A release checkout ships its wheels next to uv.lock."""
+    return os.path.join(os.path.dirname(os.path.abspath(lock_path)), "payload", "wheels")
+
+
+def wheel_filename(url: str) -> str:
+    return unquote(url.rsplit("/", 1)[-1])
+
+
+def payload_wheel(directory: str, url: str, sha256: str) -> str:
+    """The payload's copy of the wheel at url, if its sha256 is the lock's; else ""."""
+    if not sha256:
+        return ""
+    path = os.path.join(directory, wheel_filename(url))
+    try:
+        with open(path, "rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+    except OSError:
+        return ""
+    if digest != sha256:
+        log.warning("%s does not match uv.lock, using the network", path)
+        return ""
+    return path
+
+
 def parse_lock_packages(lock_text: str, runtime_only: bool = False) -> dict[str, PackageInfo]:
     """Parse uv.lock TOML → {name: PackageInfo}.
 
@@ -280,16 +345,7 @@ def parse_lock_packages(lock_text: str, runtime_only: bool = False) -> dict[str,
         if not name or not version:
             continue
 
-        wheel_url = ""
-        wheel_hash = ""
-        for w in pkg.get("wheels", []):
-            url = w.get("url", "")
-            if _wheel_matches_target(url):
-                wheel_url = url
-                raw_hash = w.get("hash", "")
-                if raw_hash.startswith("sha256:"):
-                    wheel_hash = raw_hash[7:]
-                break
+        wheel_url, wheel_hash = _pick_wheel(pkg)
 
         # uv.lock uses "optional-dependencies" (not "dev-dependencies") for dev/test/tools groups
         opt_deps = pkg.get("optional-dependencies", {})
@@ -474,12 +530,13 @@ def is_network_error(stderr: str) -> bool:
     return any(m in low for m in NETWORK_ERROR_MARKERS)
 
 
-def install_packages(actions: list[PackageAction], dry_run: bool = False) -> dict:
+def install_packages(actions: list[PackageAction], dry_run: bool = False, wheel_dir: str = "") -> dict:
     """Install packages into the AGNOS 12.8 venv.
 
     Remounts root rw, pip installs wheels, remounts ro (always, also on an unexpected error).
-    The first network failure stops the pass: the remaining packages are reported as skipped
-    (offline: true) and the next boot tries again; nothing here ever blocks the boot for long.
+    Wheels matching in wheel_dir (the release payload) come from there. After the first network
+    failure nothing more is downloaded: payload wheels still install, the rest is reported as
+    skipped (offline: true) and the next boot tries again; nothing here blocks the boot for long.
     Returns summary dict.
     """
     if not actions:
@@ -511,13 +568,20 @@ def install_packages(actions: list[PackageAction], dry_run: bool = False) -> dic
         # pip_env: set TMPDIR on the root filesystem, keep PATH for pip to find itself
         pip_env = {**os.environ, "TMPDIR": pip_tmpdir}
 
-        for i, act in enumerate(actions):
-            log.info("  Installing %s==%s (%s)", act.name, act.needed_version, act.action)
+        for act in actions:
+            local = payload_wheel(wheel_dir, act.wheel_url, act.wheel_hash) if wheel_dir else ""
+            if offline and not local:
+                skipped.append({"name": act.name, "version": act.needed_version, "reason": "offline"})
+                continue
+            log.info("  Installing %s==%s (%s%s)", act.name, act.needed_version, act.action,
+                     ", from the payload" if local else "")
             try:
                 # sudo required: venv is root-owned on read-only root filesystem
                 # No --target: install into venv normally so dist-info gets updated correctly
+                source = ("--no-index", "-q", f"{Path(local).as_uri()}#sha256={act.wheel_hash}") if local \
+                    else (*PIP_NETWORK_ARGS, "-q", _pip_spec(act))
                 cmd = ["sudo", "-E", VENV_PIP, "install", "--disable-pip-version-check",
-                       "--no-deps", "--no-cache-dir", *PIP_NETWORK_ARGS, "-q", _pip_spec(act)]
+                       "--no-deps", "--no-cache-dir", *source]
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=PIP_INSTALL_TIMEOUT_S,
                                         env=pip_env)
                 if result.returncode == 0:
@@ -527,19 +591,17 @@ def install_packages(actions: list[PackageAction], dry_run: bool = False) -> dic
                     failed.append({"name": act.name, "version": act.needed_version,
                                    "error": result.stderr.strip()[:200]})
                     log.error("    FAILED: %s", result.stderr.strip()[:200])
-                    if is_network_error(result.stderr):
+                    if not local and is_network_error(result.stderr):
                         offline = True
-                        skipped = [{"name": a.name, "version": a.needed_version, "reason": "offline"}
-                                   for a in actions[i + 1:]]
-                        log.error("Network unreachable: %d package(s) not installed (%d not even tried). "
-                                  "Boot continues; the next boot retries.", len(failed) + len(skipped), len(skipped))
-                        break
             except subprocess.TimeoutExpired:
                 failed.append({"name": act.name, "version": act.needed_version, "error": "timeout"})
                 log.error("    FAILED: timeout")
             except Exception as e:
                 failed.append({"name": act.name, "version": act.needed_version, "error": str(e)})
                 log.error("    FAILED: %s", e)
+        if offline:
+            log.error("Network unreachable: %d package(s) not installed (%d not even tried). "
+                      "Boot continues; the next boot retries.", len(failed) + len(skipped), len(skipped))
     finally:
         # Clean up pip tmpdir, then re-seal the root filesystem whatever happened above
         subprocess.run(["sudo", "rm", "-rf", pip_tmpdir], capture_output=True, timeout=10)
@@ -612,7 +674,7 @@ def ensure_venv(check_only: bool = False, dry_run: bool = False,
         }
 
     # Install
-    result = install_packages(actions, dry_run=dry_run)
+    result = install_packages(actions, dry_run=dry_run, wheel_dir=payload_dir(path))
 
     synced = len(result["failed"]) == 0
     if synced and not dry_run:
@@ -634,6 +696,10 @@ def main():
                         help="Output result as JSON")
     parser.add_argument("--runtime-only", action="store_true",
                         help="Only sync runtime deps (skip dev/testing/docs)")
+    parser.add_argument("--list-wheels", action="store_true",
+                        help="Print as JSON the wheels a C3 needs for the lock, and exit")
+    parser.add_argument("--payload-wheel", metavar="NAME==VERSION",
+                        help="Print the path of the payload's wheel if its sha256 is the lock's, and exit")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Verbose logging")
     args = parser.parse_args()
@@ -642,6 +708,28 @@ def main():
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="[venv_sync] %(message)s",
     )
+    lock = args.lock or LOCAL_LOCK
+
+    if args.list_wheels:
+        try:
+            with open(lock) as f:
+                print(json.dumps(list_wheels(f.read()), indent=1))
+        except (OSError, ValueError) as e:  # tomllib's error is a ValueError
+            log.error("%s", e)
+            sys.exit(1)
+        return
+
+    if args.payload_wheel:
+        name, _, version = args.payload_wheel.partition("==")
+        try:
+            with open(lock) as f:
+                url, sha = lock_wheel(f.read(), name, version)
+        except (OSError, ValueError):
+            return
+        path = payload_wheel(payload_dir(lock), url, sha) if url else ""
+        if path:
+            print(path)
+        return
 
     result = ensure_venv(
         check_only=args.check_only,

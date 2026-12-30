@@ -185,7 +185,7 @@ def test_fingerprint_read_after_installs(synced, monkeypatch):
   vs, site, calls = synced
   act = vs.PackageAction("numpy", "", "2.4.2", "https://x/numpy.whl", "", "install")
   monkeypatch.setattr(vs, "find_actions", lambda packages: [act])
-  def _install(actions, dry_run=False):
+  def _install(actions, dry_run=False, **kwargs):
     (site / "numpy-2.4.2.dist-info").mkdir()   # what pip does to site-packages
     st = os.stat(site)
     os.utime(site, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
@@ -478,3 +478,185 @@ def test_install_sh_reads_its_pyzmq_pin_from_the_lock():
   out = subprocess.run(['bash', '-c', f'warn(){{ :; }}; log(){{ :; }}; source "{repo}/install.d/pyzmq_check.sh"; '
                        f'pyzmq_locked_version "{CAT}/uv.lock"'], capture_output=True, text=True, timeout=30)
   assert out.stdout.strip() == _lock_pin((CAT / 'uv.lock').read_text(), 'pyzmq')
+
+
+# --- the release payload: wheels next to uv.lock, used when their sha256 is the lock's ----------------
+
+def _sha(data: bytes) -> str:
+  import hashlib
+  return hashlib.sha256(data).hexdigest()
+
+
+def _fname(name, version):
+  return f"{name.replace('-', '_')}-{version}-cp312-abi3-manylinux_2_28_aarch64.whl"
+
+
+def _release_lock(pins):
+  """A uv.lock whose wheels really hash to their (fake) content, so a payload can satisfy it."""
+  deps = ', '.join(f'{{ name = "{n}" }}' for n in pins)
+  text = f'version = 1\n\n[[package]]\nname = "openpilot"\nversion = "0.1.0"\ndependencies = [{deps}]\n'
+  for n, v in pins.items():
+    f = _fname(n, v)
+    text += (f'\n[[package]]\nname = "{n}"\nversion = "{v}"\n'
+             f'wheels = [{{ url = "https://files.example/{f}", hash = "sha256:{_sha(f.encode())}" }}]\n')
+  return text
+
+
+PINS = {'cython': '3.3.1', 'nanobind': '3.1.0', 'numpy': '2.5.3', 'pycapnp': '2.1.0', 'pyzmq': '27.2.0'}
+
+
+@pytest.fixture
+def release(vs, tmp_path, monkeypatch):
+  """An openpilot tree with a release uv.lock, a stock-like venv (nothing installed) and recorded commands."""
+  site = tmp_path / 'site'
+  site.mkdir()
+  vs.VENV_SITE = str(site)
+  (tmp_path / 'uv.lock').write_text(_release_lock(PINS))
+  vs.LOCAL_LOCK = str(tmp_path / 'uv.lock')
+  vs._batch_get_installed_versions = lambda names: {n: None for n in names}
+
+  class Release:
+    wheels = tmp_path / 'payload' / 'wheels'
+
+    def add(self, *names, damaged=False):
+      self.wheels.mkdir(parents=True, exist_ok=True)
+      for n in names:
+        f = _fname(n, PINS[n])
+        (self.wheels / f).write_bytes(b'damaged' if damaged else f.encode())
+
+    def sync(self, offline=False):
+      calls = []
+      def run(cmd, **kw):
+        calls.append(cmd)
+        if offline and 'install' in cmd and cmd[-1].startswith('https://'):
+          return subprocess.CompletedProcess(cmd, 1, '', 'Temporary failure in name resolution')
+        return subprocess.CompletedProcess(cmd, 0, '', '')
+      monkeypatch.setattr(vs.subprocess, 'run', run)
+      self.calls = calls
+      return vs.ensure_venv(runtime_only=True)
+
+    def specs(self):
+      return {c[-1].split('#')[0].rsplit('/', 1)[-1].split('-')[0]: c[-1] for c in self.calls if 'install' in c}
+
+  return Release()
+
+
+def test_a_full_payload_syncs_without_any_network(release):
+  release.add('cython', 'nanobind', 'numpy', 'pyzmq')
+  res = release.sync(offline=True)
+  assert res['synced'] is True and res['failed'] == []
+  specs = release.specs()
+  assert set(specs) == {'cython', 'nanobind', 'numpy', 'pyzmq'}        # pycapnp stays boot_patch's
+  for name, spec in specs.items():
+    f = _fname(name, PINS[name])
+    assert spec == f'{(release.wheels / f).as_uri()}#sha256={_sha(f.encode())}'   # pip checks it again
+  pips = [c for c in release.calls if 'install' in c]
+  assert all('--no-index' in c and '--no-deps' in c for c in pips)
+  assert release.calls[-1][:4] == ['sudo', 'mount', '-o', 'remount,ro']
+
+
+def test_a_payload_wheel_with_another_sha_comes_from_the_network(release):
+  release.add('cython', 'nanobind', 'pyzmq')
+  release.add('numpy', damaged=True)
+  assert release.sync()['synced'] is True
+  specs = release.specs()
+  assert specs['numpy'] == f"https://files.example/{_fname('numpy', '2.5.3')}#sha256={_sha(_fname('numpy', '2.5.3').encode())}"
+  assert specs['cython'].startswith('file://')
+
+
+def test_offline_every_payload_wheel_still_installs_after_a_missing_one(release):
+  release.add('nanobind', 'pyzmq')              # cython (first) and numpy (third) need the network
+  res = release.sync(offline=True)
+  assert res['synced'] is False and res['offline'] is True
+  assert sorted(p['name'] for p in res['installed']) == ['nanobind', 'pyzmq']
+  assert len(res['failed']) == 1 and len(res['skipped']) == 1
+  assert {p['name'] for p in res['failed'] + res['skipped']} == {'cython', 'numpy'}
+  assert len([c for c in release.calls if c[-1].startswith('https://')]) == 1   # one network attempt, no storm
+
+
+def test_without_a_payload_directory_the_commands_are_as_before(release, vs):
+  release.sync()
+  pips = [c for c in release.calls if 'install' in c]
+  assert len(pips) == 4
+  for cmd in pips:
+    assert cmd[:-1] == ['sudo', '-E', vs.VENV_PIP, 'install', '--disable-pip-version-check',
+                        '--no-deps', '--no-cache-dir', '--timeout', '15', '--retries', '1', '-q']
+    assert cmd[-1].startswith('https://files.example/') and '#sha256=' in cmd[-1]
+
+
+def test_payload_file_of_a_percent_encoded_url(vs, tmp_path):
+  (tmp_path / 'a-1+x-py3-none-any.whl').write_bytes(b'w')
+  url = 'https://files.example/a-1%2Bx-py3-none-any.whl'
+  assert vs.wheel_filename(url) == 'a-1+x-py3-none-any.whl'
+  assert vs.payload_wheel(str(tmp_path), url, _sha(b'w')) == str(tmp_path / 'a-1+x-py3-none-any.whl')
+  assert vs.payload_wheel(str(tmp_path), url, '') == ''            # nothing to trust it by
+
+
+# --- the script's two query modes, run as boot_patch.sh, install.sh and the release builder run it ----
+
+def _cli(tmp_path, *args):
+  env = {k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'OPENPILOT_DIR')}
+  script = os.path.join(_PLUGINS_DIR, 'c3_compat', 'venv_sync.py')
+  return subprocess.run([sys.executable, script, *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
+
+
+def test_payload_wheel_query(tmp_path):
+  lock = tmp_path / 'uv.lock'
+  lock.write_text(_release_lock(PINS))
+  wheels = tmp_path / 'payload' / 'wheels'
+  query = ('--payload-wheel', 'pycapnp==2.1.0', '--lock', str(lock))
+  assert _cli(tmp_path, *query).stdout == ''                      # no payload
+  wheels.mkdir(parents=True)
+  whl = wheels / _fname('pycapnp', '2.1.0')
+  whl.write_bytes(b'damaged')
+  assert _cli(tmp_path, *query).stdout == ''                      # wrong sha
+  whl.write_bytes(whl.name.encode())
+  r = _cli(tmp_path, *query)
+  assert r.stdout == f'{whl}\n' and r.returncode == 0             # nothing but the path on stdout
+  r = _cli(tmp_path, '--payload-wheel', 'pycapnp==2.2.2', '--lock', str(lock))
+  assert r.stdout == '' and r.returncode == 0
+  r = _cli(tmp_path, '--payload-wheel', 'pycapnp==2.1.0', '--lock', str(tmp_path / 'missing' / 'uv.lock'))
+  assert r.stdout == '' and r.returncode == 0
+
+
+def test_list_wheels_prints_what_a_c3_needs_as_json(tmp_path):
+  import json
+  (tmp_path / 'uv.lock').write_text(LOCK_V10)
+  r = _cli(tmp_path, '--list-wheels', '--lock', str(tmp_path / 'uv.lock'))
+  assert r.returncode == 0, r.stderr
+  wheels = json.loads(r.stdout)
+  assert all(set(w) == {'name', 'version', 'url', 'sha256'} for w in wheels)
+  by = {w['name']: w for w in wheels}
+  assert [w['name'] for w in wheels] == sorted(by)
+  assert set(by) == {'cffi', 'comma-deps-raylib', 'cython', 'nanobind', 'numpy', 'pycapnp', 'pyzmq', 'scons'}
+  assert by['pycapnp']['version'] == '2.1.0' and by['pycapnp']['sha256'] == '08'
+  assert 'musllinux' not in by['cython']['url']
+  assert not (tmp_path / 'payload').exists()                      # a query, nothing else
+
+
+@pytest.mark.parametrize('lock', [
+  LOCK_V10.replace('version = "2.1.0"\nsource', 'version = "2.2.2"\nsource'),   # lock moved off the C3's pycapnp
+  LOCK_V10.replace('hash = "sha256:07"', 'hash = ""'),                            # a wheel nothing can check
+], ids=['other-pycapnp', 'no-hash'])
+def test_list_wheels_fails_rather_than_print_an_incomplete_list(tmp_path, lock):
+  assert lock != LOCK_V10
+  (tmp_path / 'uv.lock').write_text(lock)
+  r = _cli(tmp_path, '--list-wheels', '--lock', str(tmp_path / 'uv.lock'))
+  assert r.returncode == 1 and r.stdout == '' and r.stderr
+
+
+def test_boot_patch_pins_the_same_pycapnp_as_the_wheel_list(vs):
+  text = open(os.path.join(_PLUGINS_DIR, 'c3_compat', 'boot_patch.sh')).read()
+  assert f'pycapnp=={vs.PYCAPNP_VERSION}' in text and f"!= '{vs.PYCAPNP_VERSION}'" in text
+
+
+@pytest.mark.skipif(not (CAT / 'uv.lock').is_file(), reason='sibling catpilot checkout not found')
+def test_real_v10_lock_lists_its_wheels(tmp_path):
+  import json
+  r = _cli(tmp_path, '--list-wheels', '--lock', str(CAT / 'uv.lock'))
+  assert r.returncode == 0, r.stderr
+  by = {w['name']: w for w in json.loads(r.stdout)}
+  for name in ('pycapnp', 'pyzmq', 'nanobind', 'comma-deps-raylib', 'cython', 'numpy', 'comma-deps-libusb', 'scons'):
+    assert name in by, name
+  assert all(len(w['sha256']) == 64 and w['url'].endswith('.whl') for w in by.values())
+  assert by['pycapnp']['version'] == '2.1.0'

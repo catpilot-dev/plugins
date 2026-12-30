@@ -10,6 +10,9 @@
 # other). On the comma three c3_compat's venv_sync installs the same locked wheel, hash-checked; this
 # check is then a no-op.
 #
+# A release checkout ships the wheel in payload/wheels: used instead of the network when its sha256
+# is uv.lock's (venv_sync.py --payload-wheel).
+#
 # Never blocks or kills the boot: short pip timeouts, and with no network (or any failure) it logs
 # loudly to stderr (install.sh's output lands in /tmp/plugin_install.log) and writes
 # $PLUGINS_DEST/.pyzmq_missing; the next boot retries. The marker is removed on success.
@@ -61,11 +64,17 @@ ensure_pyzmq() {
     return 0
   fi
 
+  # the release payload's wheel when its sha256 is the lock's: no network needed
+  local venv_sync whl args=("pyzmq==$pin")
+  venv_sync="$(dirname "${BASH_SOURCE[0]}")/../plugins/c3_compat/venv_sync.py"
+  whl="$(python3 "$venv_sync" --payload-wheel "pyzmq==$pin" --lock "$OPENPILOT_ROOT/uv.lock" 2>/dev/null || true)"
+  [[ -n "$whl" ]] && args=(--no-deps --no-index "$whl")
+
   local was_ro=""
   if mount | grep -E ' on / .*[(,]ro[,)]' >/dev/null 2>&1; then was_ro=1; fi
   [[ -n "$was_ro" ]] && sudo mount -o remount,rw / 2>/dev/null
   if sudo "$py" -m pip install --disable-pip-version-check --root-user-action=ignore \
-       --no-cache-dir --timeout 10 --retries 1 "pyzmq==$pin" >&2; then
+       --no-cache-dir --timeout 10 --retries 1 "${args[@]}" >&2; then
     log "pyzmq $pin installed"
     rm -f "$marker"
   else

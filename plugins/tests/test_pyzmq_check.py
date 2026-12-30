@@ -4,6 +4,7 @@ Runs the real function with a fake venv python, a fake sudo/mount and a scratch 
 the version matches), offline-safe (never fails the install, leaves a marker), reads the pin from uv.lock, and
 does nothing off-device or on a dry run.
 """
+import hashlib
 import os
 import stat
 import subprocess
@@ -47,7 +48,7 @@ if [ "$1" = "-c" ]; then
 fi
 echo "pip $*" >> "{self.log}"
 if [ -n "$PIP_FAIL" ]; then echo "WARNING: Failed to establish a new connection" >&2; exit 1; fi
-for a in "$@"; do case "$a" in pyzmq==*) echo "${{a#pyzmq==}}" > "{self.have}";; esac; done
+for a in "$@"; do case "$a" in pyzmq==*) echo "${{a#pyzmq==}}" > "{self.have}";; *pyzmq-*.whl) echo 27.2.0 > "{self.have}";; esac; done
 exit 0
 ''')
     self.py.chmod(self.py.stat().st_mode | stat.S_IEXEC)
@@ -147,6 +148,33 @@ def test_dry_run_installs_nothing(dev):
 def test_unreadable_or_pinless_lock_is_skipped_with_a_warning(dev, lock):
   out = dev.run(have='1.0', lock=lock)
   assert 'rc=0' in out and 'no pyzmq pin' in out and dev.pips() == []
+
+
+WHEEL = 'pyzmq-27.2.0-cp312-abi3-manylinux_2_28_aarch64.whl'
+RELEASE_LOCK = LOCK + f'''wheels = [{{ url = "https://files.example/{WHEEL}", hash = "sha256:{hashlib.sha256(b'wheel').hexdigest()}" }}]
+'''
+
+
+def _payload(dev, data):
+  wheels = dev.root / 'payload' / 'wheels'
+  wheels.mkdir(parents=True)
+  (wheels / WHEEL).write_bytes(data)
+  return wheels / WHEEL
+
+
+def test_payload_wheel_is_installed_without_the_network(dev):
+  whl = _payload(dev, b'wheel')
+  out = dev.run(lock=RELEASE_LOCK)
+  assert 'rc=0' in out and len(dev.pips()) == 1
+  pip = dev.pips()[0]
+  assert pip.endswith(f'--no-deps --no-index {whl}') and 'pyzmq==' not in pip
+  assert dev.have.read_text().strip() == '27.2.0'
+
+
+def test_payload_wheel_with_another_sha_falls_back_to_the_index(dev):
+  _payload(dev, b'damaged')
+  dev.run(lock=RELEASE_LOCK)
+  assert len(dev.pips()) == 1 and dev.pips()[0].endswith(' pyzmq==27.2.0')
 
 
 def test_install_sh_wires_the_check_in():

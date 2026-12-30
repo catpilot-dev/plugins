@@ -93,6 +93,27 @@ def test_screen_library_is_installed_after_every_venv_sync(section):
   out = section.run('2. ', '2c.')
   pys = [c for c in section.calls() if c.startswith('py ')]
   assert len(pys) == 2, pys
-  assert pys[0].startswith(f'py {section.runtime}/venv_sync.py --runtime-only')
+  assert pys[0].startswith(f'py {section.runtime}/venv_sync.py --runtime-only') and f'OPENPILOT_DIR={section.op}' in pys[0]
   assert pys[1].startswith(f'py {section.runtime}/raylib_patch.py')
   assert out.count('[c3_compat] ran') == 2
+
+
+def test_pycapnp_comes_from_the_index_without_a_payload_wheel(section):
+  section.run('1b.', '1c.')
+  calls = section.calls()
+  assert f'--payload-wheel pycapnp==2.1.0 --lock {section.op}/uv.lock' in calls[0]
+  assert calls[1:] == ['sudo mount -o remount,rw /',
+                       'sudo /usr/local/venv/bin/pip install --quiet pycapnp==2.1.0',
+                       'sudo mount -o remount,ro /']
+
+
+def test_pycapnp_comes_from_the_payload_without_the_network(section):
+  section.payload_wheel = '/data/openpilot/payload/wheels/pycapnp-2.1.0.whl'
+  section.run('1b.', '1c.')
+  assert f'sudo /usr/local/venv/bin/pip install --quiet --no-deps --no-index {section.payload_wheel}' in section.calls()
+  assert section.calls()[-1] == 'sudo mount -o remount,ro /'
+
+
+def test_pycapnp_already_pinned_touches_nothing(section):
+  section.run('1b.', '1c.', CAPNP_PROBE_RC='1')
+  assert section.calls() == []

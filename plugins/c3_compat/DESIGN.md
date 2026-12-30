@@ -99,11 +99,22 @@ the plugins' `install.sh` check carry the same version, so nothing reinstalls an
   `pip install --no-deps --no-cache-dir <wheel url>#sha256=<lock hash>` **into** the
   venv; pip verifies the `#sha256=` fragment and refuses a wheel that doesn't match
   `uv.lock` (no fragment when the lock entry has no hash).
-- **Offline-safe.** pip runs with `--timeout 15 --retries 1`. The first network error
-  (DNS, unreachable, timeout) stops the pass: the failure and the packages not even tried are
-  logged (`Network unreachable: N package(s) not installed`), the result says `offline`, no
-  cache is written and boot goes on. The next boot retries. Without the network a missing
-  package (nanobind on a fresh 1.0 install) can only be fixed by a boot with one.
+- **Release payload.** A release checkout carries its wheels in `payload/wheels` next to
+  `uv.lock`. A wheel there whose sha256 is the lock's is installed from the file
+  (`--no-index`, pip checks the hash again); only what is missing or does not match comes
+  from the network. No payload directory (`dev`, a PC): everything comes from the network. With a
+  complete payload a stock AGNOS 12.8 venv is brought to the lock without any network; the same
+  lookup serves the pycapnp pin (below) and `install.sh`'s pyzmq check
+  (`--payload-wheel NAME==VERSION` prints the matching file, or nothing).
+- **`--list-wheels [--lock uv.lock]`** prints as JSON (`name`, `version`, `url`, `sha256`) the
+  wheels a payload needs: everything the boot sync may install plus pycapnp 2.1.0. The release
+  builder calls it; a file's name in the payload is the URL's last part, percent-decoded. It fails
+  rather than print a list with a hole (lock not pinning pycapnp 2.1.0, a wheel without a hash).
+- **Offline-safe.** pip runs with `--timeout 15 --retries 1`. After the first network error
+  (DNS, unreachable, timeout) nothing more is downloaded; payload wheels still install. The
+  failure and the packages not even tried are logged (`Network unreachable: N package(s) not
+  installed`), the result says `offline`, no cache is written and boot goes on. The next boot
+  retries.
 - Wraps the install in `mount -o remount,rw /` ... `remount,ro /` (root FS is
   sealed read-only — see Device notes; re-sealed in a `finally`), and sets `TMPDIR` to a root-FS path
   because AGNOS `/tmp` is a 150 MB tmpfs and pip can't `os.rename()` across
@@ -141,9 +152,9 @@ Supporting boot patches:
 pycapnp 2.2.2 leaks ~6 MB/s in `Event.new_message()` (≈666 k objects / 10 s). On
 the comma three's 3.6 GB RAM this reaches OOM and triggers a panda SOM reset in
 ~60 s on-road. pycapnp 2.1.0 (the version openpilot 0.10.3 shipped) has no such
-leak. `boot_patch.sh` downgrades to 2.1.0 (remount rw → `pip install
-pycapnp==2.1.0` → remount ro), and `pycapnp` is in `venv_sync`'s `SKIP_PACKAGES`
-so the sync never re-upgrades it back to the lockfile version. This is the
+leak. `boot_patch.sh` installs 2.1.0 whenever the venv has another version (remount rw →
+pip → remount ro), from the payload wheel when its sha256 is `uv.lock`'s, else from the
+index. `pycapnp` is in `venv_sync`'s `SKIP_PACKAGES`: this pin is its one owner. This is the
 messaging-layer fix; there is no separate MSGQ patch in this plugin.
 
 ### Display — DRM instead of Wayland/Weston (boot §5)
