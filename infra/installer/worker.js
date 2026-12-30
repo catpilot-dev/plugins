@@ -2,7 +2,6 @@
 //
 // Paths:
 //   /            -> latest stable release (branch name read from the bundled asset "stable")
-//   /dev         -> dev branch
 //   /vX.Y[.Z]    -> branch release-vX.Y[.Z] (e.g. /v1.0 -> release-v1.0,
 //                   /v0.11.2 -> release-v0.11.2)
 //
@@ -81,8 +80,6 @@ export default {
       const stable = await getAsset(env, "stable");
       branch = stable ? (await stable.text()).trim() : null;
       if (!branch) return new Response("stable pointer not configured", { status: 500 });
-    } else if (path === "/dev") {
-      branch = "dev";
     } else if (/^\/v\d+\.\d+(\.\d+)?$/.test(path)) {
       // Users type the version; the branch carries a release- prefix so the
       // bare version name can be a tag without shadowing it (a tag outranks a
@@ -90,7 +87,7 @@ export default {
       branch = `release-${path.slice(1)}`;
     } else {
       // 409 bodies are displayed verbatim by the device's setup screen.
-      return new Response("Unknown catpilot channel. Use install.catpilot.dev, /dev, or a version such as /v1.0 or /v1.0.1", { status: 409 });
+      return new Response("Unknown catpilot channel. Use install.catpilot.dev or a version such as /v1.0 or /v1.0.1", { status: 409 });
     }
 
     if (!(await branchExists(branch))) {

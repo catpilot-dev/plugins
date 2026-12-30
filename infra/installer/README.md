@@ -7,7 +7,6 @@ Serves the catpilot installer binary to comma devices, replacing
 | URL | Installs |
 |-----|----------|
 | `install.catpilot.dev` | latest stable release |
-| `install.catpilot.dev/dev` | dev branch |
 | `install.catpilot.dev/v1.0` | that specific release (`/v1.0.1`, `/v0.11.2`, ...) |
 
 ## How it works

@@ -39,3 +39,9 @@ test("comma 3X and four are not affected", async () => {
   assert.equal((await get("/", { agnos: "20.8" })).status, 200);
   assert.equal((await get("/")).status, 200);
 });
+
+test("dev is a branch for developers, not an install", async () => {
+  const r = await get("/dev", { agnos: "12.8" });
+  assert.equal(r.status, 409);
+  assert.match(await r.text(), /Use install\.catpilot\.dev or a version such as \/v1\.0/);
+});

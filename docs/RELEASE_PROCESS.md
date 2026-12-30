@@ -14,7 +14,7 @@ compared whole, never by prefix: `v1.0` and `v1.0.1` are different channels.
 ## How versions reach devices
 
 - **catpilot**: `install.catpilot.dev` serves an installer for a release
-  branch (`/` → stable pointer, `/vX.Y[.Z]`, `/dev`). openpilot's own updater
+  branch (`/` → stable pointer, `/vX.Y[.Z]`). openpilot's own updater
   then follows that branch.
 - **First boot**: the release branch carries `payload/`, with the plugins, COD
   and the Python wheels a comma three needs. `payload_install.sh` installs the
@@ -38,8 +38,13 @@ rolling releases through these two update checks.
 
 ## Branches and tags
 
-- `dev` — development, catpilot and plugins. Served as the `/dev` installer
-  channel; a device installed from `/dev` tracks `dev` for plugins updates too.
+- catpilot has two branches: the current `release-vX.Y[.Z]` (the default branch)
+  and `dev`. Older release branches go once their users have moved on.
+- `dev` — development. In catpilot it starts at the source commit of the current
+  release (without the generated commit and its payload), and upstream's `master`
+  is **merged** into it when wanted, so it is never force-pushed. It is no
+  install channel: upstream's `master` can need a newer AGNOS than a comma three
+  has, and a device would update catpilot without its plugins.
 - `release-vX.Y[.Z]` — one channel **branch** per release, in catpilot and
   plugins. In catpilot it holds **generated commits** (below) and changes after
   the release only when it must; in plugins it holds source commits and **moves**,
@@ -47,7 +52,7 @@ rolling releases through these two update checks.
   is needed: a git tag outranks a branch of the same name in ref resolution, so a
   bare `vX.Y` branch would be shadowed by its own tag. Users still type `/v1.0`;
   the installer Worker adds the prefix.
-- `main` — the source commit of the current release, catpilot and plugins.
+- `main` — plugins and COD only: the source of the current release.
 - `vX.Y[.Z]` **tags** — the release point, in all three repos, and what the
   GitHub Releases pages hang off. Upstream has a catpilot tag of the same name on
   another commit, so push ours without creating a local one:
@@ -66,7 +71,7 @@ A release is one generated commit on top of a catpilot source commit:
 commit and a COD tarball. Nothing else changes; LFS files stay pointers and are
 downloaded during the install or update. What the payload holds, and what the
 builder refuses, is in catpilot's
-[DESIGN.md](https://github.com/catpilot-dev/catpilot/blob/main/DESIGN.md),
+[DESIGN.md](https://github.com/catpilot-dev/catpilot/blob/release-v1.0/DESIGN.md),
 "Release branches".
 
 ```bash
@@ -126,14 +131,11 @@ tools/release/build_release.py --plugins <plugins repo> --plugins-commit <rev> \
     - GitHub default branches: the new channel branch in catpilot and plugins. In
       plugins this matters: `schedule` triggers fire only from the default branch,
       so the upstream watches silently stop otherwise.
-    - `main` in catpilot and plugins to the **source** commits. After a rebase
-      catpilot's `main` needs a forced update; the old line stays on the previous
-      release branch and tag.
+    - `main` in plugins to the released commit.
     - the GitHub Releases pages.
 12. The previous channel stops receiving rolling updates; its branches stay.
 
-Moving `dev` to the new base is a separate, later step: a device on `/dev` takes
-it at its next reboot.
+Then restart catpilot's `dev` at the new source commit.
 
 **Going back** to v0.11.2 from v1.0 through Target Branch is not supported:
 v0.11.2's launcher does not know the payload and would run the new plugins on the
