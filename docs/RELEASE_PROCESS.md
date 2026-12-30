@@ -41,10 +41,10 @@ rolling releases through these two update checks.
 - catpilot has two branches: the current `release-vX.Y[.Z]` (the default branch)
   and `dev`. Older release branches go once their users have moved on.
 - `dev` — development. In catpilot it starts at the source commit of the current
-  release (without the generated commit and its payload), and upstream's `master`
-  is **merged** into it when wanted, so it is never force-pushed. It is no
-  install channel: upstream's `master` can need a newer AGNOS than a comma three
-  has, and a device would update catpilot without its plugins.
+  release (without the generated commit and its payload) and stays there: most
+  development is in plugins. When upstream publishes its next release, `dev` is
+  the branch where catpilot's commits are rebased onto it (a forced update). It is
+  no install channel: a device would update catpilot without its plugins.
 - `release-vX.Y[.Z]` — one channel **branch** per release, in catpilot and
   plugins. In catpilot it holds **generated commits** (below) and changes after
   the release only when it must; in plugins it holds source commits and **moves**,
