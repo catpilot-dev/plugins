@@ -26,8 +26,6 @@ driven on your openpilot version, ready to switch to whenever you want.
 
 ## How to use it
 
-<img src="../../docs/software_panel.png" width="66%" alt="Settings → Software panel with the model selector rows" />
-
 Everything lives in **Settings → Software**. The plugin adds three rows:
 
 - **Driving Model** — shows the active driving model; tap **SELECT** to see
@@ -38,11 +36,13 @@ Everything lives in **Settings → Software**. The plugin adds three rows:
   driven on your openpilot version and aren't installed yet, and lets you
   download one. The list ships with the plugin, so it changes with plugin
   updates. The row shows status (`checking…`, `N available`, `downloading`,
-  `download complete`, `up to date`).
+  `download complete`, `up to date`). catpilot 1.0 currently has no extra tested
+  models, so CHECK reports *up to date*.
 
 When you activate a model, the plugin stages it and asks you to **Reboot** —
 the swap only takes effect after the reboot. If you cancel the reboot prompt,
-it puts the previous model back, so nothing changes until you actually reboot.
+it puts the previous model back, unless that model is untested on this version;
+then the new one stays and loads at the next reboot.
 
 ## Things to know
 
@@ -62,15 +62,16 @@ it puts the previous model back, so nothing changes until you actually reboot.
 - **"active file differs, re-activate."** If the Software row shows this after
   the model name, the model file openpilot will actually load is not the one you
   selected (an update or a git reset put another file back). Select the model and
-  tap **Activate** again, then reboot.
+  tap **Activate** again, then reboot. This works only for a model tested on this
+  version.
 - **After a catpilot update, the model your release ships is what runs.** An
   update puts the release's own model file back. If the panel cannot check the
   model you had selected against that file (a model saved on 0.11.1, for
   example), it shows the release's model after the first boot. A model it can
-  check shows *active file differs, re-activate* instead: activate it again and
-  reboot to bring it back. A model that has not been tested on the new version
-  is flagged *untested*, and the panel offers to switch you to the release's
-  model.
+  check shows *active file differs, re-activate*: the release's model is running.
+  If your model is tested on the new version, activate it again and reboot. If it
+  is also flagged *untested* (POP on 1.0, for example) it cannot be activated;
+  tap **SELECT** and accept the switch to the release's model.
 
 ## Turning it on and off
 

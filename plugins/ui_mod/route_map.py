@@ -6,8 +6,8 @@ thread loads them as raylib textures and draws a GPS trace polyline on top.
 (CARTO's dark basemap, used before, now answers keyless requests with an
 "API KEY REQUIRED" tile.)
 
-Map is centered on the route endpoint at a zoom level that fills the render
-rect completely — no black borders.
+Map is centered on the midpoint of the trace's bounding box, at the highest zoom
+level that fits the whole trace.
 """
 import io
 import math

@@ -27,6 +27,7 @@ class ExitRig(Rig):
     mw._read_rhd_param = lambda: rhd
     mw._osm_default_resolved, mw._osm_tiles_written = True, True
     mw.country, mw.country_detected = country, True
+    mw._mode_chosen = True   # speedlimitd mode, as if the driver had tapped it: abroad a drive starts in manual
     mw.lane_count_stable = lanes
     self.gps = NS(flags=1, latitude=31.3, longitude=121.6, bearingDeg=90.0)
     self.cs.gasPressed = False

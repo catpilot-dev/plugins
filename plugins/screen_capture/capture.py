@@ -9,7 +9,7 @@ Offroad: saves PNG screenshot to /data/media/screenshots/ (GUI documentation).
          encoded and written on a background thread.
 Onroad:  triggers the UI's own Bookmark action (→ userBookmark in rlog). No
          frame read, no disk write, and no publisher of its own — a tap
-         costs one msgq publish, so it can never stall the driving UI. COD's
+         costs two msgq publishes, so it can never stall the driving UI. COD's
          background screenshot worker later renders the exact HUD frame
          offline with full fidelity and drops it into
          /data/media/screenshots/ where bookmark rows pick it up.

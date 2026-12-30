@@ -420,12 +420,13 @@ def _make_cc():
 
 
 class TestCruiseBurstCounter:
-  """DCC accepts a 0x194 frame only if its counter is a forward step —
-  (counter - accepted) mod 15 in [1, 7]. Anything else is dropped as stale,
-  and a persistent rollback is what stores 5ECE.
+  """The 0x194 stream DCC ends up with must step by exactly +1. DCC suppresses
+  SZL's frame by timing (ours lands a few ms ahead of it), not by comparing
+  counters, and a stream that keeps breaking +1 is what stores 5ECE. DESIGN.md:
+  "How DCC accepts 0x194".
 
-  During a burst we deliberately outrun SZL so DCC follows our sequence. The
-  hazard is the handoff back: once we fall silent long enough for SZL's idle
+  During a burst our own sequence runs ahead of SZL's. The hazard is the
+  handoff back: once we fall silent long enough for SZL's idle
   frame to be accepted, DCC's accepted counter is SZL's again, and resuming on
   our own stale sequence is a rollback.
 
@@ -855,9 +856,9 @@ class TestSetpointBias:
     assert not cc.setpoint_commanding, "hold band survived the end of the episode"
 
   def test_restore_uses_the_same_deadzone_as_braking(self):
-    """One deadzone gates both directions. It was briefly asymmetric (1 down,
-    3 up); 3 both ways measured better on route 459 and is one constant, so
-    there is no separate restore threshold to drift out of step."""
+    """SETPOINT_DEADZONE opens a braking episode and gates every restore; only
+    an episode under way uses the narrower SETPOINT_HOLD_DEADZONE. There is no
+    separate restore threshold to drift out of step."""
     import bmw.carcontroller as mod
     assert not hasattr(mod, 'RESTORE_DEADZONE'), "restore threshold split off again"
     # 2 km/h low: inside the deadzone, leave it alone
@@ -1477,6 +1478,11 @@ class TestSetpointDebtLedger:
   live signal to reconcile against — the only safe rule is to repay exactly
   what we took, and to drop the claim entirely once the driver touches the
   stalk.
+
+  On the car DCC only comes back through a stalk press, which drops the claim,
+  so the repay branch is a fallback for DCC being on without openpilot and
+  without a stalk press. Normally the restore branch raises the setpoint once
+  openpilot re-engages. DESIGN.md: "The debt ledger".
   """
 
   SZL_TICK = 0.2
@@ -1605,9 +1611,8 @@ class TestSetpointDebtLedger:
     """An openpilot disengage raises cruise_cancel, and that must win: the
     repay is never allowed to hold the bus while a cancel is outstanding.
 
-    This is also why the repay only ever lands after a standby round-trip —
-    disengaging always cancels first, so the debt waits for the driver to
-    bring DCC back (see test_debt_survives_dcc_standby)."""
+    Disengaging always cancels first, so DCC goes to standby before any repay
+    (see test_debt_survives_dcc_standby)."""
     cc, _ = self._cc()
     self._phases(cc, [(1.0, {}), (1.5, {'accel': -0.8})])
     assert cc.setpoint_debt > 0
@@ -1639,8 +1644,9 @@ class TestSetpointDebtLedger:
     assert cc.setpoint_debt == 0.0
 
   def test_debt_survives_dcc_standby(self):
-    """A brake takes DCC to standby but the setpoint memory — and the debt —
-    outlive it, so the repay lands when the driver brings DCC back."""
+    """Standby alone keeps the setpoint memory and the debt, so the fallback
+    repay runs if DCC is on again without a stalk press. (On the car it takes a
+    stalk press, which drops the claim: test_driver_on_the_stalk_cancels_the_claim.)"""
     cc, _ = self._cc()
     self._phases(cc, [(1.0, {}), (1.5, {'accel': -0.8})])
     owed = cc.setpoint_debt
@@ -1716,9 +1722,10 @@ class TestSetpointDebtLedger:
   def test_blind_window_overshoot_is_bounded(self):
     """The hazard the 5 Hz observation rate creates. We command blind for up to
     200 ms, so whatever the command commits in that window lands before any of
-    it is visible. minus5 at HOLD committed ~27 km/h — 2.6 m/s² of braking
-    nobody asked for — which is the main reason it is parked. minus1 commits
-    under 1 km/h over the same window, so the bound here is tight.
+    it is visible. minus5 at HOLD cadence committed ~27 km/h — 2.6 m/s² of
+    braking nobody asked for — so it is released after one or two frames and its
+    landing is checked against the target. minus1 commits about 1 km/h over the
+    same window, so the bound here is tight.
     SETPOINT_BIAS_MAX does not help with this: it caps the target, not the
     overshoot past it.
 
@@ -1739,7 +1746,7 @@ class TestSetpointDebtLedger:
 
 class TestLateralTiming:
   """steerActuatorDelay is the only input to lagd's initial_lag, which this car
-  never moves off (lagd does not converge here): lateralDelay = SAD + 0.2. Routes
+  has not moved off so far (lagd has not converged): lateralDelay = SAD + 0.2. Routes
   4d4/4d5 measured target -> yaw 0.90-1.0 s on straights, but that is mostly
   rack stiction on small corrections, not a pure delay: SAD 0.7 (route 4d9)
   made the model's own corrections overshoot - sway-band oscillation ~2x with

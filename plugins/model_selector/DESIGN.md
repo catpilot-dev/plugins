@@ -1,11 +1,11 @@
 # Model Selector — Design & Implementation
 
 A hook plugin that manages multiple openpilot **driving** and **driver-monitoring
-(DM)** models on the device: it discovers them from the commaai/openpilot GitHub
-history, downloads the portable ONNX weights, stores them under `/data/models/`,
-and swaps which one openpilot loads. It also caches the device-specific compiled
-model so re-selecting a model is instant. It has no runtime control loop — it is
-tooling plus a Software-panel UI.
+(DM)** models on the device: it offers the models in a curated catalog
+(`compatible_models.json`), downloads their portable ONNX weights, stores them
+under `/data/models/`, and swaps which one openpilot loads. It also caches the
+device-specific compiled model so re-selecting a model is instant. It has no
+runtime control loop — it is tooling plus a Software-panel UI.
 
 ## Two model types
 
@@ -33,11 +33,11 @@ Models are openpilot's own model files, pulled at a specific **GitHub commit**:
   registry entry with `upstream_reverted: "<sha>"`; it is never dropped — see
   Upstream reverts below). A single model can also be added directly from a merged PR
   (`add-from-pr <n>`) — note it records the PR **head** commit, because the LFS
-  objects live there, not on the merge commit. `update-registry`, `add-from-pr`,
-  and `list` are **maintainer-only CLI** now: they build the pool of candidates a
-  maintainer can review, but nothing about the UI reads the registry directly —
-  the UI, and every gate, read `compatible_models.json` through `catalog.py`
-  instead (see Compatibility gating below).
+  objects live there, not on the merge commit. `add-from-pr`, `add-model` and
+  `list` are maintainer CLI; `update-registry` is also run by Connect-on-Device at
+  every check. They build the pool of candidates a maintainer can review; nothing
+  in the panel reads the registry. The UI, and every gate, read
+  `compatible_models.json` through `catalog.py` (see Compatibility gating below).
 - **Download** fetches each ONNX from
   `raw.githubusercontent.com/commaai/openpilot/<commit>/openpilot/selfdrive/modeld/models/<file>`,
   and on a 404 from the pre-nesting path `…/<commit>/selfdrive/modeld/models/<file>`
@@ -74,7 +74,8 @@ Models are openpilot's own model files, pulled at a specific **GitHub commit**:
     └── <model_id>/
         ├── model_info.json
         ├── dmonitoring_model.onnx
-        └── dmonitoring_model_tinygrad.pkl
+        ├── dmonitoring_model_tinygrad.pkl
+        └── .tinygrad_commit
 ```
 
 The **live/active** copies openpilot actually loads live in
@@ -104,9 +105,9 @@ The swap **returns `requires_reboot: True`** and does not restart anything.
 Nothing changes until openpilot reloads modeld — i.e. **a reboot**. In the UI,
 activating a model raises a "Model swapped. Reboot to activate." dialog whose
 **Reboot** sets the `DoReboot` param; **Cancel** swaps the previous model back
-in immediately (so a canceled activation is a no-op). `swap_model` itself
-refuses any model the catalog has not verified for the running openpilot
-version (unless unlocked) — see Compatibility gating below.
+in (refused, so the new model stays, when the previous one is untested).
+`swap_model` itself refuses any model the catalog has not verified for the running
+openpilot version (unless unlocked) — see Compatibility gating below.
 
 ## ONNX + PKL caching
 
@@ -165,8 +166,9 @@ Scripts are located under `PLUGINS_RUNTIME_DIR/model_selector/` at runtime
 
 A model may be downloaded or activated only if `compatible_models.json` — the
 curated catalog shipped at the plugin root — records that it passed a test drive
-on the openpilot version this device runs. `catalog.py` owns that policy; the
-date heuristics it replaced (`MIN_MODEL_DATE`, the revert-name filter) are gone.
+on the openpilot version this device runs. `catalog.py` owns that policy. Date
+rules remain only for maintainer registry entries (`_MODEL_COMMIT_FLOOR`,
+`check_model_compatibility`); catalog entries skip them.
 
 - **Catalog** — `compatible_models.json`, at the plugin root so every deploy
   overwrites it. `data/` is preserved across reinstalls and would freeze a
@@ -221,11 +223,9 @@ The converted ONNX is a GitHub release asset (`models-0.11.2` on
 catpilot-dev/plugins), and the entry's `url`, `sha256` and `size` pin exactly
 those bytes: the catalog, not the release page, is the trust root. The asset
 name is stable, so the URL is known before publishing. Entries ship with
-`verified_on: []` until a test drive on that version. POP passed its 0.11.2 test drive
-(routes 517–534, 2026-11-04..09); its state on the current version is the entry's
-`verified_on` and `notes`. The
-release asset must be published before the catalog that lists it ships, or a
-download on a fresh install fails.
+`verified_on: []` until a test drive on that version; POP has none on 1.0, so it
+is not offered there. The release asset must be published before the catalog that
+lists it ships, or a download on a fresh install fails.
 
 ### Active-file drift
 
@@ -236,8 +236,9 @@ expected hash (`active_file_matches`) for each type and writes the result to
 `/data/models/.drift` (atomically, and only when it changes, `write_drift`). The
 Software panel runs in another process and only reads that file (`read_drift`);
 a missing or malformed file means no drift. When a type has drifted, the row
-appends ` — active file differs, re-activate`; Activate stays enabled for the
-active model while it has drifted, and activating it again restores it.
+appends ` — active file differs, re-activate`. Activate stays enabled for the
+active model while it has drifted, if it is tested on this version, and
+activating it again restores it.
 
 ### Unlock is CLI-only
 
@@ -268,13 +269,8 @@ It reads the commits API once per ONNX file this fork loads
 than for the whole models directory, then keeps only commits that **added or
 modified** one of them. Watching the directory reported every refactor, path
 move and foreign-interface model as an installable candidate; a removal or
-rename touches the path without changing a model this fork can load. Upstream
-replaced `driving_vision`/`driving_policy` with the single
-`driving_supercombo.onnx` in 0.11.2, so only commits from that point count. The
-watcher goes live for driving models with this file: until upstream commits a new
-supercombo after the release default, it reports nothing, which is the truthful
-answer rather than a fault. The file that changed also decides the
-model type, which is evidence; the commit message was a guess. It reconciles against
+rename touches the path without changing a model this fork can load. The file that
+changed also decides the model type. It reconciles against
 `compatible_models.json` and against existing GitHub issues, and files a
 `model-candidate` issue per new model (and `model-revert` for a revert of
 something already reported or catalogued). Dedup state is the issues themselves,
@@ -329,12 +325,16 @@ Settings → Plugins toggle. The moving parts are file locations:
   hook.
 - `tests/test_model_swapper.py` — covers `ModelType`, `MODEL_CONFIGS`,
   `list_models` (empty / with-info / hidden-dir skip / date sort),
-  `resolve_model_id`, and `swap_model` validation (missing model, missing ONNX).
+  `resolve_model_id`, `swap_model` validation (missing model, missing ONNX), the
+  catalog gate, stock import, drift and the PKL cache's tinygrad key.
 - `tests/test_catalog.py` — covers version parsing/fallback, fail-closed
   behavior on a missing or corrupt catalog, `verified_entries`/`is_verified`
   version matching, `baseline_entry`, the unlock marker, and
   `validate_catalog`'s checks (duplicate ids, missing baseline, required
   fields per entry type).
+- `tests/test_model_download.py` — covers downloads, the gate, registry updates
+  and the LFS order.
+- `tests/test_catalog_label.py` — catalog names win over `model_info.json`.
 
 ## Notes / rough edges
 

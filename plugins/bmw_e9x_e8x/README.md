@@ -7,12 +7,6 @@ Built on the community port by **dzid** and the
 which worked out the StepperServoCAN steering actuator and the cruise-stalk
 emulation this plugin drives.
 
-<img src="../../docs/bmw_e9x_onroad.jpg" width="49%" alt="Driving an E90 with the BMW emblem on the driving screen (older screenshot)" /> <img src="../../docs/driving_panel.png" width="49%" alt="Settings → Driving with the BMW emblem and detected model (older screenshot)" />
-
-*Older screenshots. The block at the bottom right of the driving screen now
-shows coolant temperature and fuel consumption, and some of the rows in the
-Driving panel picture no longer exist.*
-
 ## Hardware retrofit
 
 The car needs CAN bus wiring and an external steering actuator based on
@@ -48,8 +42,8 @@ actuator are detected from the messages on the CAN bus.
 
 | Platform | Cars it covers |
 |---|---|
-| BMW E8x | 1-Series coupe / convertible (E82 / E88), 2004–13 |
-| BMW E9x | 3-Series sedan / wagon / coupe / convertible (E90 / E91 / E92 / E93), 2005–11 |
+| BMW E8x | 1-Series coupe / convertible (E82 / E88), 2007–13 |
+| BMW E9x | 3-Series sedan / wagon / coupe / convertible (E90 / E91 / E92 / E93), 2004–13 |
 
 ## Settings
 
@@ -123,9 +117,10 @@ limit as soon as you engage, which replaces both:
 
 - **Cruise Speed Memory** — re-engaging cruise within a drive restores the
   set-speed ceiling you last dialed in, instead of resetting to openpilot's
-  default (your current speed, at least 40 km/h).
+  **Initial Max Speed** (Settings → Toggles).
 - **100 km/h initial set speed** — the first engagement of a drive starts the
-  ceiling at 100 km/h, or your current speed if higher.
+  ceiling at 100 km/h, or higher if your current speed or Initial Max Speed is
+  higher. An Initial Max Speed below 100 has no effect on this car.
 
 ## Status and limits
 
@@ -141,9 +136,8 @@ This is a community port of an unsupported car. Treat it accordingly.
   time.
 - **No cruise below 30 km/h**, per the car; steering-only mode covers it
   (see above).
-- **openpilot 0.11.2 and later, including 1.0, need the updated panda
-  firmware.** A panda flashed for 0.11.1 doesn't enter BMW safety there and
-  nothing engages. Flash the dual-ordinal image first
+- **The panda needs the current BMW firmware.** A panda with an older BMW image
+  doesn't enter BMW safety and nothing engages. Flash the current image first
   ([DESIGN.md](DESIGN.md), Panda safety).
 
 ## More

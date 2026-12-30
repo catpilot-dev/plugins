@@ -206,11 +206,22 @@ def personality_rings():
 
   out = {'not_received': frame(), 'emblem_loaded': brand_emblem._texture is not None}
   ui_state.sm.update_msgs(0.0, [])   # received_since_started counts from the frame after the start
+
+  def receive(personality, enabled=True, cruise=True):
+    sd, cs = messaging.new_message('selfdriveState'), messaging.new_message('carState')
+    sd.selfdriveState.personality, sd.selfdriveState.enabled = personality, enabled
+    cs.carState.cruiseState.enabled = cruise
+    ui_state.sm.update_msgs(0.0, [sd.as_reader(), cs.as_reader()])
+
+  started, ui_state.started = ui_state.started, True   # engaged needs it
   for name in log.LongitudinalPersonality.schema.enumerants:
-    msg = messaging.new_message('selfdriveState')
-    msg.selfdriveState.personality = name
-    ui_state.sm.update_msgs(0.0, [msg.as_reader()])
+    receive(name)
     out[name] = frame()
+  receive('standard', cruise=False)
+  out['lka_mode'] = frame()
+  receive('standard', enabled=False)
+  out['disengaged'] = frame()
+  ui_state.started = started
   rl.draw_ring = orig
   ui_state.CP = None
   return out

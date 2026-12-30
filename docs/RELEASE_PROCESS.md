@@ -4,117 +4,172 @@ Three repos, two cadences:
 
 | Repo | Cadence | Version scheme |
 |------|---------|----------------|
-| catpilot | **paced by upstream openpilot** — a release per upstream release, cut when our rebase on that version is done | `vX.Y.Z`, mirroring the upstream version |
-| plugins | bootstrap at each catpilot release, then **rolling** | bootstrap `vX.Y.Z`, rolling `YYYY.MM.DD` |
-| connect-on-device | bootstrap at each catpilot release, then **rolling** | bootstrap `vX.Y.Z`, rolling `YYYY.MM.DD` |
+| catpilot | **paced by upstream openpilot** — a release per upstream release, cut when our rebase on that version is done | `vX.Y` or `vX.Y.Z`, as upstream names it |
+| plugins | bootstrap at each catpilot release, then **rolling** | bootstrap `vX.Y[.Z]`, rolling `YYYY.MM.DD` |
+| connect-on-device (COD) | bootstrap at each catpilot release, then **rolling** | bootstrap `vX.Y[.Z]`, rolling `vX.Y[.Z]-YYYY.MM.DD` |
+
+A **channel** is the version name, for example `v1.0`. Channel names are
+compared whole, never by prefix: `v1.0` and `v1.0.1` are different channels.
 
 ## How versions reach devices
 
 - **catpilot**: `install.catpilot.dev` serves an installer for a release
-  branch (`/` → stable pointer, `/vX.Y.Z`, `/dev`). The catpilot repo only
-  moves at upstream pace; there are no rolling catpilot updates.
-- **plugins**: `first_boot_setup.sh` clones the plugins branch matching the
-  installed catpilot branch (`release-v0.11.2` ⇄ `release-v0.11.2`). From then on, plugind's
-  update checker fetches that same branch and shows that an update is waiting
-  (it installs only when the user taps UPDATE) — **the release branch is the
-  update channel**. A rolling release is simply a push to the channel branch, tagged
-  with the date.
-- **COD**: always a **pre-built tarball** attached to a GitHub release —
-  COD requires a local build step, so devices never clone its repo. The
-  channel is encoded in the tag: bootstrap `vX.Y.Z`, rolling
-  `vX.Y.Z-YYYY.MM.DD`. First boot picks the newest release for the installed
-  channel (rolling first, then bootstrap, then latest as fallback) — so the
-  tarball only matters for **new installs**. Devices that already have COD
-  update themselves through COD's own self-update.
+  branch (`/` → stable pointer, `/vX.Y[.Z]`, `/dev`). openpilot's own updater
+  then follows that branch.
+- **First boot**: the release branch carries `payload/`, with the plugins, COD
+  and the Python wheels a comma three needs. `payload_install.sh` installs the
+  plugins and COD from it without network. It runs on every boot and does
+  something only when one of them is missing or on another channel, so moving a
+  device to another release through Target Branch works the same way.
+- **Without a payload** (`dev`), `first_boot_setup.sh` clones the plugins
+  branch with the name of the catpilot branch and downloads a COD release. On a
+  `release-*` branch it only fills what the payload did not install, and takes
+  only a COD release of its own channel.
+- **plugins updates**: plugind's update checker fetches the branch the plugins
+  checkout is on and shows that an update is waiting; it installs only when the
+  user taps UPDATE. **The release branch is the update channel**: a rolling
+  release is a push to it, tagged with the date.
+- **COD updates**: always a **pre-built tarball** attached to a GitHub release,
+  because COD needs a local build step. COD's self-update picks the highest
+  version of its own channel and never crosses to another one.
 
-## Branch & tag conventions
+A new install starts from the plugins and COD in the payload and gets later
+rolling releases through these two update checks.
 
-- `dev` — development, both repos. Served as the `/dev` installer channel;
-  a device installed from `/dev` tracks `dev` for plugins updates too.
-- `release-vX.Y.Z` — one channel **branch** per catpilot release, in catpilot
-  and plugins. In catpilot it is frozen at release (fixes only in extremis);
-  in plugins it **moves**, carrying rolling releases until the next channel
-  opens. The `release-` prefix is not cosmetic: a git tag outranks a branch of
-  the same name in ref resolution, so a bare `vX.Y.Z` branch would be shadowed
-  by its own tag. Users still type `/v0.11.1` — the installer Worker adds the
-  prefix, and `first_boot_setup.sh` strips it back off to get the channel.
-- `vX.Y.Z` **tags** — the release point, in all three repos, and what the
-  GitHub Releases pages hang off. ⚠ In catpilot this name also exists as an
-  upstream commaai tag at a different commit; our tag is pushed to origin
-  without creating a local one, so the local upstream reference survives for
-  rebase work. Expect `git fetch` to report it as "would clobber existing tag"
-  — that rejection is protecting the upstream tag and is safe to ignore.
+## Branches and tags
+
+- `dev` — development, catpilot and plugins. Served as the `/dev` installer
+  channel; a device installed from `/dev` tracks `dev` for plugins updates too.
+- `release-vX.Y[.Z]` — one channel **branch** per release, in catpilot and
+  plugins. In catpilot it holds **generated commits** (below) and changes after
+  the release only when it must; in plugins it holds source commits and **moves**,
+  carrying rolling releases until the next channel opens. The `release-` prefix
+  is needed: a git tag outranks a branch of the same name in ref resolution, so a
+  bare `vX.Y` branch would be shadowed by its own tag. Users still type `/v1.0`;
+  the installer Worker adds the prefix.
+- `main` — the source commit of the current release, catpilot and plugins.
+- `vX.Y[.Z]` **tags** — the release point, in all three repos, and what the
+  GitHub Releases pages hang off. Upstream has a catpilot tag of the same name on
+  another commit, so push ours without creating a local one:
+  `git push origin <sha>:refs/tags/v1.0`. The local upstream tag stays for rebase
+  work. `git fetch` may then report "would clobber existing tag"; that protects
+  the upstream tag and is safe to ignore.
 - `YYYY.MM.DD` tags — mark each rolling release on the plugins channel branch.
   Devices follow the branch; these are bookkeeping.
 
-## Cutting a major release (upstream vX.Y.Z ships)
+**Never force-push a `release-*` branch.** Devices follow it.
 
-1. Rebase catpilot on the upstream tag; verify on-car.
-2. Push catpilot branch `release-vX.Y.Z`; bump `OPENPILOT_VERSION` in
-   `openpilot/selfdrive/plugins/manifest.py` as part of the rebase.
-3. Push plugins branch `release-vX.Y.Z` (from dev, hook-contract-matched to
-   the new base); set every `plugin.json` version to `X.Y.Z` and
-   its `min_openpilot` / `max_openpilot` to the new base (a plugin outside that
-   range does not load). Carry
-   `.github/workflows/` onto it (identical to dev's copies) and make it the
-   repository's **default branch** on GitHub: `schedule` triggers fire only from
-   the default branch, so the upstream watches silently stop otherwise.
-4. Cut COD GitHub release `vX.Y.Z` with a `cod-vX.Y.Z.tar.gz` asset.
-5. Move the installer stable pointer: write `release-vX.Y.Z` into
-   `infra/installer/assets/stable`, then `wrangler deploy`. Give it a minute:
-   edges serve the old pointer briefly, so never delete the previous branch
-   until the root path returns the new one consistently.
-6. Tag `vX.Y.Z` in all three repos and create the GitHub Releases; fast-forward
-   `main` in catpilot and plugins to the same point (`main` == `dev` ==
-   `release-vX.Y.Z` at a release).
-7. The previous channel branch stops receiving rolling updates.
+## The generated catpilot commit
+
+The installers and updaters on devices do not fetch Git LFS files, and a first
+boot may have no network. So the catpilot release branch is not the source
+branch: `tools/release/build_release.py` (catpilot repo) makes one commit from a
+source commit, a plugins commit and a COD tarball. LFS files become ordinary
+files, the `big_*` models and the LFS routing files are left out, and `payload/`
+is added. What it holds, and what the builder refuses, is in catpilot's
+[DESIGN.md](https://github.com/catpilot-dev/catpilot/blob/main/DESIGN.md),
+"Release branches".
+
+```bash
+tools/release/build_release.py --plugins <plugins repo> --plugins-commit <rev> \
+    --cod <cod-vX.Y.tar.gz> --channel vX.Y --out <scratch repo> \
+    [--previous <published release commit>]
+```
+
+- It pushes nothing. The commit is left on `release-vX.Y` in the `--out` repo,
+  with a sha256 report next to it.
+- The generated commit is a **leaf**: `main` and `dev` only ever get source
+  commits. Never merge it back.
+- The first release of a channel is a root commit without a parent, as comma's
+  own release branches are: a device coming from another release downloads the
+  new tree, not the source history. Its message and `payload/manifest.json` name
+  the source commit. Every later one on the same channel is built with
+  `--previous <published release commit>` and stacks on it, so the branch only
+  moves forward.
+
+## Cutting a release
+
+**Prepare**
+
+1. Rebase catpilot on the upstream tag. Set `OPENPILOT_VERSION` in
+   `openpilot/selfdrive/plugins/manifest.py` to the new version.
+2. plugins: set every `plugin.json` `version` to the release (`1.0.0` for `v1.0`)
+   and its `min_openpilot` / `max_openpilot` to the new base (`1.0.0` /
+   `1.0.99`); a plugin outside that range does not load. `.github/workflows/`
+   must be identical to `dev`'s copies.
+3. COD: set `VERSION` to `X.Y[.Z]` and build `cod-vX.Y[.Z].tar.gz` with
+   `./make_release.sh`.
+4. Run the tests of all three repos, then build the generated commit.
+
+**Test the build**
+
+5. Rehearse on a device with nothing published: an update from the previous
+   release and a fresh install (catpilot's directories moved aside, nothing
+   erased), both with the network off at first boot. Then drive on it. A real
+   factory reset is a separate test; if it was not done, the notes say so.
+6. **What is published must be the build that was tested.** Record the shas of the
+   plugins commit, the COD tarball and the generated commit. Any change after the
+   rehearsal means a new build and the tests again.
+
+**Publish**, in this order, reading the live state back after each step
+
+7. COD: GitHub release `vX.Y[.Z]` with the `cod-vX.Y[.Z].tar.gz` asset.
+8. plugins: branch `release-vX.Y[.Z]` and tag.
+9. catpilot: the generated commit as branch `release-vX.Y[.Z]`, and the tag on
+   the same commit. It goes last because devices see the branch at once, and its
+   plugins and COD updates must already exist.
+10. Install once on a device from `install.catpilot.dev/vX.Y[.Z]`. New users
+    still get the previous release at this point.
+11. Only if that passes:
+    - installer: write `release-vX.Y[.Z]` into `infra/installer/assets/stable`
+      and `wrangler deploy` ([installer README](../infra/installer/README.md)).
+      Edges serve the old pointer briefly.
+    - GitHub default branches: the new channel branch in catpilot and plugins. In
+      plugins this matters: `schedule` triggers fire only from the default branch,
+      so the upstream watches silently stop otherwise.
+    - `main` in catpilot and plugins to the **source** commits. After a rebase
+      catpilot's `main` needs a forced update; the old line stays on the previous
+      release branch and tag.
+    - the GitHub Releases pages.
+12. The previous channel stops receiving rolling updates; its branches stay.
+
+Moving `dev` to the new base is a separate, later step: a device on `/dev` takes
+it at its next reboot.
+
+**Going back** to v0.11.2 from v1.0 through Target Branch is not supported:
+v0.11.2's launcher does not know the payload and would run the new plugins on the
+old tree. For new installs, set the installer pointer back.
 
 ## Cutting a rolling release (plugins / COD)
 
 1. Land and field-verify the work on `dev`.
-2. Merge (or cherry-pick) onto the current channel branch `release-vX.Y.Z`.
-3. Bump `plugin.json` `version` to `YYYY.MM.DD` — **only for plugins that
+2. Merge (or cherry-pick) onto the current channel branch `release-vX.Y[.Z]`.
+3. Set `plugin.json` `version` to `YYYY.MM.DD` — **only for plugins that
    changed**. The version field feeds the schema-rebuild hash and the UI, so
    it should reflect when that plugin last changed.
 4. Tag `YYYY.MM.DD`, push branch + tag. Devices on that channel pick it up
    through the normal update flow (offroad, `.needs_restart`).
-5. For COD: build locally, then publish a GitHub release tagged
-   `vX.Y.Z-YYYY.MM.DD` (channel prefix + date) with the `cod-*.tar.gz` asset.
+5. For COD: `./make_release.sh --rolling`, then publish a GitHub release tagged
+   `vX.Y[.Z]-YYYY.MM.DD` with the `cod-*.tar.gz` asset. A build from the bootstrap
+   form would carry the wrong version.
+
+A rollback is a revert commit pushed to the channel branch. The runbook of the
+2026.12.13 release is an example:
+[rollback-runbook.md](releases/2026.12.13/rollback-runbook.md).
 
 ## What may ride a rolling release
 
-Only changes that work against the **frozen catpilot base** of the current
-channel — plugin fixes, tuning, new plugins using existing hooks, COD
-features. Anything that needs a new hook call site or other catpilot-repo
-change waits for the next major release. The architecture enforces this:
-plugins can only reach hooks that exist in the installed base.
+Only changes that work against the **catpilot base** of the current channel:
+plugin fixes, tuning, new plugins using existing hooks, COD features. Anything
+that needs a new hook call site or another catpilot change waits for the next
+release, because plugins can only reach hooks that exist in the installed base.
 
-### Exception: catpilot rolling update 2026.12.13
+If catpilot's channel branch must change anyway:
 
-The user chose to move catpilot's `release-v0.11.2` forward (a fast-forward of
-nine commits from `dev`: two new hook call sites, `selfdrived.not_running_filter`
-and `planner.e2e_accel`, plus framework cleanup and two upstream ports) together
-with plugins and COD `2026.12.13`. This is an explicit exception to the rule
-above, not a new cadence. What it took:
-
-- Ship order COD -> plugins -> catpilot, so one COD click never brings the new
-  speedlimitd without the tile manager.
-- Every update-path state was checked: catpilot is applied by openpilot's
-  updater at the next reboot without a click, plugins and COD only on a click.
-- A device dry run on the C3 (old heads -> new plugins -> revert -> real
-  `updated` swap -> COD click) and a rollback runbook
-  (`docs/releases/2026.12.13/rollback-runbook.md`): revert catpilot first, then
-  plugins; never force-push a channel branch.
-- The `updated` swap resets tracked files, so a Model Selector user's driving
-  model returns to the shipped one; the release notes must say so.
-
-## Open items
-
-- ~~catpilot's GitHub default branch (`main`) still shows the pre-0.11 lineage~~
-  — done 2026-08-10: `main` was moved to the release line (the old line is
-  archived as `legacy-0.10.x`), and both repos' GitHub default branch is the
-  current channel branch.
-- ~~COD self-update should respect the channel~~ — done (COD `2bf0348`):
-  the checker lists releases and picks the newest tag on the device's own
-  channel (`vX.Y.Z` / `vX.Y.Z-YYYY.MM.DD` sharing VERSION's `X.Y.Z` prefix);
-  no release on the channel means no update, never a cross-channel fallback.
+- Change the source, build a new generated commit with `--previous`, and test it
+  like a release. A rollback is made the same way, from the reverted source.
+- Publish in the same order: COD, plugins, catpilot.
+- openpilot's updater applies catpilot at the next reboot without a click, while
+  plugins and COD change only on a click. Check every mix of old and new.
+- The update resets tracked files, so a Model Selector user's driving model
+  returns to the shipped one; the release notes must say so.

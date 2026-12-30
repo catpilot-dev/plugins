@@ -8,7 +8,7 @@ very different costs**, chosen by driving state:
 | State | On tap | Cost on the UI thread |
 |---|---|---|
 | Offroad | copy the CPU-rendered frame → PNG → `/data/media/screenshots/` | one ~6 MB memcpy on the render thread; encode and write on a daemon thread |
-| Onroad | trigger the UI's own Bookmark action — nothing else | one msgq publish (~µs) |
+| Onroad | trigger the UI's own Bookmark action — nothing else | two msgq publishes (~µs) |
 
 Onroad, the plugin deliberately does **not** produce the image. It only marks
 the moment; Connect-on-Device's background screenshot worker reconstructs the
@@ -17,18 +17,13 @@ form a cross-repo contract described below.
 
 ## Why the onroad path only bookmarks
 
-Through v0.11.x the UI rendered on the GPU, and a capture needed a synchronous
-`glReadPixels` (`rl.load_image_from_texture`): a full GPU pipeline flush and a
-~9 MB copy on the render thread, which stalled the driving UI on every tap.
-The onroad path therefore became bookmark-only, and that decision stands on
-openpilot 1.0 even though the cost changed: the UI now renders on the CPU
-(`raylib_nb`), so the frame is simply a numpy view in memory
+The UI renders on the CPU (`raylib_nb`), so the frame is a numpy view in memory
 (`gui_app.screen_frame()`, an `(h, w, 4)` uint8 RGBA view, rows bottom-up,
-overwritten by the next frame). Copying it is a memcpy, not a pipeline stall,
-but PNG encoding and a disk write while driving still compete with the driving
-UI for the same CPU cores, so onroad the plugin only marks the moment. The
-reconstruction by COD is also *better* than a live grab: frame-exact, never
-mid-composite, rendered at leisure with every plugin overlay.
+overwritten by the next frame). Copying it is a memcpy, but PNG encoding and a
+disk write while driving compete with the driving UI for the same CPU cores, so
+onroad the plugin only marks the moment. The reconstruction by COD is also
+*better* than a live grab: frame-exact, never mid-composite, rendered at leisure
+with every plugin overlay.
 
 Offroad the car is parked, so the plugin copies the frame (flipped to top-first,
 alpha dropped) on the tap frame and hands it to a daemon thread
@@ -39,7 +34,7 @@ library) and moves it into place atomically.
 
 | Hook | Role |
 |---|---|
-| `ui.pre_end_drawing` (priority 0) | Polls `gui_app.mouse_events` for a tap inside the 200×80 zone, applies the 1 s cooldown, sets `_capture_pending` and, offroad, **copies the frame first**, then draws the icon and flash. The CPU renderer has one framebuffer (no separate render texture any more), so anything drawn before the copy would be in every screenshot; priority 0 makes this hook run before other plugins' overlays. |
+| `ui.pre_end_drawing` (priority 0) | Polls `gui_app.mouse_events` for a tap inside the 200×80 zone, applies the 1 s cooldown, sets `_capture_pending` and, offroad, **copies the frame first**, then draws the icon and flash. The CPU renderer has one framebuffer, so anything drawn before the copy would be in every screenshot; priority 0 makes this hook run before other plugins' overlays. |
 | `ui.post_end_drawing` | Consumes `_capture_pending` after the frame completes: onroad (`UIState().started`) → `_send_bookmark()`; offroad → `_save_png()` (hands the copied frame to the writer thread). |
 | `ui.render_overlay` | Registers the tap zone with `overlay_zones`, so an onroad tap doesn't also toggle the sidebar underneath. |
 | `device.health_check` | Always `"ok"` — the plugin holds no state that can go unhealthy. |
@@ -56,9 +51,9 @@ a second publisher in the same process silently, and the *first* publisher's
 next `send()` then raises `MultiplePublishersError` — which killed the UI on
 the next press of the stock Bookmark button. One publisher, one code path.
 
-From there the stock path takes over: feedbackd turns `bookmarkButton` into a
-`userBookmark` event in the drive's log. `userBookmark` has qlog decimation 1
-(`services.py`), so every tap is present in the small qlog — this is what
+From there the stock path takes over: the UI publishes both `bookmarkButton` and
+`userBookmark`, and the latter lands in the drive's log. `userBookmark` has qlog
+decimation 1 (`services.py`), so every tap is present in the small qlog — this is what
 makes cheap offline discovery possible.
 
 ## The COD handshake — onroad extraction
@@ -133,26 +128,11 @@ deleted before extraction loses its pending captures, by design.
   (`no_gps_time`) rather than a wrongly-dated one.
 - **Render failure** (missing fcamera, corrupt log) → retried up to 3 times,
   then marked `failed` in `hud_capture_state`; never retried forever.
-- **Route not yet enriched** (no `gps_time`) → skipped until the route list
-  has been viewed once, which fills it; picked up on a later cycle.
+- **Route not yet enriched** (no `create_time` / `start_lng`) → skipped until COD
+  has read the route's log, which happens offroad when the home screen or COD asks
+  for the drive statistics; picked up on a later cycle.
 - **Two taps in the same second** → same filename; second render overwrites
-  the first (the 1 s cooldown makes this rare; the live path had the same
-  property).
+  the first (the 1 s cooldown makes this rare).
 - **Stock bookmark handler missing** (UI internals changed) → the onroad tap
   is a silent no-op rather than a crash; `_send_bookmark()` returns False.
   Regression-tested in `tests/test_capture.py`.
-
-## History
-
-Until 2026-08-11 the onroad path published `bookmarkButton` from a PubMaster
-of its own. Because the UI already owns that publisher, the plugin's socket
-silently hijacked the queue and the stock Bookmark button's next send raised
-`MultiplePublishersError`, taking the UI process down: black screen for the
-few seconds the manager needed to restart it, and a TAKE CONTROL IMMEDIATELY
-/ System Lagging alert on a moving car (route `000003ef` seg 24, 09:58:41).
-The plugin now drives the stock action instead of publishing.
-
-Through v0.11.1 the plugin did the full GPU readback + PNG save onroad as
-well, sending the bookmark *in addition to* the file. The onroad readback
-stall motivated the split design above; the bookmark, which had been a
-convenience marker, became the entire onroad mechanism.

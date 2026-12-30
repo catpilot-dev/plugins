@@ -17,7 +17,7 @@ From `plugin.json`, all handlers in `hooks.py` unless noted:
 | `ui.main_extend` | `on_main_extend` | Makes **Driving** the default Settings panel; wires the home "plugins" affordance to open the Plugins panel. |
 | `ui.state_tick` | `on_state_tick` | Ticks the `DriveTracker` each UI frame; throttles target FPS (20 offroad, 60 onroad) on `started` transitions. |
 | `ui.state_subscriptions` | `on_state_subscriptions` | Appends `pluginBusLog` to the UI's cereal subscriptions. Nothing on the live UI reads it; Connect-on-Device's headless replay renderer (`render_clip_headless.py`) does, to feed the overlays from an rlog. |
-| `ui.render_overlay` (prio 40) | `on_render_overlay` | One callback per hook per plugin, so it runs both overlays: `brand_emblem.on_render_overlay` (white brand icon on a 30 % black circle, 192 px, top-right of the content rect at the old experimental-button spot: x = right - 30 - 192, y = top + 30; CarParams retried every 1 s until known, icon loaded once; plus the personality ring, below; priority 40 keeps it under c3_compat's SSD pill at 70, which shares the corner) and `road_info_overlay.on_render_overlay` (current road name / highway ref at the bottom of the onroad HUD). |
+| `ui.render_overlay` (prio 40) | `on_render_overlay` | One callback per hook per plugin, so it runs both overlays: `brand_emblem.on_render_overlay` (white brand icon on a 30 % black circle, 192 px, top-right of the content rect: x = right - 30 - 192, y = top + 30; CarParams retried every 1 s until known, icon loaded once; plus the personality ring, below; priority 40 keeps it under c3_compat's SSD pill at 70, which shares the corner) and `road_info_overlay.on_render_overlay` (current road name / highway ref at the bottom of the onroad HUD). |
 | `device.health_check` (prio 50) | `on_health_check` | Reports `{"ui_mod": {"status": "ok"}}`. |
 
 ## Panel-injection architecture
@@ -60,7 +60,7 @@ Precise signal first: speedlimitd's persisted `OsmTilesMissing` param
 (`'1'`/`'0'`, written live by the daemon's OSM tile queries). If that param
 has never been written (`''`), it falls back to a coarse offroad check —
 walking `/data/media/0/osm/offline_hw` for
-any file at all (the legacy pfeifer `offline/` dir no longer counts), treating an empty/missing tree as missing. The row (title
+any file at all, treating an empty/missing tree as missing. The row (title
 `⚠ Offline Map Tiles`, amber `TextAction` reading `Missing`) is only ever
 built while the toggle is on; it never appears when the toggle is off,
 regardless of tile state.
@@ -94,7 +94,7 @@ list. The BMW plugin (`bmw_e9x_e8x`) adds its BMW-specific rows this way, and
 speedlimitd its brand-independent "Curve Speed (speedlimitd)" toggle. This keeps car-specific UI in the
 car plugin while ui_mod controls placement and styling, so the Driving panel
 gains a vehicle section automatically for whatever car is detected, with no
-ui_mod change. `hooks.py` registers the Driving and Plugins panels.
+ui_mod change.
 
 ## Home screen widgets
 
@@ -113,12 +113,13 @@ ui_mod change. `hooks.py` registers the Driving and Plugins panels.
   drive's (both are stamped in the same `ui_state.update()`) and the drive is
   >= 1 km; otherwise the row keeps three cells. Any brand can write the file. Weekly stats are fetched from connect-on-device
   (COD): `GET http://localhost/v1.1/devices/{DongleId}/stats` on a background
-  thread, retried until it succeeds.
+  thread; a failed fetch is retried the next time the home screen is shown.
 - **`RouteMapWidget`** (left column, `route_map_widget.py`) — thin wrapper that
   renders the shared `RouteMapRenderer` if a trace is loaded, else a dark
   placeholder.
 - **Eco/update badge** — `on_home_extend` registers a counter that sums
-  `update_checker.get_update_status()`; the home screen shows a dot when > 0.
+  `update_checker.get_update_status()`; the home screen shows a green badge
+  with the count when > 0, and a tap on it opens the Plugins panel.
 
 ## Drive tracking (`drive_tracker.py`)
 
@@ -159,7 +160,7 @@ and the icon, in the gap the icon already leaves, so neither moves. No ring when
   come and go together, and a gas press keeps both;
 - no `selfdriveState` has been received this drive
   (`ui_state.received_since_started`): the capnp default is `aggressive` and would flash
-  yellow at each start. `sm.seen` stays true across drives and `sm.updated` flickers;
+  orange at each start. `sm.seen` stays true across drives and `sm.updated` flickers;
 - the car has no openpilot longitudinal control (`ui_state.has_longitudinal_control`):
   the personality does nothing there;
 - the value is unknown or anything raises: the emblem is drawn without it.
@@ -174,15 +175,15 @@ plugin bus, opening a `PluginSub` only when the
 disappears. Gated by ui_mod's own `RoadInfoOverlay` param (on only for `1`, as the toggle shows it);
 draws nothing when disabled or when the road has neither.
 
-**Font.** The UI's fonts cannot draw road names: Inter is loaded with ASCII
-only, and the Noto Sans CJK shipped with openpilot is a subset holding the 324
+**Font.** The UI's fonts cannot draw road names: Inter is loaded without
+Chinese characters, and the Noto Sans CJK shipped with openpilot is a subset holding the 324
 hanzi of the UI translations (it lacks 路). The AGNOS image carries the full
 Noto Sans SC at `/usr/share/fonts/NotoSansSC-Regular.otf` (27,527 hanzi; all
 11,209 Chinese road names in the 20 OSM tiles around Shanghai are covered), so
 the whole label, road number included, is drawn in that font:
 
 - `_label_font()` loads a font holding just the label's glyphs (`load_font_ex`
-  with its codepoints, rasterized at 96 px, mipmapped) and keeps the six most
+  with its codepoints, rasterized at 96 px, bilinear) and keeps the six most
   recent labels. A new label costs 3-4 ms on the comma three, once.
 - raylib sizes a font by line height, of which the em is 0.676 in Noto Sans SC
   and 0.826 in Inter; the label is drawn 1.2x larger so its glyphs have the
@@ -199,10 +200,8 @@ the whole label, road number included, is drawn in that font:
 
 `RouteMapRenderer` draws a static map of the last drive from **OpenStreetMap
 raster tiles, darkened** — the same source and look as COD's map. (CARTO's
-dark basemap, used before, now returns an "API KEY REQUIRED" tile to keyless
-requests. An offline vector basemap was
-tried and reverted — polylines were impractical on the C3; `offline_basemap.py`
-is gone, only stale `__pycache__`/test artifacts remain.)
+dark basemap needs an API key, and an offline vector basemap is impractical on
+the C3 because of its polyline count.)
 
 Web-Mercator math (`_lat_lng_to_tile_xy`, `_tiles_for_rect`) picks the zoom
 (clamped `MIN_ZOOM`..`MAX_ZOOM`) that fits the whole trace within
@@ -220,7 +219,7 @@ ends the old thread. Following OSM's tile usage
 policy, tiles are cached and reused: a cached tile is touched when used (never
 back in time, so an unsynced clock at boot cannot age it into a prune), and
 tiles unused for `TILE_MAX_AGE_DAYS` (30) are pruned, along with empty
-directories (which also removes the old `cartodb/` cache). On top it draws
+directories. On top it draws
 the trace polyline, green/red start/end markers, a small URL caption, and the
 required "(c) OpenStreetMap contributors" credit, top-right (the UI font has
 no "©").
@@ -237,8 +236,9 @@ no "©").
 
 ui_mod's **own** param is a file in its data dir
 (`PLUGINS_RUNTIME_DIR/ui_mod/data/`, read/written via `config.read_plugin_param`
-/ `write_plugin_param`). The Driving panel also read/writes params belonging to
-*other* plugins and a couple of stock openpilot params.
+/ `write_plugin_param`). The Driving panel also reads and writes params belonging
+to *other* plugins, writes the stock `LongitudinalPersonality`, and reads
+`LiveTorqueParameters` / `LiveDelay` when their live messages have not arrived.
 
 | Param | Owner / store | Meaning |
 |---|---|---|
@@ -263,7 +263,7 @@ ui_mod/
   drive_tracker.py     # DriveTracker — live drive-stats accumulator + COD POST
   route_map.py         # RouteMapRenderer — darkened OSM tiles + GPS trace
   route_map_widget.py  # RouteMapWidget — home left column wrapper
-  brand_emblem.py      # ui.render_overlay — brand icon in the top-right corner (old exp-button spot) + personality ring
+  brand_emblem.py      # ui.render_overlay — brand icon in the top-right corner + personality ring
   road_info_overlay.py # ui.render_overlay — road name/ref from speedlimitd
   tests/
 ```

@@ -3306,6 +3306,7 @@ class TestOsmBaseSelection:
     import time as _t
     mw.country_detected = True  # a GPS fix has landed: country is RESOLVED
     mw.country = 'us'          # non-CN: gate is the pre-2026-08-10 behaviour
+    mw._mode_chosen = True     # the driver tapped speedlimitd mode: abroad a drive starts in manual
     mw.osm_integration_enabled = True
     mw.last_osm_speed_kph = kph
     mw.last_osm_speed_t = _t.monotonic()
@@ -4140,7 +4141,7 @@ class _Clock:
     return self.t
 
 
-class TestMaxBlock:
+class _MaxBlockHelpers:
   def _mw(self, sld, monkeypatch, tmp_path, started=111, set_kph=100.0):
     import plugins.speedlimitd.speedlimitd as mod
     with patch.object(mod.messaging, 'SubMaster'):
@@ -4169,6 +4170,8 @@ class TestMaxBlock:
     mw.update()
     return mw._sl_pub.send.call_args[0][0]
 
+
+class TestMaxBlock(_MaxBlockHelpers):
   def test_publishes_max_fields(self, sld, monkeypatch, tmp_path):
     mw = self._mw(sld, monkeypatch, tmp_path)
     p = self._tick(mw)
@@ -4414,3 +4417,94 @@ class TestMaxBlock:
     assert p['maxKph'] == 0
     p = self._tick(mw, 4.0)        # never arrives: after the grace, default to speedlimitd
     assert p['mode'] == 'speedlimitd' and p['maxKph'] > 0
+
+
+class TestStartModeAbroad(_MaxBlockHelpers):
+  """Outside China there is no usable limit source (user decision 2026-12-30): a drive starts in manual mode."""
+  SHANGHAI, MUNICH, DENVER = (31.2, 121.5), (48.1, 11.6), (39.7, -105.0)
+
+  @pytest.fixture(autouse=True)
+  def _runtime(self, monkeypatch, tmp_path):
+    import config
+    monkeypatch.setattr(config, 'PLUGINS_RUNTIME_DIR', str(tmp_path))
+    self.country_file = tmp_path / 'speedlimitd' / 'data' / 'LastCountry'
+
+  def _saved(self, country):
+    self.country_file.parent.mkdir(parents=True, exist_ok=True)
+    self.country_file.write_text(country)
+
+  def _fix(self, mw, pos):
+    gps = SimpleNamespace(flags=1, latitude=pos[0], longitude=pos[1], bearingDeg=0.0, speed=0.0)
+    old = mw.sm.__getitem__.side_effect
+    mw.sm.__getitem__ = MagicMock(side_effect=lambda k: gps if k == 'gpsLocationExternal' else old(k))
+    mw.sm.updated['gpsLocationExternal'] = True
+
+  def _command(self, mw, mode):
+    mw._cmd_sub.push('speedlimit_mode_cmd_ui', {'action': 'set_mode', 'mode': mode})
+
+  @pytest.mark.parametrize('pos,country', [(MUNICH, 'de'), (DENVER, 'other')])
+  def test_first_fix_abroad_switches_to_manual_once(self, sld, monkeypatch, tmp_path, pos, country):
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    assert self._tick(mw)['mode'] == 'speedlimitd'       # country unknown, nothing saved: as before
+    self._fix(mw, pos)
+    p = self._tick(mw)
+    assert p['mode'] == 'manual' and p['maxSeq'] == 1    # seq: the card hook starts the set speed at vEgo
+    assert self.country_file.read_text() == country
+    self._command(mw, 'speedlimitd')                     # the driver turns it on: it stays on
+    assert self._tick(mw, 1.5)['mode'] == 'speedlimitd'
+    assert self._tick(mw, 5.0)['mode'] == 'speedlimitd'
+
+  def test_next_drive_abroad_starts_in_manual_without_a_fix(self, sld, monkeypatch, tmp_path):
+    self._saved('de')
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    p = self._tick(mw)
+    assert p['mode'] == 'manual' and p['maxKph'] == 0 and p['maxSeq'] == 0
+    self._fix(mw, self.MUNICH)
+    assert self._tick(mw)['maxSeq'] == 0                 # already manual: no second change
+
+  def test_fix_does_not_undo_the_drivers_choice(self, sld, monkeypatch, tmp_path):
+    self._saved('de')
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._tick(mw)
+    self._command(mw, 'speedlimitd')
+    assert self._tick(mw)['mode'] == 'speedlimitd'
+    self._fix(mw, self.MUNICH)
+    assert self._tick(mw, 1.5)['mode'] == 'speedlimitd'
+
+  def test_restart_abroad_keeps_the_drivers_speedlimitd(self, sld, monkeypatch, tmp_path):
+    self._saved('de')
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._tick(mw)
+    self._command(mw, 'speedlimitd')
+    self._tick(mw)
+    mw2 = self._mw(sld, monkeypatch, tmp_path)           # same session
+    assert self._tick(mw2)['mode'] == 'speedlimitd'
+    self._fix(mw2, self.MUNICH)
+    assert self._tick(mw2, 1.5)['mode'] == 'speedlimitd'
+
+  @pytest.mark.parametrize('saved', [None, 'cn'])
+  def test_china_is_unchanged(self, sld, monkeypatch, tmp_path, saved):
+    if saved:
+      self._saved(saved)
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    assert self._tick(mw)['mode'] == 'speedlimitd'
+    self._fix(mw, self.SHANGHAI)
+    p = self._tick(mw)
+    assert p['mode'] == 'speedlimitd' and p['maxSeq'] == 0 and p['maxKph'] > 0
+    assert self.country_file.read_text() == 'cn'
+
+  def test_back_in_china_no_switch_mid_drive_but_next_drive(self, sld, monkeypatch, tmp_path):
+    self._saved('de')
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._tick(mw)
+    self._fix(mw, self.SHANGHAI)
+    assert self._tick(mw)['mode'] == 'manual'            # speedlimitd never takes over the speed by itself
+    mw2 = self._mw(sld, monkeypatch, tmp_path, started=222)
+    assert self._tick(mw2)['mode'] == 'speedlimitd'
+
+  def test_unwritable_file_does_not_stop_the_daemon(self, sld, monkeypatch, tmp_path):
+    (tmp_path / 'speedlimitd').write_text('')            # a file where the folder should be
+    mw = self._mw(sld, monkeypatch, tmp_path)
+    self._fix(mw, self.MUNICH)
+    self._tick(mw)
+    assert self._tick(mw)['mode'] == 'manual'

@@ -23,6 +23,10 @@ path (`/` resolves via the bundled `stable` pointer file).
 Error responses use HTTP 409 because the setup screen displays a 409 body
 verbatim to the user.
 
+A comma three must run AGNOS 12.8 (`c3_compat` targets exactly that version and
+catpilot never flashes AGNOS there). On any other version the Worker refuses with
+a 409 that says how to get it.
+
 A release version is `vX.Y` or `vX.Y.Z`, as upstream names it (`v1.0`, then
 `v1.0.1`). Release branches are named `release-<version>`; the bare version name
 is reserved for the git tag, because a tag outranks a same-named branch in git's
@@ -49,8 +53,9 @@ curl -s -A "AGNOSSetup-12.8" -o assets/installer-template-legacy \
   "https://installer.comma.ai/commaai/release3"
 file assets/installer-template*   # both: ELF 64-bit LSB, ARM aarch64
 
-# stable pointer: the BRANCH name, with its release- prefix (served verbatim)
-printf 'release-v0.11.2' > assets/stable
+# stable pointer: assets/stable is in git and holds the BRANCH name
+# (release-vX.Y[.Z], served verbatim). Check it; change it only in "Per release".
+cat assets/stable
 
 wrangler deploy          # creates the custom domain + DNS + cert automatically
 ```
@@ -58,17 +63,18 @@ wrangler deploy          # creates the custom domain + DNS + cert automatically
 Smoke test (any machine):
 
 ```bash
-curl -s https://install.catpilot.dev/v0.11.2 -o /tmp/inst
+curl -s https://install.catpilot.dev/v1.0 -o /tmp/inst
 file /tmp/inst                                  # aarch64 ELF
 strings -a /tmp/inst | grep catpilot.git        # patched URL
-strings -a /tmp/inst | grep '^release-v0\.11\.2?'   # patched branch
+strings -a /tmp/inst | grep '^release-v1\.0?'   # patched branch
 curl -s -o /dev/null -w '%{http_code}\n' https://install.catpilot.dev/v9.9.9   # 409
 ```
 
 ## Per release
 
-1. Push the release branch `release-vX.Y[.Z]` in the catpilot repo (and the matching
-   branch in the plugins repo; cut the COD GitHub release).
+1. Publish the COD release, the plugins branch, then the generated catpilot branch
+   `release-vX.Y[.Z]` ([RELEASE_PROCESS.md](../../docs/RELEASE_PROCESS.md)), and
+   install once from `/vX.Y[.Z]`.
 2. Move the stable pointer and redeploy:
    ```bash
    printf 'release-vX.Y[.Z]' > assets/stable
@@ -83,6 +89,4 @@ devices that request them: `installer-template` is the current-AGNOS build
 still serves to AGNOS 12.8 (comma three). Refresh both (same `curl` as above)
 whenever AGNOS majors bump. Empirical facts these choices rest on (2026-08-08):
 tici/tizi/mici receive the same BuildID at a given AGNOS version — only the
-baked branch differs — while AGNOS 12.8 receives a distinct older build. The
-comma-three fresh-install path still has its own open question (which AGNOS a
-factory-reset C3 runs, and c3_compat's 12.8 assumption).
+baked branch differs — while AGNOS 12.8 receives a distinct older build.

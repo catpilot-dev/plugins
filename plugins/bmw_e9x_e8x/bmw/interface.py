@@ -84,7 +84,8 @@ class CarInterface(CarInterfaceBase):
       ret.safetyConfigs[0].safetyParam |= BmwSafetyFlags.STEPPER_SERVO.value
 
     ret.steerControlType = structs.CarParams.SteerControlType.torque
-    # modeld's look-ahead only: lagd never converges here, so lateralDelay stays at this + 0.2.
+    # modeld's look-ahead only: lagd has not converged on this car, so lateralDelay stays at
+    # this + 0.2.
     # 0.7 was "hardly driveable" (route 4d9); do not raise it to the measured straight-line
     # loop delay. DESIGN.md: "Known issues / notes".
     ret.steerActuatorDelay = 0.4

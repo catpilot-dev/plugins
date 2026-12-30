@@ -11,11 +11,10 @@ repeat it; it covers everything around it.
 
 ## How the car interface registers
 
-There is **no `car_helpers` registration hook** (that hook was removed in the
-0.11 rebase). Instead `register.py` **monkey-patches opendbc at plugin load
-time**: `_register_interfaces()` runs at module-exec time (during
-`registry.load_plugin()`, before `card.py` starts fingerprinting) and mutates
-opendbc's global dicts in place:
+There is **no `car_helpers` registration hook**; `register.py`
+**monkey-patches opendbc at plugin load time**: `_register_interfaces()` runs at
+module-exec time (during `registry.load_plugin()`, before `card.py` starts
+fingerprinting) and mutates opendbc's global dicts in place:
 
 - `opendbc.car.car_helpers.interfaces[BMW_E82 / BMW_E90] = CarInterface`
 - `opendbc.car.fingerprints._FINGERPRINTS` / `FW_VERSIONS`
@@ -76,11 +75,8 @@ Every boot runs openpilot's full VIN/FW sweep: BMW defines no FW queries, so
 - Bus 2 shows the PT-CAN queries only because the harness relay mirrors PT-CAN
   onto it during boot (see *CAN bus layout*).
 
-A persistent fingerprint cache with a deferred PT-CAN VIN check was built on
-the suspicion that this sweep caused the F-CAN error storms and DSC codes
-(539f5c9), and reverted once the measurements above cleared it: it did not
-shorten the ELM327 phase (~6.7 s either way), and the storms were traced to
-F-CAN termination instead. Do not rebuild it for that reason.
+A persistent fingerprint cache is not worth building: it does not shorten the
+ELM327 phase (~6.7 s either way).
 
 ## Data flow
 
@@ -113,7 +109,7 @@ Panda ──CAN──► carstate.py (CarState.update)
 | 1 | `SERVO_CAN` / `F_CAN` | harness CAN1: Ocelot stepper servo (steering); DCC cruise stalk when DCC is present |
 | 2 | `AUX_CAN` | harness CAN2, the relay's camera-side pair — **unconnected on a stock box**; **K-CAN** (body CAN, 100 kbit/s) on a harness without the CAN2 relay bridge (modified box or USB-C breakout), see *K-CAN on CAN2* below |
 
-Measured 2026-09-30 (routes 4a0, 48c). There is no K-CAN tap on this harness. Bus 2
+Measured on routes 4a0 and 48c. A stock harness box has no K-CAN tap. Bus 2
 is the harness relay's camera-side pair, joined to CAN0 while the relay is at
 rest. It carries an exact copy of PT-CAN during boot (ELM327 / no-output safety),
 our own bus-0 TX included, and goes silent the moment `bmw` safety switches the
@@ -168,12 +164,11 @@ fault codes. So bus 2 must run at 100 before K-CAN is connected.
   `panda/board/flash.py`, `recover.py`, `panda/scripts/*`, ad-hoc `Panda()` over ssh, e.g. when
   flashing the BMW F4 firmware) sets bus 2 to 500. Do not run those with K-CAN spliced while the
   panda is non-silent.
-- **Not decoded yet.** Nothing reads K-CAN frames. BMW panda safety has no forwarding, but
-  `bmw_rx_hook` reads 0x193/0x200/0x1A0/0x0AA from any bus and 0x22F on bus 2, and the PSA CAN
-  ignition matcher listens to 0x432 on bus 2. A 0x22F on K-CAN at start-up would also set the servo
-  flag (`interface.py` looks for it on bus 2 too). Before the first engaged drive with K-CAN spliced,
-  capture ~2 min with ignition on and NOT engaged and check bus 2 for those IDs; if any is
-  present, a `bus == BMW_PT_CAN` filter in `bmw.h` (panda firmware) comes first.
+- **Not decoded yet.** Nothing reads K-CAN frames. BMW panda safety has no forwarding, and its RX
+  checks accept the cruise, speed and pedal messages from PT-CAN only. 0x22F is the exception: the
+  panda accepts it on bus 2 and `interface.py` sets the servo flag from it. Before the first engaged
+  drive with K-CAN spliced, capture ~2 min with ignition on and NOT engaged and check that bus 2
+  carries no 0x22F.
 
 `get_can_parsers` deliberately subscribes to **both** DCC and NCC cruise
 messages (with a `nan` timeout) so a slow-to-wake ECU can't cause `canValid`
@@ -183,12 +178,12 @@ Every other message is added lazily on its first `vl[]` access, and the
 opendbc `CANParser` then **learns its rate once** (first ≥ 3 frames spanning
 > 1 s) and times it out at ten periods of that guess for the rest of the drive.
 Event-driven messages break this: `Status_contact_handbrake` (0x34F) is a 0.2 Hz
-heartbeat plus a frame per handbrake change, and on route 501 (2026-10-25) three
+heartbeat plus a frame per handbrake change, and on route 501 three
 change frames at ignition taught the parser 3.2 Hz → every 5 s gap timed out →
 `canValid` false 38 % of the drive → `canError` → the misleadingly worded
 "Unknown Vehicle Variant" alert (no-entry + immediate disable) every 5 s.
-Since 2026-10-25 the slow/event-driven messages (`Status_contact_handbrake`
-0.2 Hz, `SteeringButtons` 1 Hz) are declared with their nominal rate; a replay
+The slow/event-driven messages (`Status_contact_handbrake`
+0.2 Hz, `SteeringButtons` 1 Hz) are therefore declared with their nominal rate; a replay
 of route 501 segment 0 through the real parser drops from 38 % invalid ticks to
 startup-only. Rule: anything below ~5 Hz or sent on change gets declared.
 
@@ -220,8 +215,8 @@ startup-only. Rule: anything below ~5 Hz or sent on change gets declared.
   a short press with DCC off (LKA or disengaged) emits `resumeCruise`.
 - A **steering-angle offset** can be supplied live on plugin-bus topic
   `steer_angle_offset`; it is persisted to the plugin data dir as
-  `SteerAngleOffset` and subtracted from the reported steering angle. Nothing in
-  the plugins, catpilot or Connect-on-Device publishes that topic today.
+  `SteerAngleOffset` and subtracted from the reported steering angle. No
+  publisher ships with the plugins, catpilot or Connect-on-Device.
 - `is_metric` is auto-detected from the ratio of set-speed to vEgo the first
   time cruise is engaged above 5 m/s.
 
@@ -253,26 +248,17 @@ current speed and the DCC set-speed, and issues stalk pulses:
   `min_cruise_setpoint`: 31 km/h raw, 33 on the dash, 3 above DCC's minimum of
   30. Below it the decel branch is blocked and only the driver disengages, by
   braking or stalk cancel. `cancel` is sent on an openpilot disengage and
-  nowhere else. A second cancel from the original port — setpoint at DCC's
-  minimum with the car under 29.4 km/h — was removed 2026-11-10: the law cannot
-  put the setpoint there (route 515: lowest setpoint 31.00 km/h over 87,654
-  DCC-enabled frames, condition true on none), so it could only fire on a
-  setpoint the driver had stalked down to 30, which DCC now simply holds.
+  nowhere else. A setpoint the driver has stalked down to 30 is simply held by
+  DCC.
 - **Cadence** — two frame rates. `SINGLE_INTERVAL` (50 ms, measures 20.1 Hz)
   carries every command except one: accelerating with `accel >=
   ACCEL_HOLD_THRESHOLD` uses `HOLD_INTERVAL`. That constant is 25 ms, which is
   not representable on the 10 ms control grid: `dt_tx < interval - DT_CTRL / 2`
   puts HOLD's threshold exactly on a tick, so HOLD actually transmits at
   ~20 ms — measured **48 Hz on-car, not the 40 Hz the constant implies**.
-  Stock's own stalk runs 5 Hz idle, 20 Hz single, 40 Hz hold. The premise this
-  started from, that DCC reads accel magnitude from press *rate*, did not
-  survive measurement on the decel side: a burst is worth one step whatever
-  its cadence or length (*Command selection*), and deceleration follows the
-  setpoint gap (*The setpoint is a torque request*), so decel runs at SINGLE.
-  On the accel side cadence has not been tested in isolation; HOLD stays there
-  until an A/B drive says otherwise. The early calibration table (PLUS1+HOLD
-  ≈ +0.4 m/s², PLUS5+HOLD ≈ +1.2, MINUS1 ≈ −0.6, MINUS5 ≈ −1.2) predates the
-  gap model; read it as history.
+  Stock's own stalk runs 5 Hz idle, 20 Hz single, 40 Hz hold. Decel runs at
+  SINGLE because a burst is worth one step whatever its cadence or length
+  (*Command selection*); accel cadence has not been tested in isolation.
 - **Longitudinal delay** — `longitudinalActuatorDelay` = 0.7 s (`interface.py`)
   is the measured `aTarget` → `aEgo` lag of the whole path (route 311, 13 decel
   windows); the planner's `action_t` is this + `DT_MDL` and compensates it. The
@@ -294,36 +280,22 @@ One symmetric constant, linear out to a −11 km/h gap, saturating near
 
 DCC's own speed loop is slow — implied horizon ≈ 2.8 s against the planner's
 ≈ 0.8 s — so a setpoint driven to `v_target` asks for a gap 1.8–2.9× too
-shallow across the entire decel range. The measured closed loop was
-`a_ego = 0.611 * a_cmd`: **61% of the deceleration openpilot asked for**, with
-the best `a_cmd → a_ego` correlation at a 2.0 s lag.
+shallow across the entire decel range. With the setpoint driven to `v_target`
+the measured closed loop was `a_ego = 0.611 * a_cmd` (`a_cmd` is
+`actuators.accel`): **61% of the deceleration openpilot asked for**, with the
+best `a_cmd → a_ego` correlation at a 2.0 s lag.
 
-The old `setpoint_error < 0` gate is a **clamp, not a rate limit**. It blocked
-82–92% of the time below `a_cmd` −0.9, and the setpoint reached it in a median
-of **0.00 s** — so no choice of `DECEL_STEP5_THRESHOLD` or
-`DECEL_HOLD_THRESHOLD` could ever buy authority; step size and cadence only
-control how fast you arrive at a clamp you are already sitting on. Matched on
-demand, the only times the car braked properly were `minus5` overshoots that
-punched through it:
-
-| `a_cmd` | setpoint ≈ `v_target` | setpoint < `v_target` − 2 |
-|---|---|---|
-| −0.6 | gap −2.6 → **−0.33** | gap −5.8 → **−0.84** |
-| −0.8 | gap −3.3 → **−0.27** | gap −7.9 → **−0.95** |
-| −1.05 | gap −3.4 → **−0.35** | gap −9.2 → **−0.87** |
-
-So the decel setpoint inverts the plant instead:
+So while braking the setpoint inverts the plant:
 
 ```
-sp_target = min(v_target, vEgo + max(accel / K_DCC, -SETPOINT_BIAS_MAX))
+sp_target = min(v_target, vEgo + max(min(accel, 0) / K_DCC, -SETPOINT_BIAS_MAX)) + hold_offset_kmh(accel)
 ```
 
 `K_DCC` is deliberately stiffer than the measured 0.0935, so every ask is
 shallow of the plant and never overshoots where it is stiffer than measured.
-The first cut was 0.1 (~7% shallow); **0.12** (~22% shallow) rode more
-comfortably from the seat and is the setting (e0d2f2c). `SETPOINT_BIAS_MAX`
-= 12 km/h caps the ask at −1.12 m/s²; above that the car under-brakes on
-purpose and the driver finishes the stop.
+`K_DCC` = 0.12 is ~22% shallow, chosen for comfort. `SETPOINT_BIAS_MAX`
+= 12 km/h binds on asks deeper than −1.44 m/s² and delivers about −1.12 m/s²;
+beyond that the car under-brakes on purpose and the driver finishes the stop.
 
 Three things to keep straight:
 
@@ -331,46 +303,42 @@ Three things to keep straight:
   plan speed at `action_t` (~0.75 s ahead), and it sits close to vEgo
   (median +1.1 km/h, p10 −2.1, p90 +3.7). The driver's set speed is
   `CS.out.vCruise`. Staying under it remains the planner's job — it caps
-  `v_target` at `v_cruise` — exactly as before. Since openpilot 0.11.2 the
-  MPC only follows leads (a fake fast lead when there is none) and cruise is
-  a separate `aTarget` candidate, so the planner also caps `v_target` at the
-  speed `aTarget`'s own slope reaches over `action_t`: **`v_target` never
-  implies more acceleration than `accel`**, so the accel-side gap stays where
-  the cruise-obstacle MPC used to put it. On the decel side it may be a
+  `v_target` at `v_cruise`. The planner also caps `v_target` at the speed
+  `aTarget`'s own slope reaches over `action_t`: **`v_target` never implies
+  more acceleration than `accel`**. On the decel side it may be a
   **destination** rather than a trajectory point — a set speed stepped below
   vEgo (stalk, speedlimitd cap) lands `v_target` there at once while `accel`
-  ramps to upstream's −0.5 m/s² cruise floor, and the `min` below takes it,
+  ramps to upstream's −0.5 m/s² cruise floor, and the `min` above takes it,
   so DCC brakes at its own response to the gap, not at −0.5. With a lead
-  binding, both still come from one MPC trajectory.
-- **The new target is min'd against the old one**, so this law can only ever
-  ask for a *deeper* setpoint than the pre-2026-09 code, never a shallower one.
+  binding, both come from one MPC trajectory.
+- **The bias is min'd against `v_target`**, so it only deepens the setpoint; the
+  hold offset below then raises the result by at most 1.17 km/h, for asks
+  shallower than −0.3 m/s².
 - **The braking bias stays on the decel side.** Inside a braking episode the
   bias uses `min(accel, 0)`, so a positive blip while latched holds the bias
   rather than releasing it — the concordance latch is what decides to release.
   Outside one, `sp_target` is `v_target`, lifted while accelerating to the gap
-  that delivers `aTarget` (0.11.2 — *The accel side inverts the plant*).
-- **The decel gate has no `v_error` term.** It used to block 51% of the
+  that delivers `aTarget` (*The accel side inverts the plant*).
+- **The decel gate has no `v_error` term.** One would block 51% of the
   `a_cmd` −0.4..−0.3 band, because sitting near the plan's target speed is not
   a reason to ignore a planner asking for deceleration. The setpoint deadzone
-  replaces it: it asks whether a whole step of setpoint is worth moving, and
+  does that job: it asks whether a whole step of setpoint is worth moving, and
   is what keeps a noisy `accel` from churning commands.
 
-**Hold offset for small asks** (2026-11-13)**.** A setpoint at vEgo is not a zero
-ask: DCC already brakes about −0.12 m/s² there (`DCC_HOLD_OFFSET_KMH` = 1.17
-below the zero-accel gap). Aimed at vEgo, a near-zero braking ask therefore got
-more braking than requested, and the error reopened the gate. Route 53a seg
-50–52: the accel side rises 88 → 91 (plus1 lands on the next integer above the
-target), braking latches on a vTarget dip, the target `min(vT, v + aT/K_DCC)` ≈
-88 ignores the offset, the 91 − 88 = 3.0 error opens the Schmitt gate and
-minus5 snaps back to 88, every 4–5 s (48 flips in 3 min; 0.7–2.4 flips/min
-elsewhere). The braking target now adds `hold_offset_kmh(accel)` =
-`DCC_HOLD_OFFSET_KMH × max(0, 1 − |min(accel, 0)| / HOLD_OFFSET_FADE)`,
-`HOLD_OFFSET_FADE` = 0.3 m/s²: +1.0 km/h at −0.04, +0.78 at −0.1, nothing at
-−0.3 and deeper. Bounded at +1.17 km/h, continuous, only asks shallower than
-−0.3; by the plant fit the delivered decel stays at or above the ask. At −0.04
-the 91 − 88 error becomes ~2 km/h, under the 3 km/h gate. (A closed-loop model
-ranks this −14 / −52 / −26 % reversals/min at grade 0.1 / 0.2 / 0.3, 12 seeds; weakest
-on near-flat roads; on-car numbers decide.)
+**Hold offset for small asks.** A setpoint at vEgo is not a zero ask: DCC
+already brakes about −0.12 m/s² there (`DCC_HOLD_OFFSET_KMH` = 1.17 below the
+zero-accel gap). Aimed at vEgo, a near-zero braking ask gets more braking than
+requested, and the error reopens the gate. Route 53a seg 50–52, without the
+offset: the accel side rose 88 → 91 (plus1 lands on the next integer above the
+target), braking latched on a vTarget dip, the target `min(vT, v + aT/K_DCC)` ≈
+88 left a 91 − 88 = 3.0 error that opened the Schmitt gate, and minus5 snapped
+back to 88, every 4–5 s (48 flips in 3 min; 0.7–2.4 flips/min elsewhere). The
+braking target therefore adds `hold_offset_kmh(accel)` = `DCC_HOLD_OFFSET_KMH ×
+max(0, 1 − |min(accel, 0)| / HOLD_OFFSET_FADE)`, `HOLD_OFFSET_FADE` = 0.3 m/s²:
++1.0 km/h at −0.04, +0.78 at −0.1, nothing at −0.3 and deeper. Bounded at +1.17
+km/h, continuous, only asks shallower than −0.3; by the plant fit the delivered
+decel stays at or above the ask. At −0.04 the 91 − 88 error becomes ~2 km/h,
+under the 3 km/h gate.
 
 **Restore.** The bias is a debt — a setpoint left low keeps braking, because
 the plant is symmetric. As demand releases, `sp_target` rises back to
@@ -379,8 +347,9 @@ the plant is symmetric. As demand releases, `sp_target` rises back to
 restore transient is **≤0.19 m/s²**, and costs 1.0 s at the p90 debt of
 5.2 km/h (3.2 s at the worst observed 16.0). `plus5` would repay in 0.2 s but
 park the setpoint ~12 km/h high on the way — a +1.1 m/s² lurch. This covers
-the 96% of decel episodes that end normally; exits that stop us commanding
-entirely (disengage, brake) are the debt ledger's job.
+the 96% of decel episodes that end normally. An exit that stops us commanding
+entirely (disengage, brake) leaves the setpoint low until openpilot drives
+again; see *The debt ledger*.
 
 ### The loop is blind for 200 ms
 
@@ -390,120 +359,23 @@ entirely (disengage, brake) are the debt ledger's job.
 SZL's 200 ms idle transmit period either — three unrelated 5 Hz clocks, easily
 and wrongly collapsed into one.
 
-Measured per command, over routes 452 / 453 / 44b:
-
-| command | how DCC treats it | rate | blind-window commit |
-|---|---|---|---|
-| `minus1` | integrates **asserted duration** — R² 0.82 on held seconds vs 0.73 on frames sent, and rising edges explain only 0.20, so it is level-triggered and toggling gains nothing | ~4.6 km/h/s, flat across TX rate (4.76 steps/s at 15–25 Hz, 4.10 at 38–60 Hz) | 0.9 km/h = **0.09 m/s²** |
-| `minus5` | accepted per frame, ~67% | up to 137 km/h/s at HOLD | 6.7 km/h = **0.63 m/s²** |
-
-Simulating each option's slew limit against the real `a_cmd` traces:
-
-| | delivered / demanded | sustains | builds a 9.1 km/h gap |
-|---|---|---|---|
-| old clamped law | 61% | — | — |
-| **minus1 only** | **68%** | 1.28 m/s² | 2.0 s |
-| minus1 + minus5 | 78% | 9.17 m/s² | 0.3 s |
-
-So **the binding constraint is now setpoint slew, not the clamp.** Removing the
-clamp moves 61% → 68%, not to the ~93% the static gain suggests; that figure
-assumed the setpoint could *reach* `sp_target`, and it cannot.
-
-`minus5` buys transient response, not ceiling — minus1 alone already sustains
-1.28 m/s², above `SETPOINT_BIAS_MAX`'s 1.12. It was parked here for its
-blind-window exposure and came back once its landing point was found to be
-computable (see *±1 is a step; ±5 snaps to a grid* below), which removes the overshoot.
-
 Decel cadence is `SINGLE`. DCC's minus1 step rate does not track our frame
 rate and yield is per burst, so HOLD would only double the frames on the 0x194
 counter-overwrite axis.
 
-### Route history
-
-| route | law | gain | flips/min | tx/min | med gap | driver brakes/min |
-|---|---|---|---|---|---|---|
-| 452/453 | pre-bias | 69–71% | 4.3–4.8 | 212–308 | −1.9 | 0.22–0.25 |
-| 454 | bias, bare sign test | **50%** | **19.3** | 724 | −1.9 | 0.20 |
-| 455 | + concordance gate, per-slot selection | 67% | 13.0 | 420 | **−3.5** | **0.11** |
-| 459 | deadzone 3 both ways, step5 at 5 | 87% | 6.9 | 267 | −2.7 | 0.19 |
-| 45a | (same, 7.0 min) | 65% | 7.8 | 212 | −2.7 | 0.43 |
-| 45b | + Schmitt trigger, floor 35→31 | 66% | 9.6 | 380 | −3.2 | 0.23 |
-
-### ⚠ This table cannot resolve differences between drives
-
-Measured on 455/459/45b by splitting each drive into sixths, with the law
-constant by construction inside each drive:
-
-| column | within-drive spread | largest between-drive difference |
-|---|---|---|
-| gain | **50–107%** (45b alone) | 21 pts |
-| flips/min | 4.4 – 7.4 | 2.7 |
-| tx/min | 97 – 195 | 113 |
-| driver brakes/min | 0.5 – 0.9 | 0.2 |
-
-**Every column's noise exceeds the effect being read off it.** These are
-whole-drive aggregates over different roads and traffic, and the decel-episode
-mix dominates them. 459's 87% is not the law being better than 455's 67% or
-45b's 66% — it is one drive. In the 50–80 km/h band, where the setpoint floor
-cannot matter, the three read 66 / 92 / 64%: 459 is simply the outlier.
-
-This was over-read once already: 459's 87% was cited as evidence that the 3
-km/h deadzone "costs no delivered decel". That conclusion was unfounded. The
-deadzone consolidation may still be right, but this table is not what shows it.
-
-**Use conditioned counts instead** — a fraction measured only where the
-mechanism can act, on a large sample. Those do resolve, e.g. the hold-band
-commanding fraction and the release attribution below. To compare two laws on
-delivered decel, they need to run on the *same* road: an A/B param toggled
-within one drive, not two drives compared.
-
-The brake-rate difference between these drives is not resolvable either (see above), but
-the events are still worth walking one by one, because `a_cmd` alone does not
-say what the planner wanted.
-
-`a_cmd` is `actuators.accel`, and with `longActive` it is **exactly**
-`longitudinalPlan.aTarget` (r = 1.0000, rms difference 0.0024 m/s² over four
-segments of 459). LongControl's PID is pass-through here; the feedforward is
-the whole output. So `a_cmd` is the planner's ask, not a filtered version of
-it — but `aTarget` is `2·(v_target(0.75 s) − v_now)/0.75 − a_now`, which
-**subtracts the plan's current acceleration**. `aTarget ≈ 0` therefore means
-"what the car is doing now is right", not "no demand". Reading it as the latter
-under-describes an active acceleration.
-
-Walking 459's five brake events with `hasLead`, `leadsV3` and `vTarget`:
-
-| event | v | what the plan was doing | reading |
-|---|---|---|---|
-| t=152 | 38 | `hasLead` false (lead prob 0.01), vTarget 33 → 41, aEgo +0.82, set speed 105 | e2e accelerating out of a slow zone with nothing ahead; driver disagreed |
-| t=707 | 47 | lead prob 0.82–0.98 at 48–66 m reporting **46–53 km/h**, vTarget 46 → 52 | following a lead the model saw pulling away; range noisy ±8 m |
-| t=902 | 77 | lead prob 0.99 closing **82 → 55 m in 5 s**, aTarget only −0.40 | **planner under-braked** into a slowly closing lead |
-| t=1529 | 37 | aTarget −1.81, a_ego −1.61 | law delivered 89% of demand |
-| t=2148 | 35 | aTarget −1.00, gap +0.2 | 35 km/h setpoint floor |
-
-All three of the first group ran with `longitudinalPlanSource = e2e`, so the e2e
-model's `desiredAcceleration` was binding (`min(e2e, mpc)` under experimental
-mode). Only t=152 is a driver-preference brake; t=707 is lead-tracking noise
-and t=902 is genuine planner under-reaction. **None are command-selection
-failures** — the setpoint law delivered what `aTarget` asked in every case.
-
-The consequence for method: driver-brake rate is an outcome measure for the
-whole stack, not for this law, and it moves with the planner. Judge the law by
-what it controls — delivered decel against `aTarget`, and the brake events
-where `aTarget` was actually deep.
-
-On the same reading, 45a's three brakes were **all** at 36–38 km/h with the
-setpoint already on the floor: that floor is the dominant unhandled case here,
-not command selection.
+**Comparing control laws.** Compare laws on the same road or with conditioned
+counts; whole-drive gain, flips and brake rate vary more within a drive than
+between laws.
 
 ### Concordance gate — two estimates must agree
 
 Route 454 drove the bias off a bare `accel < 0` sign test and it chattered. The
-setpoint changed direction **19.3 times a minute** against the old law's 4.6,
-burned 2.75× the bus (724 vs 263 TX/min), and delivered **less** deceleration —
-50% of demand against the old law's 69% — because minus1 and plus1 bursts
-cancelled each other, 640 against 810 in half an hour. `a_cmd` crosses zero
-22 times a minute, and every crossing swapped the target between `vEgo + bias`
-and `v_target`.
+setpoint changed direction **19.3 times a minute** against 4.6 with the setpoint
+held at `v_target`, burned 2.75× the bus (724 vs 263 TX/min), and delivered
+**less** deceleration — 50% of demand against 69% — because minus1 and plus1
+bursts cancelled each other, 640 against 810 in half an hour. `a_cmd` crosses
+zero 22 times a minute, and every crossing swapped the target between `vEgo +
+bias` and `v_target`.
 
 Two estimates of the same intent are available, with largely independent noise:
 
@@ -532,17 +404,16 @@ the same rule covers it: **hold**. It is tempting to fall back to `accel`
 alone, but that is precisely the bare sign test 454 was driven on, reinstated
 for the first 300 ms of every engagement. Holding costs nothing — the latch and
 the history are cleared together when `CC.enabled` drops, so the state held is
-always not-braking, i.e. 300 ms of the old clamped behaviour.
+always not-braking.
 
-**A `vTarget` below the car also agrees** (0.11.2). Over the speed target
+**A `vTarget` below the car also agrees.** Over the speed target
 catpilot's `vTarget` is capped flat at `v_cruise`, so its trend never falls and
-the latch never closed: the bench held +2 km/h over `vCruiseOut` for 14 s on
-518 with `aTarget` −0.5, the setpoint sitting at vEgo + 1.3 (zero accel).
-`accel < 0` with `vTarget` more than `BRAKE_LATCH_BELOW_KMH` (1 km/h) under
-vEgo latches braking too. It is a level, not a trend, so it is a genuine
-second estimate; on the old clamped accel side it changed nothing measurable
-(flips 12.8 → 12.8/min), and with the accel inversion it takes overspeed past
-`vCruiseOut` 28.8 → 21.3 s.
+the trend alone never latches: the bench held +2 km/h over `vCruiseOut` for
+14 s on 518 with `aTarget` −0.5, the setpoint sitting at vEgo + 1.3 (zero
+accel). So `accel < 0` with `vTarget` more than `BRAKE_LATCH_BELOW_KMH`
+(1 km/h) under vEgo latches braking too. It is a level, not a trend, so it is a
+genuine second estimate; on the bench it takes overspeed past `vCruiseOut` from
+28.8 to 21.3 s.
 
 **The wider deadzone does not make this redundant** — the question was asked
 after route 459 and measured on 459 + 45a. The two act at different points: the
@@ -581,7 +452,7 @@ Windowless alternatives were measured and all lose:
   survive the full route. Only braking-state toggles fall, and toggles are an
   intermediate quantity, not an objective. It would also need
   `longitudinalPlan.speeds` plumbed through the hook boundary — `register.py`
-  injects only `actuators.speed` and `.accel`.
+  injects only `actuators.speed`; `accel` is stock LongControl's output.
 
 The bias magnitude stays raw `accel`. Using `min(accel, dv/DV_WINDOW)` for the
 magnitude simulates better still (75% of demand against 57%) but that is a
@@ -594,9 +465,8 @@ Two things that do **not** work, both tried on 454's trace:
 - **A `v_error` deadband or concordance.** `v_error = vTarget − vEgo` carries
   our own braking back through vEgo, so gating decel on it is negative feedback
   on the quantity being sustained: gain goes to **−83%** even with a zero
-  deadband, and the gap turns positive. It was safe under the old law only
-  because the setpoint tracked `v_target` there, making `v_error` the genuine
-  control error.
+  deadband, and the gap turns positive. It is only safe where the setpoint
+  tracks `v_target`, which makes `v_error` the genuine control error.
 - **Filtering `a_cmd`.** The trouble is not fast noise — `a_cmd`'s residual
   against a 0.2 s low-pass is sd 0.037. It is the planner's own oscillation at
   0.1–0.3 m/s² over 0.5–2 s, which sits below any sensible filter corner, so a
@@ -607,8 +477,7 @@ Two things that do **not** work, both tried on 454's trace:
 
 What a burst is worth is set **per burst**: neither cadence nor hold length
 moves it. A `minus1` burst drops the setpoint exactly 1 km/h. A `minus5` burst
-snaps it to the grid — see "±1 is a step; ±5 snaps to a grid" below, which
-supersedes the fixed-yield model this section originally described.
+snaps it to the grid — see "±1 is a step; ±5 snaps to a grid" below.
 
 ```
 err  = (setpoint_observed - sp_target) - setpoint_pending      [km/h]
@@ -628,15 +497,15 @@ The sections below refine this rule: `minus1` is a one-slot tap followed by an
 idle slot, `minus5` is released after one or two frames, and on a hard ask
 `minus5` may land up to the deadzone past the target.
 
-**The step keys on the setpoint error, not on `accel`.** Under the old clamped
-setpoint the two were nearly the same question, because the setpoint could
-never get further from `v_target` than the plan already was. This law breaks
-that: the setpoint can already be deep (nothing to do) while demand is large,
-or sitting high (10 km/h to go) while demand is mild. Measured against what the
-setpoint actually had to move, the accel-keyed rule agreed only 35.7% of the
-time and was too timid in 64.1% of cases — minus1 where ≥ 3 km/h was needed —
-against 0.2% the other way. It also costs duty, which is the counter-overwrite
-exposure: 7.88 presses to close the gap accel-keyed against 2.41 error-keyed.
+**The step keys on the setpoint error, not on `accel`.** With a setpoint held at
+`v_target` the two are nearly the same question, because the setpoint can never
+get further from `v_target` than the plan already is. This law breaks that: the
+setpoint can already be deep (nothing to do) while demand is large, or sitting
+high (10 km/h to go) while demand is mild. Measured against what the setpoint
+actually had to move, the accel-keyed rule agreed only 35.7% of the time and was
+too timid in 64.1% of cases — minus1 where ≥ 3 km/h was needed — against 0.2%
+the other way. It also costs duty, which is the counter-overwrite exposure: 7.88
+presses to close the gap accel-keyed against 2.41 error-keyed.
 
 **`setpoint_pending` is load-bearing.** 0x193 reports the setpoint back at ~5 Hz
 and DCC's first step lands ~0.13 s after a burst starts, so without discounting
@@ -648,40 +517,22 @@ changes the reading, so pending would never clear and the law would fall silent
 for good. 0.5 s is 2–3 report periods — anything sent has either landed or
 been lost by then.
 
-Closed-loop bench over 53 real episodes from 452/453/454 — planner surrogate,
-measured plant, 5 Hz observation — validated by `minus1`-only reproducing the
-50% of demand actually measured on route 454:
-
-| law | delivered | median overshoot |
-|---|---|---|
-| `minus1` only | 50% | 1.6 km/h (0.15 m/s²) |
-| `minus5` at err ≥ 5 | **68%** | 3.5 km/h (0.33 m/s²) |
-| `minus5` at err ≥ 8 | 58% | 1.7 km/h (0.16) |
-| `minus5` at err ≥ 10 | 54% | 1.6 km/h (0.15) |
-
-That table is **superseded**. It swept a threshold against an assumed fixed
-yield, and there is no fixed yield: the landing test replaced the threshold
-entirely, so minus5 is overshoot-free without trading away the authority the
-`err ≥ 10` row was paying. Kept only to record that the sweep was done.
-
-minus5 does remain the jerkiest thing the controller does — peak |d a_ego/dt|
+minus5 is the jerkiest thing the controller does — peak |d a_ego/dt|
 in the 0.7 s after a burst was **3.49 m/s³** median and **6.55** at p90 on
 route 455, against minus1's 2.08/3.90, plus1's 1.86/3.82 and a 0.71 baseline.
 (Treat those as indicative: on 100 Hz `a_ego` a peak-of-window statistic is
 noise-dominated — the quiet baseline measures 8 m/s³ on the same routes.)
 
-It is binary rather than a dial: `err` rarely exceeds 8 km/h once minus1 is
-keeping up, so 8 and 10 both amount to switching minus5 off (bench 54% and 51%
-of demand, against 68% at a threshold of 5, and 48% with minus5 gone). Rate
-limiting instead was measured and does nothing — minus5 already fires about once
-a minute, so a minimum gap of up to 3 s never binds. The cost is real: **68% →
-51%**, below the 69% the pre-bias law measured. Judge it on the next drive by
-the driver-brake rate, not this gain.
+It is kept because `minus1` alone delivered only about 50% of demand on the
+closed-loop bench. Rate limiting it would do nothing: it fires about once a
+minute, so a minimum gap of up to 3 s never binds.
 
-**One deadzone gates both directions** (`SETPOINT_DEADZONE` = 3 km/h). It is
-the whole answer to setpoint flipping, and the flipping is *not* the
-concordance latch's doing — a minimum dwell in the braking state changed
-nothing at all (68% / 7.3 bench flips at every value from 0.3 to 2.0 s).
+**`SETPOINT_DEADZONE` = 3 km/h opens a braking episode and gates every
+restore**; once an episode is under way `SETPOINT_HOLD_DEADZONE` = 1 km/h keeps
+it open (*The command gate is a Schmitt trigger*). The entry width is the whole
+answer to setpoint flipping, and the flipping is *not* the concordance latch's
+doing — a minimum dwell in the braking state changed nothing at all (68% / 7.3
+bench flips at every value from 0.3 to 2.0 s).
 
 What flips is `sp_target` **breathing inside a stable braking state**. It is
 `vEgo + accel/K_DCC`, so `a_cmd` wandering from −0.6 to −0.2 — ordinary noise,
@@ -689,13 +540,10 @@ no state change — walks the target 4 km/h. A narrow band chases every one of
 those: route 455 ran 1 km/h down / 3 up and fired 769 plus1 bursts against 559
 minus1.
 
-Route 459 runs 3 both ways and reads **6.9 flips/min** against 455's 13.0 —
-but see the route-table warning: flips/min varies by 4.4–7.4 *within* a single
-drive, so that difference is not resolved, and the 67% → 87% gain originally
-cited beside it is drive-to-drive noise. What the band costs is speed-return
-tracking, since every wander it absorbs is a restore not made. It was briefly asymmetric; symmetric is simpler and better
-measured, so there is one constant. The reason to keep them separable if this
-is revisited: coming down is a response, going back up is a release.
+Route 459 runs 3 both ways and reads **6.9 flips/min** against 455's 13.0, but
+flips/min varies by 4.4–7.4 *within* a single drive, so that difference is not
+resolved. What the band costs is speed-return tracking, since every wander it
+absorbs is a restore not made.
 
 #### Hard asks let minus5 land within the deadzone
 
@@ -729,19 +577,16 @@ SETPOINT_DEADZONE`. While the car slows the target falls, so the overshoot
 shrinks. If the planner eases off, the target rises and restore follows the
 new ask: a real ask change, not a law loop.
 
-**Bench (2026-11-19, Director gate 2 approved with stated deviations).** A
-replay bench drove the real `CarController.update` over 545/546/547. It failed
-its absolute validation gate by small margins (shallow-bin delivery optimistic
-by 0.10-0.14), so only base-vs-rule deltas were judged, under the spec plant
-and a refit (K 0.095, offset 0.9, the headline), with and without a planner
-surrogate. Delivered/asked at -1.5..-1.0: 0.64-0.75 -> 0.77-0.89; median time
-to -0.6 m/s²: 0.43-0.67 -> 0.17-0.36 s; worst over-brake while aT <= -0.8:
--0.32 m/s²; tail and guard-band delivery unchanged. At -0.8 two approved guards
-fail under the surrogate: plus1 within 2 s of a minus5 (rule-fired minus5 draw
-one in 3-10 of 25-31 cases, base hard-ask minus5 0 of 14-21) and guard-band
-flips (0.18 -> 0.34/min). -1.0 meets both. -0.8 kept by the user for onset (547
-cut-in asked -0.97). On-car abort: more than about a third of rule-fired minus5
-followed by plus1 within 2 s -> step back to -1.0.
+**Bench.** A replay bench drove the real `CarController.update` over
+545/546/547. It missed its absolute validation gate by small margins (delivery
+optimistic by 0.10-0.14 on shallow asks), so only base-vs-rule deltas count,
+under the spec plant and a refit (K 0.095, offset 0.9, the headline), with and
+without a planner surrogate. Delivered/asked at -1.5..-1.0: 0.64-0.75 ->
+0.77-0.89; median time to -0.6 m/s²: 0.43-0.67 -> 0.17-0.36 s; worst over-brake
+while aT <= -0.8: -0.32 m/s²; tail and guard-band delivery unchanged. -0.8 was
+chosen over -1.0 for earlier onset (the 547 cut-in asked -0.97). Its price under
+the surrogate: plus1 within 2 s of a rule-fired minus5 in 3-10 of 25-31 cases
+(base hard-ask minus5: 0 of 14-21) and guard-band flips 0.18 -> 0.34/min.
 
 **Depth cap.** The landing stays within 15 km/h of the car, one km/h past the
 measured plant data where it saturates near -1.4 m/s². Worst case at -1.0
@@ -792,9 +637,7 @@ So the drop is decided entirely by where the setpoint already sits: from 71 you
 get 1 km/h, from 70 you get 10, from the same command. Observed drops were
 near-uniform across 1–10, which is why every attempt to calibrate a single
 `MINUS5_YIELD_KMH` landed on a different number — 10, then 8, then a measured
-median of 6. **There was never a constant to find.** An earlier note here
-explained the scatter as a ramp running until DCC observed the release, timed
-by SZL phase; that was wrong.
+median of 6. **There was never a constant to find.**
 
 ### minus5 is released after frame 1 unless it went out just before SZL's tick
 
@@ -833,14 +676,15 @@ By burst length on that route:
 | ≥6 | 3 | 0 |
 
 So minus5 is asserted for at most `MINUS5_ASSERT_FRAMES` = 2 and released,
-instead of holding the rest of the slot (the phase gate below decides 1 or 2). **minus1 still holds its slot**: it steps by 1
-and has nowhere to run to, and the reason for holding — a sub-0.06 s assertion
-produced no step 80% of the time — was measured for minus1 under the old law.
+instead of holding the rest of the slot (the phase gate below decides 1 or 2).
+**minus1 still holds its slot**: it steps by 1 and has nowhere to run to, and
+the reason for holding — a sub-0.06 s assertion produced no step 80% of the time
+— was measured for minus1.
 
 Route 45f confirmed it: **0 of 54** bursts double-stepped, against 7 of 38, and
 no landing overshot `sp_target` (min −0.4, median +1.9 km/h).
 
-**Frame 2 is only for the pre-tick class (2026-11-13).** With two frames at
+**Frame 2 is only for the pre-tick class.** With two frames at
 SINGLE cadence, SZL's 5 Hz idle frame can land between ours on F-CAN
 (`[O5 Z. O5]`), and DCC reads press, release, press: two grid steps, ~1 s of
 −0.9..−1.1 m/s² against asks of −0.15..−0.3 (route 53a, 5 cases, one followed
@@ -862,43 +706,32 @@ next tick with `cruise_cmd`'s own arithmetic (`slot_period −
 that is ≤ `MINUS5_PRETICK_S` = 25 ms** (mid-cycle on the 10 ms control grid) or
 the anchor is older than `MINUS5_ANCHOR_MAX_AGE_S` = 3.0 s (stale; measured
 age at minus5 decisions p95 0.64 s, max 2.3 s), **else 1**. A stale anchor
-reproduces the old behaviour, so a failed prediction can only fall back to it.
+gets the full two-frame budget, because its predicted tick cannot be trusted.
 The budget is per decision and resets with the slot; `cruise_cmd`, the
-counters, the lead window, the trailing overwrite and the handoff latch are
-untouched. Expected: two-step groups 10 → 0 of 418 (controller anchor-rule
-replay). Cost: 2 groups where frame 2 very likely did the work now get one
-frame (536 seg 1 at 38.8 ms, 53a seg 35 at 28.7 ms predicted), plus 10
-undecidable groups at a predicted 29-40 ms whose frame 2 followed 19-31 ms after
-frame 1; so no-step may rise by +0.5 to +2.9 points (2-12 of 418) over today's
-~2.6 %. The next drives decide it, split by predicted time-to-tick. Not covered by this: minus5 sent straight after another command with
-no idle slot between failed 6 of 68 regardless of frame count (a separate
-class). The earlier "72 of 72 single-frame groups landed" was selection (68
-were single because the readback had already closed the gate) and is not used.
+counters, the lead window, the trailing overwrite and the handoff latch do not
+depend on it. Not covered by this: minus5 sent straight after another command
+with no idle slot between failed 6 of 68 regardless of frame count (a separate
+class).
 
-**Count frames, not seconds.** A 0.06 s window was tried first and 45f showed
-why it is the wrong unit: the cadence pin only transmits once the interval has
-elapsed, so a slot decision landing just after a transmission got a single
-frame out of that window. 24 of 54 bursts came out at 1 frame, and the share
-that moved the setpoint *not at all* rose 5% → 11%. Two frames was then what was
-measured never to double-step; the phase gate above (2026-11-13) keeps two only
-where those single-frame misses come from, the pre-tick class.
+**Count frames, not seconds:** a time window can admit a single frame when the
+slot decision lands just after a transmission.
 
-**A released slot is never resumed (2026-11-11).** Route 535: `minus5` frame 1
-at 11.341 landed (setpoint 52 → 48 at 11.390), the error fell inside the hold
-deadzone, the trailing overwrite sent idle at 11.391 and 11.431, and the gate
-reopened at 11.482 inside the same 200 ms slot. `slot_cmd` was still `minus5`
-with one frame sent, so a "second frame" went out; DCC read it as a **new**
-press (48 → 38), ended 12.7 km/h under the car and braked at −1.85 m/s² against
-−0.4 asked. The rule now enforced: once the slot's command has had a frame
-out, any other frame `cruise_cmd` transmits clears `slot_cmd`, so a released
-command is not resumed in that slot (minus1 included); `slot_decided_ns` is
-kept, and the next decision still waits for the slot to expire. Idle frames
-*ahead* of the command's first frame do not count: after plus1 at HOLD cadence
-the trailing overwrite runs every 25 ms and the first decel frame waits for the
-lead window, so cancelling there would starve braking. The route 534 seg 7
-+36.8 s case (two consecutive `minus5` frames with a single SZL idle frame
-between them, 50 → 48 → 38) is the same split-pair class and is closed by the
-phase gate above: outside the pre-tick window there is no second frame.
+**A released slot is never resumed.** Route 535: `minus5` frame 1 at 11.341
+landed (setpoint 52 → 48 at 11.390), the error fell inside the hold deadzone,
+the trailing overwrite sent idle at 11.391 and 11.431, and the gate reopened at
+11.482 inside the same 200 ms slot. `slot_cmd` was still `minus5` with one frame
+sent, so a "second frame" went out; DCC read it as a **new** press (48 → 38),
+ended 12.7 km/h under the car and braked at −1.85 m/s² against −0.4 asked. The
+rule: once the slot's command has had a frame out, any other frame `cruise_cmd`
+transmits clears `slot_cmd`, so a released command is not resumed in that slot
+(minus1 included); `slot_decided_ns` is kept, and the next decision still waits
+for the slot to expire. Idle frames *ahead* of the command's first frame do not
+count: after plus1 at HOLD cadence the trailing overwrite runs every 25 ms and
+the first decel frame waits for the lead window, so cancelling there would
+starve braking. The route 534 seg 7 +36.8 s case (two consecutive `minus5`
+frames with a single SZL idle frame between them, 50 → 48 → 38) is the same
+split-pair class and is closed by the phase gate above: outside the pre-tick
+window there is no second frame.
 
 ### minus1 is a tap, never a hold
 
@@ -906,7 +739,7 @@ A held `minus1` can cost the whole braking episode's setpoint. Out of a hold
 DCC sometimes resets a deep setpoint straight to ≈ vEgo with no plus frame
 sent — a **snap-up**. Braking drops ~0.5 m/s² within 0.6 s and the law
 re-brakes by 0.85 s, which is the ~1 Hz brake pulse felt in lead braking
-(routes 515–52c, ~0.2 per engaged minute, present on 0.11.1 as well).
+(routes 515–52c, ~0.2 per engaged minute).
 
 It keys on how long the lever has been held, not on the gap or on elapsed
 time (non-snapping episodes sat 3–5 s at a gap ≤ −5 km/h). Over 2483
@@ -923,10 +756,9 @@ which is invisible at a shallow gap and a brake dropout at a deep one.
 
 So `minus1` asserts for at most `MINUS1_MAX_SLOTS` (1) slot, then one idle slot
 releases the lever before the next tap. `minus5` is unaffected: it is already
-released after one or two frames. A tap yields ~1–1.3 km/h (isolated runs, n = 1287,
-3% zero), against ~3–4 km/h/s held — the "toggling gains nothing" row above
-measured rate against TX cadence inside a hold, not hold against tap. Two slots
-(~0.35–0.4 s) sits on the threshold and is rejected.
+released after one or two frames. A tap yields ~1–1.3 km/h (isolated runs, n =
+1287, 3% zero), against ~3–4 km/h/s held. Two slots (~0.35–0.4 s) sits on the
+threshold and is rejected.
 
 Closed-loop bench (518 / 52c / 529 / 51b × 3 seeds, the plant refit plus a
 tap/hold lever model validated at 0.14–0.29 snap-ups/min sim vs 0.00–0.26
@@ -939,8 +771,7 @@ recorded):
 | 2 on / 1 off | 0.00–0.19 | 0.76–0.78 | 0.35–0.38 | 65 | −0.78..−0.82 |
 
 The zero is by construction of the 0.4 s rule the lever model encodes; the
-field data (0 of 248) is what supports it. On-car check: snap-ups, delivered
-decel, the 0x194 +1 rate.
+field data (0 of 248) is what supports it.
 
 ### ±5 needs no threshold
 
@@ -954,122 +785,63 @@ if STEP5_MIN_USEFUL_KMH <= (setpoint - pending) - land <= err:
     use minus5          # lands at or above the target, by construction
 ```
 
-`DECEL_STEP5_KMH` and `MINUS5_YIELD_KMH` are both gone. A drop larger than the
-remaining error is no longer sent, except on a hard ask (`accel` ≤
-`MINUS5_HARD_ASK`), where it may exceed the error by up to `SETPOINT_DEADZONE`
-(*Hard asks let minus5 land within the deadzone*). So the route-45b cut-in — error
-5.6 km/h, setpoint 77 → 68 against a target of 70.8 — is unreachable. And
-minus5 becomes usable in cases a threshold rejected: 6 km/h of error from a
-setpoint of 76 lands precisely on 70.
+A drop larger than the remaining error is not sent, except on a hard ask
+(`accel` ≤ `MINUS5_HARD_ASK`), where it may exceed the error by up to
+`SETPOINT_DEADZONE` (*Hard asks let minus5 land within the deadzone*). So the
+route-45b cut-in — error 5.6 km/h, setpoint 77 → 68 against a target of 70.8 —
+is unreachable. And minus5 becomes usable in cases a threshold rejected: 6 km/h
+of error from a setpoint of 76 lands precisely on 70.
 
 `setpoint_pending` is credited the real drop, so the discount for what is in
 flight is exact too. Booking a constant would understate the remaining error on
 a small drop (silencing the law) and overstate it on a large one (a second
 burst too early).
 
-The floor guard is now the landing point rather than a headroom margin: minus5
-is used only if `land` is at or above `min_cruise_setpoint`.
+The floor guard is the landing point, not a headroom margin: minus5 is used only
+if `land` is at or above `min_cruise_setpoint`.
 
-**plus5 is not sent (removed 2026-11-10).** It had the same guard mirrored,
-offered above `ACCEL_STEP5_THRESHOLD` (0.6 m/s²), and fired rarely: 7 bursts in
-26 min on route 45b, none on 45c. DCC's acceleration is capped near +0.5 m/s²,
-reached at a ~6 km/h gap, and `plus1` builds that gap at 1 km/h per 200 ms
-slot, so the snap bought only the first second. Closed loop on the plant model
-(`a = 0.107·(sp − v − 1.17)`, cap +0.5, no engine lag), for a +1.0 m/s² ask
-from ten grid positions:
-
-| | with plus5 | plus1 only |
-|---|---|---|
-| time to 0.4 m/s² | 0.33 s where the landing fit, else 1.14 s | 1.14 s |
-| accel 1 s / 2 s after the ask | 0.46 / 0.50 | 0.37 / 0.50 |
-| speed gained in 7 s | 11.8 km/h | 11.2 km/h |
-
-What it removes is a setpoint jump of up to 10 km/h whose size depended on grid
-position rather than on demand, and the `plus5_landing_kmh` /
-`ACCEL_STEP5_THRESHOLD` machinery. The grid rule above stays as a record of the
-car. Open-loop differential against the previous build (40 seeds × 12,000
-ticks, synthetic inputs): 665 frames went from `plus5` to `plus1` on the same
-tick with the same counter, nothing else changed. On-car check: pull-away when
-a lead clears or the limit rises is no slower than about a second.
-
-### Only the decel side inverts the plant
-
-*0.11.1 history — on 0.11.2 the accel side inverts too, see the next section; its `max` keeps this section's lesson.*
-
-`min(v_target, v_ego + ask)` looks symmetric and is not. Braking, the ask is
-*deeper* than `v_target`, so the min picks it and **adds** authority.
-Accelerating, the ask is *shallower*, so the same min picks it and **removes**
-authority.
-
-The setpoint's job also differs between the two. Braking, the gap **is** the
-effort — DCC's deceleration is proportional to it. Accelerating, the setpoint
-is the **destination**, and the car cannot reach `v_target` unless the setpoint
-does.
-
-It was tried symmetric anyway (3acdc35) and route 45c measured the cost:
-
-| | 45b (asymmetric) | 45c (symmetric) |
-|---|---|---|
-| accel cap is the binding term | 70% of samples | **88%** |
-| gap the setpoint may chase (median) | 2.6 → 0.7 km/h | **6.2 → 0.9 km/h** |
-| implied steady accel | 0.23 → 0.07 m/s² | **0.57 → 0.08 m/s²** |
-| vTarget − vEgo, 50–80 km/h | med +1.5, p90 +5.2 | **med +5.1, p90 +11.8** |
-| plus5 bursts in ~26 min | 7 | **0** |
-
-The car ran a median 5 km/h under the plan and plus5 never fired once. It
-bought a quieter bus — flips 9.6 → 6.0/min, TX 380 → 251 — **by not
-accelerating**, which is the same trap that disqualified `vTarget − setpoint`
-and the plan-slope gate earlier in this document.
-
-So the accel side takes `v_target` raw, as it always did. What the symmetric
-version was fixing — `sp_target` stepping several km/h when the braking latch
-releases on a marginal positive, route 45b at 10:08:43 — is a **latch-flap**
-problem. It belongs at the latch, or at a rate limit on the climb, not at the
-destination. Unfixed for now; the lag it caused was worse than the flapping it
-cured.
-
-The plus5 landing guard is independent of all this and stays. *(plus5 itself
-was removed 2026-11-10, see "±5 needs no threshold".)*
+**plus5 is not sent**: DCC's acceleration is capped near +0.5 m/s², `plus1`
+reaches that gap in about a second, and plus5 would jump the setpoint by up to
+10 km/h depending on grid position.
 
 ### The accel side inverts the plant
 
-Since openpilot 0.11.2. The section above was measured on 0.11.1, whose `vTarget` was the MPC plan at
-`action_t` and ran well ahead of the car (515: vTarget − vEgo p90 +4.0 km/h).
-catpilot's 0.11.2 `vTarget` never implies more acceleration than `aTarget`
-(it is capped at the speed `aTarget`'s own slope reaches), so it sits a median
-~1 km/h ahead — **inside DCC's dead band**. The refit plant is
-`a = 0.107 × (readback − vEgo − 1.17 km/h)`, fitted over 518 / 52c / 529 / 51b:
-route 530 measured 0.03–0.04 m/s²
-at a 0–2 km/h gap, 0.22 at 3–4, 0.33 at 4–6. POP's `aTarget` was unchanged
-from 0.11.1 (530 p50/p90 0.16/0.36 vs 515 0.09/0.28); what changed is the
-destination the setpoint chased, and the car crept.
+catpilot's `vTarget` never implies more acceleration than `aTarget` (it is
+capped at the speed `aTarget`'s own slope reaches), so it sits a median ~1 km/h
+ahead of the car — **inside DCC's dead band**. The refit plant is `a = 0.107 ×
+(readback − vEgo − 1.17 km/h)`, fitted over 518 / 52c / 529 / 51b: route 530
+measured 0.03–0.04 m/s² at a 0–2 km/h gap, 0.22 at 3–4, 0.33 at 4–6. A setpoint
+that only chased `vTarget` would leave the car creeping.
 
 So while accelerating the setpoint chases the gap that delivers `aTarget`, or
-`vTarget` if that is further:
+`vTarget` if that is further (`accel_lift_target`):
 
 ```
-sp_target = max(v_target, vEgo + min(accel / K_DCC_UP + DCC_HOLD_OFFSET_KMH, ACCEL_BIAS_MAX))
+fade      = min(1, accel / ACCEL_LIFT_FADE)
+sustained = clip((ask_age − ACCEL_LIFT_FADE_HOLD) / ACCEL_LIFT_FADE_RAMP, 0, 1)
+lift_kmh  = accel / K_DCC_UP * (fade + (1 − fade) * sustained)
+sp_target = max(v_target, vEgo + min(lift_kmh + DCC_HOLD_OFFSET_KMH, ACCEL_BIAS_MAX))
 ```
 
-`ACCEL_BIAS_MAX` = 12 km/h is the same bound as the decel side's. Small asks fade
-the lift in (see "Small-ask lift fade" below).
+`ACCEL_BIAS_MAX` = 12 km/h is the same bound as the decel side's. `fade` and
+`sustained` are explained in "Small-ask lift fade" below.
 
-The `max` keeps the 45c lesson — the destination is never capped at the ask —
-and the lift applies only while `v_error > V_ERROR_DEADZONE`, the same gate
-the plus branch has, so `vTarget` decides *whether* to accelerate and
-`aTarget` *how hard*. (Lifting regardless would let the restore branch chase
-the gap past that gate once `aTarget` ≥ ~0.25 asks for more than its deadzone.) `K_DCC_UP` is the
-measured 0.107, not shaded like the decel side's `K_DCC`: there is no
-overshoot-into-the-car to fear on the way up. There is no pending ledger on the
-accel side, so steps in flight overshoot the gap by up to ~2 km/h at HOLD
-cadence; vEgo closes that within a second.
+The `max` matters: capping the destination at the ask left the car a median 5
+km/h under the plan (route 45c). The lift applies only while `v_error >
+V_ERROR_DEADZONE`, the same gate the plus branch has, so `vTarget` decides
+*whether* to accelerate and `aTarget` *how hard*. (Lifting regardless would let
+the restore branch chase the gap past that gate once `aTarget` ≥ ~0.25 asks for
+more than its deadzone.) `K_DCC_UP` is the measured 0.107, not shaded like the
+decel side's `K_DCC`: there is no overshoot-into-the-car to fear on the way up.
+There is no pending ledger on the accel side, so steps in flight overshoot the
+gap by up to ~2 km/h at HOLD cadence; vEgo closes that within a second.
 
 Closed-loop bench (530/518/52c/529 × 3 seeds, the lever plant plus a planner
 surrogate that reacts to the simulated speed: e2e feedback on the speed error,
 `a_cruise` against speedlimitd's `vCruiseOut`; validated on 530 at delivered/
 asked 0.40 sim vs 0.43 recorded):
 
-| | current | inverted + below-latch |
+| | setpoint at `vTarget` | inverted + below-latch, without the small-ask fade |
 |---|---|---|
 | accel delivered / asked | 0.33 | **0.90** |
 | accel at `aTarget` 0.1–0.4 | 0.07 | 0.20 m/s² |
@@ -1079,99 +851,46 @@ asked 0.40 sim vs 0.43 recorded):
 | our plus frames / min | 107 | 175 |
 | setpoint direction reversals / min | 3.5–3.9 | **6.0–11.2** |
 
-Two limits to read it by. Under-speed time barely moves: POP itself asks only
-0.1–0.15 m/s² there, and delivering that faithfully is still gentle — 0.11.1's
-pull was the MPC `vTarget` asking for more than `aTarget`. And the reversals
-scale with how strongly the surrogate planner answers the car's own speed
-(6.0 with none, 11.2 at the strongest tried; 454's chatter was 19.3), which the
-bench cannot know: **the on-car check is accel/brake pumping**, alongside
-under-speed time and overspeed past `vCruiseOut`.
+Two limits to read it by. Under-speed time barely moves, because the model
+itself asked only 0.1–0.15 m/s² there, and delivering that faithfully is still
+gentle. And the reversals scale with how strongly the surrogate planner answers
+the car's own speed (6.0 with none, 11.2 at the strongest tried; 454's chatter
+was 19.3), which the bench cannot know.
 
 #### Small-ask lift fade
 
-**Evidence (routes 53b/53e).** Every remaining setpoint flip contains an
-accel-side up leg fired at `vT − vEgo ≈ 0.5 km/h`, the `V_ERROR_DEADZONE`:
-`vTarget` leads the car by about 0.5 km/h in steady cruise. At `aT ≈ +0.1` the
-lift put the setpoint at about `vEgo + 2.1 km/h`: about 1.6 km/h past
-`vTarget` (0.4 km/h past its hold point `vT + DCC_HOLD_OFFSET_KMH`), enough that
-the car overshot `vT` and the decel side took it back: a ±3 km/h cycle every
-3–6 s.
+**Why fade.** `vTarget` leads the car by about 0.5 km/h in steady cruise, right
+at the `V_ERROR_DEADZONE`. With the full lift, every setpoint flip on routes
+53b/53e contained an accel-side up leg fired there: at `aT ≈ +0.1` the lift put
+the setpoint at about `vEgo + 2.1 km/h`: about 1.6 km/h past `vTarget` (0.4 km/h
+past its hold point `vT + DCC_HOLD_OFFSET_KMH`), enough that the car overshot
+`vT` and the decel side took it back: a ±3 km/h cycle every 3–6 s.
 
-**Formula** (`accel_lift_target`, `ACCEL_LIFT_FADE = 0.3`, the width of
-`HOLD_OFFSET_FADE`):
+`fade` takes the lift in linearly up to `ACCEL_LIFT_FADE` = 0.3 m/s² (the width
+of `HOLD_OFFSET_FADE`), so it is complete at `aT ≥ 0.3`; at `aT` 0.1 the lift is
+0.31 km/h instead of 0.93. Continuous in `accel`. Only the lift past `vTarget`
+is faded: the outer `max(v_target, ...)` still keeps the destination at or above
+`vTarget`.
 
-```
-lift_kmh  = accel / K_DCC_UP * min(1, accel / ACCEL_LIFT_FADE)
-sp_target = max(v_target, vEgo + min(lift_kmh + DCC_HOLD_OFFSET_KMH, ACCEL_BIAS_MAX))
-```
-
-The lift term fades in linearly, so it is unchanged at `aT ≥ 0.3`; at `aT` 0.1
-it is 0.31 km/h instead of 0.93. Continuous in `accel`.
-
-**The floor keeps the 45c lesson.** The outer `max(v_target, ...)` stays: the
-destination is never capped below `vTarget`, only the lift past it is faded.
-
-**Bound.** The shortfall against the old law is `(a / K_DCC_UP)(1 − a / 0.3)`,
+**Bound.** The shortfall against the full lift is `(a / K_DCC_UP)(1 − a / 0.3)`,
 at most 0.70 km/h, at `aT` 0.15, and zero from 0.3 up.
 
-**Dropped variant.** A hard cap at `vT` + hold offset + (aT − 0.1)/K_DCC_UP
-(A0 = 0.1) was tried first and dropped: the informal replay sim gave only −1 to
-−7 % flips. The same sim predicts the fade at flips −13 to −20 % and small-ask
-delivery −6 to −13 % (unvalidated).
-
-**On-car criteria.** Flips are judged per stratum, mix-standardised to the
-53b/53e lead share (0.62). Baselines: lead-following 2.78/min, free road
-1.08/min, standardised 2.13/min.
-
-- Success: standardised ≤ 1.3/min (−40 %) and the driver no longer notices.
-- Partial (the expected outcome): a 15–40 % flip cut.
-- Under 15 %: revert.
-
-Revert if any of these:
-
-- small-ask delivery (aT 0.1–0.3, off flat) < 0.71;
-- lead-following flips > 3.34/min;
-- free-road lag behind vTarget (more than 2 km/h under vCruiseOut **and** more than 1 km/h behind vTarget) > 25 s per free-road minute (1.5× the 53b/53e pooled 16.9). Replaces the under-vCruiseOut line on 2026-11-18: on free road the e2e model sets the pace 99–100 % of the time (aT p50 +0.07..+0.13), so under-vCruiseOut time measures the model, not this controller. Route 545: 19.5;
-- over-vT share > 1 %;
-- hard/min > 2× baseline (0.27);
-- any 0x194 reject while DCC is enabled;
-- the driver reports sluggish acceleration;
-- a flip cut under 15 %.
-
-Rollback target: 3b21068.
-
-**Result on 545 + 546 (f571a02).** Flips −19 % standardised (partial), flat
-cruise −91 %, no logged revert line crossed. The driver reported sluggish
-catch-up on 546, a revert line. The overall delivery figure (0.84) hid where
-the loss sat: on asks at aT 0.03–0.10 the car got 0.28–0.30 of the ask against
-0.77–0.82 before, and 0.70–0.74 against 0.87–0.93 at 0.10–0.20.
-
 **Sustained asks get the full lift back** (`ACCEL_LIFT_FADE_HOLD = 2.0` s,
-`ACCEL_LIFT_FADE_RAMP = 1.0` s, `accel_ask_age`). The flips and the
-sluggishness separate by how long the positive ask has lasted, not by where the
-car is against vCruiseOut (the fade's flip cut was lead-following more than
-3 km/h under vCruiseOut, 2.62 → 1.51/min; near vCruiseOut it cut nothing):
+`ACCEL_LIFT_FADE_RAMP = 1.0` s, `accel_ask_age`). With the fade alone, asks at
+`aT` 0.03–0.10 got 0.28–0.30 of the ask, against 0.77–0.82 with the full lift.
+The flips and that sluggishness separate by how long the positive ask has
+lasted, not by where the car is against vCruiseOut:
 
-| | 53b/53e | 545/546 (fade) |
+| | full lift (53b/53e) | fade alone (545/546) |
 |---|---|---|
 | flips with the up leg within 2 s of the ask turning positive | 80 / 96 | 60 / 71 |
 | small-ask time with the ask older than 3 s | 56–61 % | 56–63 % |
 | delivery on those asks (aEgo 1 s later / aT) | 0.83–0.93 | 0.63–0.67 |
 
-```
-fade      = min(1, accel / ACCEL_LIFT_FADE)
-sustained = clip((ask_age − ACCEL_LIFT_FADE_HOLD) / ACCEL_LIFT_FADE_RAMP, 0, 1)
-lift_kmh  = accel / K_DCC_UP * (fade + (1 − fade) * sustained)
-```
-
 `ask_age` is the time since `actuators.accel` last turned positive; any
-non-positive ask, a gas press or disengagement restarts it. Up to 2 s the law is
-the fade; from 3 s it is the pre-fade law (3b21068); between, a linear ramp of at
-most 0.7 km/h per second. The floor and the 0.70 km/h shortfall bound are
-unchanged. Rough expectation from the logged split (not a validated sim): flips
-about 1.55/min unstandardised against 2.20 before (fade 1.40), sustained-ask
-delivery back near 0.83–0.93. On-car criteria and revert lines as above, with
-the driver's catch-up feel the deciding check. Rollback target: f571a02.
+non-positive ask, a gas press or disengagement restarts it. Up to 2 s the lift
+is faded; from 3 s it is full; between, a linear ramp of at most 0.7 km/h per
+second.
 
 ### The command gate is a Schmitt trigger
 
@@ -1180,39 +899,17 @@ enough to abandon one halfway. Walking route 459's mid-episode releases — wher
 `|a_ego|` had reached 80% of demand and fell back under 50% while the demand
 was still there — attributes them, and the split is stable across three drives:
 
-**Route 45b measured it, and the targeted category is gone.** Attributing
-releases from the TX stream instead of a re-derived model — was a minus1/minus5
-actually going out within 200 ms of the release?
-
-| attribution | 455 | 459 | **45b** |
-|---|---|---|---|
-| still commanding, DCC lagging | 93% | 77% | **95%** |
-| error 1–3 km/h, **not** commanding | 0% | **19%** | **0%** |
-| error under 1 km/h (nothing left to ask) | 4% | 3% | 5% |
-| on the min-setpoint floor / bias cap | 3% | 1% | 0% |
-| releases per engaged minute | 2.7 | 2.7 | **1.5** |
-
-459's 13-of-70 deadzone abandonments become 0 of 40 on 45b (Fisher exact,
-p = 0.004). What remains is DCC's own lag, which is the plant. Confirming the
-band was live: commanding happens on **38.6%** of samples with the error
-between 1 and 3 km/h on 45b, against 8.3% on 459 — n > 30k both.
-
-Nothing else about 45b is interpretable. Its gain (66%), flips (9.6/min) and
-TX rate (380/min) all sit inside the within-drive spread, and it carried a
-second change — `MIN_SPEED_BUFFER` 5.0 → 1.0, taking the setpoint floor from 35
-to 31 km/h. That floor change did take effect: time pinned to the floor fell
-2.09% → 0.78% of engaged samples.
-
 | cause (route 459, model-derived) | 455 | 459 | 45a |
 |---|---|---|---|
 | inside the 3 km/h deadzone | 51% | **51%** | 50% |
 | still commanding, DCC lagging | 46% | 47% | 50% |
 | bias cap (12 km/h) reached | — | 1% | — |
-| setpoint on the 35 km/h floor | 3% | — | — |
+| setpoint on the minimum-setpoint floor | 3% | — | — |
 
 The lag half is the plant and no constant fixes it. The deadzone half is ours:
-as the setpoint closes on `sp_target` the error drops under 3, commanding
-stops, vEgo keeps falling, the gap shrinks and the decel decays.
+as the setpoint closes on `sp_target` the error drops under 3, and with a single
+deadzone commanding stops, vEgo keeps falling, the gap shrinks and the decel
+decays.
 
 So the full deadzone **opens** an episode and `SETPOINT_HOLD_DEADZONE` = 1 km/h
 **keeps it open**. Noise still cannot start an episode, which is the whole
@@ -1231,15 +928,31 @@ Bench over 459 + 45a's real episodes:
 | flat deadzone 1 | 68% | 7.0 |
 
 Two-thirds of the decel a flat 1 km/h band would buy, for +0.3 flips/min
-instead of +4.0. This is the asymmetry the deadzone note keeps the door open
-for — but on the **enter-vs-continue** axis, not down-vs-up.
+instead of +4.0.
 
-**`SETPOINT_BIAS_MAX` is not the lever here**, and was measured before this was
-built: the cap accounts for 1 of 70 mid-episode releases on 459. It binds on
-0.77% of engaged samples, and within that band the gap actually reaches 12 km/h
-only 2.7% of the time (median achieved 8.4 against 12.0 asked). Raising it to
-15 would be physically tidy — 15 × 0.0935 = −1.40, the plant's saturation
-point — but it addresses ~1% of the symptom.
+**Route 45b, the first with the hold band, measured it on the car.** Attributing
+releases from the TX stream instead of a re-derived model — was a minus1/minus5
+actually going out within 200 ms of the release?
+
+| attribution | 455 | 459 | **45b** |
+|---|---|---|---|
+| still commanding, DCC lagging | 93% | 77% | **95%** |
+| error 1–3 km/h, **not** commanding | 0% | **19%** | **0%** |
+| error under 1 km/h (nothing left to ask) | 4% | 3% | 5% |
+| on the min-setpoint floor / bias cap | 3% | 1% | 0% |
+| releases per engaged minute | 2.7 | 2.7 | **1.5** |
+
+459's 13-of-70 deadzone abandonments become 0 of 40 on 45b (Fisher exact,
+p = 0.004). What remains is DCC's own lag, which is the plant. Confirming the
+band was live: commanding happens on **38.6%** of samples with the error
+between 1 and 3 km/h on 45b, against 8.3% on 459 — n > 30k both.
+
+**`SETPOINT_BIAS_MAX` is not the lever here**: the cap accounts for 1 of 70
+mid-episode releases on 459. It binds on 0.77% of engaged samples, and within
+that band the gap actually reaches 12 km/h only 2.7% of the time (median
+achieved 8.4 against 12.0 asked). Raising it to 15 would be physically tidy — 15
+× 0.0935 = −1.40, the plant's saturation point — but it addresses ~1% of the
+symptom.
 
 The debt-repay branch deliberately does **not** use this deadzone — it fires at
 one step's yield. The deadzone exists to stop a noisy `a_cmd` churning
@@ -1252,11 +965,11 @@ car, so the planner already computes vTarget/aTarget at that horizon.
 
 #### The debt ledger
 
-The restore branch only runs while openpilot is driving,
-so every exit that stops us commanding parks the bias in DCC's setpoint memory:
-the driver resumes expecting their set speed and gets one up to 12 km/h low,
-braking into it. `setpoint_debt` is how many km/h the setpoint is still
-below the point we borrowed it from, capped at `SETPOINT_BIAS_MAX`.
+The restore branch only runs while openpilot is driving, so every exit that
+stops us commanding parks the bias in DCC's setpoint memory: the driver resumes
+expecting their set speed and gets one up to 12 km/h low, braking into it.
+`setpoint_debt` is how many km/h the setpoint is still below the point we
+borrowed it from, capped at `SETPOINT_BIAS_MAX`.
 
 The hand-back point is `CS.out.vCruise`, **latched while openpilot is
 driving**. It cannot be read live at repay time: `v_cruise` only tracks the
@@ -1269,34 +982,23 @@ there is nothing live to reconcile against — and when `cruiseState.available`
 goes away, since the setpoint memory goes with it.
 
 Debt is **measured, not accounted**: `handback − cruiseState.speed`, capped.
-An earlier version counted transmitted frames and was wrong — it pinned to the
-cap after 4 frames (60 ms), because DCC only steps the setpoint once per 200 ms
-slot, and the repay then declared itself settled after 0.6 s having actually
-returned about 3 km/h. Reading the setpoint back is self-correcting: a step DCC
-drops is still visible as debt and the repay simply continues. The tests model
-DCC's one-step-per-slot behaviour for the same reason — a harness that holds
-the setpoint fixed cannot see this class of bug at all.
+Counting transmitted frames would be wrong: DCC steps once per 200 ms slot, not
+per frame. Reading the setpoint back is self-correcting: a step DCC drops is
+still visible as debt and the repay simply continues. The tests model DCC's
+one-step-per-slot behaviour for the same reason — a harness that holds the
+setpoint fixed cannot show the difference.
 
-The repay always lands **after a standby round-trip**, never during the
-disengage itself: an openpilot disengage raises `cruise_cancel`, which outranks
-the repay and takes DCC to standby first. The debt survives standby and is
-settled when the driver brings DCC back — `CC.enabled` is still false at that
-point, which is the state the repay branch is written for. It repays with
-`plus1` at `SINGLE` for the same reason the restore branch does.
+An openpilot disengage raises `cruise_cancel`, which outranks the repay and
+takes DCC to standby. DCC only comes back through a stalk press, and that press
+drops the claim. So in practice the setpoint is raised again by the restore
+branch once openpilot re-engages; the repay branch is a fallback for DCC being
+on without openpilot and without a stalk press. It repays with `plus1` at
+`SINGLE` for the same reason the restore branch does.
 
 Repaying is not a new action, it is undoing one of ours, so it is not the kind
 of button use the HMI rule (buttons are for deliberate actions only) forbids.
 It is bounded by the ledger, gentle (≤ 0.19 m/s²), and yields immediately: the
 enclosing guard drops it the moment the driver touches the stalk.
-
-**Duty cycle is the risk to watch.** This raises decel commanding from 6.7% to
-~47% of engaged time — 7× the 0x194 counter-overwrite exposure — while
-direction flips stay flat (~4/min), so it is sustained commanding, not chatter
-(an LPF on `accel` changes nothing). Every step is still +1 and every in-burst
-slot is still overwritten, but sustained holds of this length are beyond
-anything driven so far; the longest healthy hold on record is 6.28 s on route
-44b. **Check the merged +1 rate on the first drive** — it should stay in the
-94% band, not the 55% that flagged the slot law.
 
 ### How DCC accepts 0x194
 
@@ -1321,19 +1023,15 @@ through. That is what `cruise_burst_released` handles: after a pause long
 enough for SZL to slip through, the next command resyncs from RX rather than
 resuming our own sequence (see *The counter machinery* below).
 
-**Correction, 2026-09-06.** This section previously stated that DCC accepts a
-frame iff `(1 + M − K) mod 15 ∈ [1, 7]`, and that the counter-overwrite works by
-keeping our counter inside a forward window. **That is not the mechanism**, and
-building on it put DTC 5ECE + CD95 on the car twice (routes 44c seg 24, 450 seg
-18): a change that advanced the counter 16 per slot instead of +1 per frame
-dropped the merged stream's +1 rate from ~94% to ~55%, and DCC matured the fault
-after ~95 s of engaged driving and latched cruise off. Reverted in `12a3f57`.
+**Not a counter window.** DCC does not accept frames by
+`(1 + M − K) mod 15 ∈ [1, 7]`. Advancing the counter 16 per slot instead of +1
+per frame dropped the +1 rate from ~94% to ~55% and stored DTC 5ECE + CD95 twice
+(routes 44c, 450).
 
-`cruise_burst_release_safe()` still carries the old `(1 + M − K) mod 15` test.
-It is retained because it is what currently gates when the trailing `act=0`
-overwrite stops, and that behaviour is field-proven — but its stated rationale
-is wrong, and it should be revisited against the timing rule rather than
-extended.
+`cruise_burst_release_safe()` does use a `(1 + M − K) mod 15 ∈ [1, 7]` test. It
+is kept because it gates when the trailing `act=0` overwrite stops, and that
+behaviour is field-proven — but it is not a model of how DCC accepts frames, so
+revisit it against the timing rule rather than extend it.
 
 Evidence — merged 0x194 stream after timing suppression, fraction of +1 steps:
 
@@ -1369,7 +1067,7 @@ the trailing block, the handoff latch, `PRE_TICK_LEAD`, `BURST_LIVE_WINDOW`).
 - **Trailing overwrite.** When commanding stops (or idles inside a deadzone)
   with the burst still live, neutral `act=0` frames continue at the burst's
   cadence until `cruise_burst_release_safe()` says SZL may take over. That gate
-  still uses the retracted `(1 + M − K) mod 15 ∈ [1, 7]` test (see above), and
+  uses the `(1 + M − K) mod 15 ∈ [1, 7]` test (see above), and
   it is what produced the protective `K ≥ 10` burst floor on the field-clean
   routes. A consequence: a short SINGLE burst can take longer than a 200–300 ms
   deadzone pause to become release-safe, so the pause is filled with trailing
@@ -1397,7 +1095,7 @@ defines an `AngleControl` mode, but only torque control is used.
 
 ### Driver-spin hold
 
-**Failure it removes** (2026-10-25)**.** The servo is a voltage-mode FOC actuator with a
+**Failure it removes.** The servo is a voltage-mode FOC actuator with a
 no-load speed of ~210 deg/s at its output, ~143 deg/s at the column through
 the 17:25 printed gears. When the driver spins the wheel *along* the command
 faster than that, the voltage limit collapses the motor's output and
@@ -1432,7 +1130,7 @@ voice button or the gas pedal (there is no column torque sensor), the 4f8
 episode only had it set because the driver was accelerating, and a column
 rate above the servo's no-load speed is by itself proof of an external hand.
 Threshold 150 sits above the 143 deg/s the servo can reach on its own.
-Replay over routes 4f1–4ff (2.8 h engaged, scratch `hold_replay.py`, panda
+Replay over routes 4f1–4ff (2.8 h engaged, panda
 model calibrated to the logged src-193 rejections: 93/93 on 4f7 s0, 51/51 on
 4f7 s13): 150/100 holds for 147 frames in total, turns the 4f8 burst's 27
 model violations into 0; 180/120 fires 23 frames and misses it; 120/80 fires
@@ -1445,15 +1143,15 @@ startup/stop on drives with fast hand steering.
 
 ### Servo re-arm after soft-off
 
-**The latch** (2026-10-26)**.** When the servo misses the command stream for 5 frames
+**The latch.** When the servo misses the command stream for 5 frames
 (`CAN_rx_validate_tick`, firmware `main.c`) it enters `SOFT_TORQUE_OFF`: it
 ramps its output to zero at 2 Nm/s, sets `CONTROL_STATUS` bit2, and from then
 on ignores every `TorqueControl` frame. Only an `Off` frame clears the latch
 (`StepperCtrl_setMotionMode` resets `enableSoftOff` in `STEPCTRL_OFF` alone;
-`Msg.h`: "Command Off after SoftOff to re-enable control"). The controller used
-to keep sending `TorqueControl` into the dead servo. Its only exit was the
-carstate debounce: 10 frames of the bit raise `steerFaultTemporary`, selfdrived
-drops `latActive`, the `SoftOff` branch sends frames carrying the *reported*
+`Msg.h`: "Command Off after SoftOff to re-enable control"). Without a re-arm the
+controller would keep sending `TorqueControl` into the dead servo, and the only
+exit would be the carstate debounce: 10 frames of the bit raise
+`steerFaultTemporary`, selfdrived drops `latActive`, the `SoftOff` branch sends frames carrying the *reported*
 torque and waits for it to reach exactly zero before the `Off` goes out, and
 the reported torque is the servo's own 2 Nm/s decay. Logged dead steering:
 990 ms on route 4f7 s0 (93 rejected frames, 12 `SoftOff` frames), 110 ms per
@@ -1477,7 +1175,7 @@ we commanded is cleared by our own `Off`.
 **What it buys.** The recovery drops from the fault debounce plus the servo's
 decay (110–990 ms) to about two frames plus the ramp, with no
 `steerFaultTemporary` and no alert. It also covers a quick disengage/re-engage
-that lands on a servo still latched by our own `SoftOff` (previously dead
+that lands on a servo still latched by our own `SoftOff` (otherwise dead
 until the next fault). The panda always passes mode 0 (`safety/bmw.h`), and
 mode 0 carries zero torque, so the re-arm frame can never be rejected.
 
@@ -1491,12 +1189,12 @@ frames.
 
 ### Servo torque ceiling
 
-Added 2026-11-02. The panda's `TorqueMotorLimited` check (`dist_to_meas_check`) allows a servo
+The panda's `TorqueMotorLimited` check (`dist_to_meas_check`) allows a servo
 command of at most `max(reported over the last 6 STEERING_STATUS samples, 0) +
 max_torque_error` (1 Nm) — and the mirror image for negative commands. The
-carcontroller's `apply_dist_to_meas_limits` never mirrored it
-(`STEER_ERROR_MAX = 999` since the port), so wherever the servo could not follow
-the command the panda was the first to notice.
+carcontroller's `apply_dist_to_meas_limits` does not mirror it
+(`STEER_ERROR_MAX = 999`), so without a ceiling the panda is the first to notice
+wherever the servo cannot follow the command.
 
 Route 511 seg 1 (~22 km/h, tight turn, wheel −100..−143°): the controller ramped
 to 9.6 Nm while the servo reported 6.4–8.8 Nm, saturated at 8.4–8.8 (no report on 4f7–511 exceeds
@@ -1526,8 +1224,7 @@ spins the wheel along the command it holds at the report itself (margin 0).
   status is RX-checked and steering commands are allowed. Without it, neither:
   a car with no servo engages longitudinal-only instead of the panda holding
   `controls_allowed` false on a missing 0x22F, which selfdrived reports as
-  `controlsMismatch` (route 4a7, servo unplugged). Firmware before this change
-  ignores the param, so update the plugin first and flash second.
+  `controlsMismatch` (route 4a7, servo unplugged).
 - **TX allow-list**: `CruiseControlStalk` (0x194, PT-CAN and F-CAN), UDS to the
   DME on PT-CAN (0x7E0 / 0x7DF), and — servo param only —
   `STEPPER_STEERING_COMMAND` (F-CAN / AUX-CAN).
@@ -1541,7 +1238,7 @@ spins the wheel along the command it holds at the report itself (margin 0).
   always returns the 12 Nm of standstill. The safety suite expects 12 Nm at every
   speed and does not catch it. Fixing it is a firmware change that would start
   rejecting commands at speed, so it needs on-car validation (see *Known issues*).
-- **Firmware build/flash** (2026-08-14): `safety/build_firmware.sh` injects the
+- **Firmware build/flash**: `safety/build_firmware.sh` injects the
   plugin-owned `bmw.h` + `tests/test_bmw.py` into the firmware workspace
   (`~/openpilot`, dzid26 fork with the F4-capable `OxygenLiu/panda`; panda
   pinned at `a0848226`), runs the safety suite, builds
@@ -1550,29 +1247,25 @@ spins the wheel along the command it holds at the report itself (margin 0).
   note the device lib's `Panda.flash()` hangs on F4 re-enumeration and
   hardcodes H7 sector layout — call `Panda.flash_static(handle, code,
   mcu_type=McuType.F4)` with the panda already in bootstub instead.
-- **Safety-model ordinal on openpilot 0.11.2 and later, 1.0 included** (2026-11-02): upstream
-  opendbc declares `SafetyModel.bmw @37` (with byd @35, volvo @36, mg @38),
-  so the manifest's injection is a no-op and openpilot asks the panda for mode
-  37; the 0.11.1 base asks for the firmware workspace's `SAFETY_BMW` 35. The
-  build registers `bmw_hooks` under both, so one image serves both bases and
-  can be flashed and verified on 0.11.1 before the base moves. The script
-  refuses if 37 is already taken in the workspace; the safety suite runs again
-  through 37 (servo and no-servo configs) and checks 36/38 stay unknown. A
-  panda still on the 35-only image (`a552508f`, Sep 30) will not enter BMW
-  safety under 0.11.2 or 1.0 and nothing engages: flash the dual image first
-  (signature `39f4d7f6`, `DEV-a0848226`, 58660 B).
+- **Safety-model ordinal.** opendbc declares `SafetyModel.bmw @37`, so the
+  manifest's injection is a no-op and openpilot asks the panda for mode 37. The
+  firmware workspace's own `SAFETY_BMW` is 35; the build registers `bmw_hooks`
+  under both and refuses if 37 is taken. A panda with a 35-only image never
+  enters BMW safety and nothing engages. Current image: signature `39f4d7f6`,
+  `DEV-a0848226`, 58660 B.
 - **RX checks** on brake, gas, speed, either cruise-status message and the
   stalk, plus the stepper status when the servo param is set.
 - `disable_forwarding = true`; cruise-engaged state is taken from the DCC/NCC
   status messages.
-- **LKA mode** (2026-08-14): DCC engaging latches `controls_allowed`; DCC
-  dropping does NOT clear it (lateral continues while the driver owns
-  gas/brake), and `brake_pressed` is deliberately not reported — brake means
+- **LKA mode**: DCC engaging latches `controls_allowed`. A rising edge of the
+  driver's plus/minus stalk latches it too, because DCC cannot engage below
+  30 km/h; resume and cancel do not. DCC dropping does NOT clear it (lateral
+  continues while the driver owns gas/brake), and `brake_pressed` is deliberately not reported — brake means
   "drop to LKA", not "kill steering". Openpilot owns ALL disengagement
   semantics (two-stage cancel etc.); panda follows it down via the stock
   firmware heartbeat (`controls_allowed && !heartbeat_engaged` for 3 s clears
   `controls_allowed`; lost heartbeat → SILENT) and enforces the torque limits.
-- **No servo, no LKA** (route 4ac, 2026-10-01): without `STEPPER_SERVO_CAN`
+- **No servo, no LKA** (route 4ac): without `STEPPER_SERVO_CAN`
   the mode is bypassed in openpilot alone — `lka_mode` adds `pcmDisable` on any
   DCC drop and leaves brake/cancel to stock, `should_button_enable` drops the
   sub-30 stalk engage, and the UI shows no LKA badge or grey border. The
@@ -1608,7 +1301,7 @@ The panda side is in *Panda safety* (LKA mode, No servo).
   re-engagement for the rest of the drive. `State.overriding` keeps `latActive`
   (it is in `ACTIVE_STATES`) and still yields to `USER_DISABLE`, so the stage-2
   cancel is unaffected.
-- **Sub-30 stalk engage on a fresh boot** (route 418 seg 0, 2026-08-22). `card.py`
+- **Sub-30 stalk engage on a fresh boot** (route 418 seg 0). `card.py`
   calls `initialize_v_cruise` only on the `carControl.enabled` rising edge, so
   `carState.vCruise` is 255 (unset) until openpilot has engaged once in the
   drive. Stock refuses entry on any `accelCruise`/`resumeCruise` event while
@@ -1627,7 +1320,7 @@ The panda side is in *Panda safety* (LKA mode, No servo).
   that is DCC's `CruiseActive` and openpilot never cancels DCC for it, so the
   alert is false. It can happen when selfdrived restarts mid-drive with DCC
   engaged, so it is stripped in every state.
-- **Gears** (route 3fb seg 2, user ruling 2026-08-16). Any definite gear other than
+- **Gears** (route 3fb seg 2). Any definite gear other than
   Drive disengages at once, FULL or LKA, through `pcmDisable` (`USER_DISABLE` with
   the normal chime; it never occurs otherwise on this car with a servo, since
   `pcmCruise` is false) instead of `wrongGear`'s "Gear not D" countdown.
@@ -1735,8 +1428,7 @@ TX comes back as src 192 (counted as `tx_rejected`; a rejected first request sto
 identification lists 18 modules (JBBF, MRS, CDC, CAS, DWA, SINE, FZD, KOMBI, MOSTGW, CCC, PDC, FAS, FRM,
 IHKA besides these four), but those sit on K-CAN / MOST behind the gateway and answer a tester on
 the OBD port only; their replies never reach the PT-CAN the C3 listens on. Their codes are out of
-reach, and the page says nothing about them. The F-CAN and a functional-broadcast probe that checked
-this were one-shot runs and have been removed.
+reach, and the page says nothing about them.
 
 EGS answers a read with `7F 18 78` (response pending) and then `58 ..` about 20 ms later; the scan treats
 `78` as "keep waiting" for reads and clears alike.
@@ -1837,7 +1529,7 @@ From `plugin.json` — **eleven** hooks:
 |---|---|---|
 | `controls.lat_controller_init` | `on_lat_controller_init` (`bmw.latcontroller`) | installs the custom BMW lateral controller — see [LATERAL_CONTROLLER.md](LATERAL_CONTROLLER.md) |
 | `controls.post_actuators` | `on_post_actuators` (`register`) | overwrites `actuators.speed` with `long_plan.vTarget` (time-aligned with aTarget) for the DCC v_error gate |
-| `car.cruise_initialized` | `on_cruise_initialized` (`register`) | cruise-ceiling memory: restore `v_cruise_kph_last` (30–145 km/h) on re-engage; otherwise (unless stock resumed the last speed) start at `INITIAL_ENGAGE_KPH` = 100 km/h or the current set speed if higher — openpilot 0.11.2 dropped its 105 km/h experimental-mode start (#39077). In speedlimitd's default mode its `car.v_cruise_update` hook writes MAX into the set speed from the next tick on, so this result only lasts without speedlimitd, without a limit from it, or in its manual mode |
+| `car.cruise_initialized` | `on_cruise_initialized` (`register`) | cruise-ceiling memory: restore `v_cruise_kph_last` (30–145 km/h) on re-engage; otherwise (unless stock resumed the last speed) start at `INITIAL_ENGAGE_KPH` = 100 km/h or the current set speed if higher — this deliberately overrides openpilot's Initial Max Speed (`InitialCruiseSpeedKph`, default 40) when that is lower. In speedlimitd's default mode its `car.v_cruise_update` hook writes MAX into the set speed from the next tick on, so this result only lasts without speedlimitd, without a limit from it, or in its manual mode |
 | `car.post_fingerprint` | `on_post_fingerprint` (`dtc_scan`) | fault-code scan and queued clear inside the ignition-on ELM327 window (see Fault code scan) |
 | `desire.lane_change_confirm` | `on_lane_change_confirm` (`auto_lane_change`) | start the lane change at the end of the third flash when the toggle is on (see Auto Lane Change) |
 | `ui.vehicle_settings` | `on_vehicle_settings` (`register`) | append the Auto Lane Change, Engine Data Overlay, Fault Code Scan, K-CAN on CAN2 (only when catpilot has the param) and Lateral Damping rows + the Resume Button note to the Driving panel's vehicle section (only when `CP.brand == 'bmw'`) |
@@ -1849,8 +1541,8 @@ From `plugin.json` — **eleven** hooks:
 
 The `ui.vehicle_settings` hook is **dispatched by** the `ui_mod` plugin from
 inside its Driving panel: when a car is detected, ui_mod draws a vehicle
-heading (brand emblem from `logos/icons/bmw.png` via `CP.brand`, plus the
-fingerprint) and runs `ui.vehicle_settings` to collect car-specific rows —
+heading (brand emblem from `logos/icons/`, chosen from the fingerprint,
+`BMW_E90` → `bmw.png`; plus the fingerprint) and runs `ui.vehicle_settings` to collect car-specific rows —
 this plugin's `on_vehicle_settings` is the producer. These rows render within
 the Driving panel.
 
@@ -1927,17 +1619,18 @@ bmw_e9x_e8x/
 
 ## Known issues / notes
 
-- **`lagd` never converges** for this car (it correlates on
-  `latcontrol_torque` telemetry the custom controller doesn't produce), so
-  `lateralDelay.lateralDelay` is permanently pinned at `steerActuatorDelay + 0.2`.
+- **`lagd` has not converged on this car** (reason not established, see
+  LATERAL_CONTROLLER.md §10), so `lateralDelay.lateralDelay` stays at its initial
+  value `steerActuatorDelay + 0.2`. That is an observation, not a guarantee: a
+  converged estimate would be used, clamped to 0.15–0.65 s.
   `steerActuatorDelay` is modeld's look-ahead knob: 0.4 → `lateralDelay` 0.6 s →
   modeld's `lat_action_t` 0.675 s. Route 4d9 (2026-10-12) tried 0.7, to match
   the measured straight-line loop delay (target → yaw 0.90–1.0 s, routes 4d4 and
   4d5), and was "hardly driveable": the model's own corrections overshot, about
   twice the sway-band oscillation. That 0.9–1.0 s is mostly rack stiction on small
   corrections, not a pure delay, so do not feed it to the model. The controller's
-  own cadence is `CONTROL_HORIZON_S` (0.65 s) and does not follow it — see
-  LATERAL_CONTROLLER.md §10 and §12.
+  own timing comes from `CONTROL_HORIZON_S` (0.65 s; a decision every 300 ms) and
+  does not follow it — see LATERAL_CONTROLLER.md §10 and §12.
 - **The panda's speed-scaled torque limit is inert** (see *Panda safety*):
   `bmw.h` never updates `vehicle_speed`, so the limit is 12 Nm at every speed.
   Fixing it needs a firmware change with on-car validation.
