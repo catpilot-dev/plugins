@@ -1,0 +1,223 @@
+diff --git a/src/platforms/rcore_comma_display.c b/src/platforms/rcore_comma_display.c
+index 19b32af3..494c3d6a 100644
+--- a/src/platforms/rcore_comma_display.c
++++ b/src/platforms/rcore_comma_display.c
+@@ -5,6 +5,7 @@
+ #include <sys/mman.h>
+ #include <drm_fourcc.h>
+ #include <linux/videodev2.h>
++#include "rcore_comma_rotate.h"
+ 
+ // the msm ION interface of the 4.9 kernel (linux/ion.h, linux/msm_ion.h)
+ typedef int ion_user_handle_t;
+@@ -50,6 +51,9 @@ static struct {
+   ion_buffer target, panel[2];
+   uint32_t framebuffers[2];  // of the panel buffers, on the platform's own DRM fd
+   int back;
++  // rotate on the CPU instead of with the rotator: RAYLIB_COMMA_CPU_ROTATE=1, or after the rotator fails once
++  bool cpu_rotate;
++  bool upside_down;  // RAYLIB_COMMA_CPU_ROTATE=2: rotate the other way, for a panel that turns out to be mounted the other way
+ } display = {.ion_fd = -1, .rotator_fd = -1};
+ 
+ static int ion_alloc(ion_buffer *buffer, size_t size, bool cached) {
+@@ -96,9 +100,15 @@ static int display_setup(void) {
+                            .fmt.pix = {.width = panel_height, .height = panel_width, .pixelformat = DRM_FORMAT_ABGR8888}};
+   struct v4l2_format out = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
+                             .fmt.pix = {.width = panel_width, .height = panel_height, .pixelformat = DRM_FORMAT_ABGR8888}};
+-  if (ioctl(display.rotator_fd, VIDIOC_S_CTRL, &rotate) || ioctl(display.rotator_fd, VIDIOC_S_CTRL, &flip)) return -errno;
+-  if (ioctl(display.rotator_fd, VIDIOC_S_FMT, &in) || ioctl(display.rotator_fd, VIDIOC_S_FMT, &out)) return -errno;
+-  if (in.fmt.pix.bytesperline != (uint32_t)panel_height * 4) return -EINVAL;  // rlsw's rows aren't padded
++  if (display.cpu_rotate) {
++    in.fmt.pix.bytesperline = (uint32_t)panel_height * 4;
++    out.fmt.pix.bytesperline = (uint32_t)panel_width * 4;
++    in.fmt.pix.sizeimage = out.fmt.pix.sizeimage = (uint32_t)panel_width * panel_height * 4;
++  } else {
++    if (ioctl(display.rotator_fd, VIDIOC_S_CTRL, &rotate) || ioctl(display.rotator_fd, VIDIOC_S_CTRL, &flip)) return -errno;
++    if (ioctl(display.rotator_fd, VIDIOC_S_FMT, &in) || ioctl(display.rotator_fd, VIDIOC_S_FMT, &out)) return -errno;
++    if (in.fmt.pix.bytesperline != (uint32_t)panel_height * 4) return -EINVAL;  // rlsw's rows aren't padded
++  }
+ 
+   // the target is read back while drawing, so it's cached and cleaned before each rotation
+   int ret = ion_alloc(&display.target, in.fmt.pix.sizeimage, true);
+@@ -115,6 +125,8 @@ static int display_setup(void) {
+                       &display.framebuffers[i], 0)) return -errno;
+   }
+ 
++  if (display.cpu_rotate) return 0;
++
+   struct v4l2_requestbuffers requests[2] = {{.count = 1, .type = V4L2_BUF_TYPE_VIDEO_OUTPUT, .memory = V4L2_MEMORY_USERPTR},
+                                             {.count = 2, .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_USERPTR}};
+   for (int i = 0; i < 2; i++) {
+@@ -124,16 +136,34 @@ static int display_setup(void) {
+   return 0;
+ }
+ 
+-// 0 or a negative errno
+-static int display_init(void) {
++static int display_open(bool cpu_rotate) {
++  display.cpu_rotate = cpu_rotate;
+   display.ion_fd = open("/dev/ion", O_RDWR | O_CLOEXEC);
+   if (display.ion_fd < 0) return -errno;
+-  display.rotator_fd = open("/dev/video2", O_RDWR | O_CLOEXEC);  // sde_rotator, a v4l2 mem2mem device
+-  int ret = display.rotator_fd < 0 ? -errno : display_setup();
++  if (!cpu_rotate) display.rotator_fd = open("/dev/video2", O_RDWR | O_CLOEXEC);  // sde_rotator, a v4l2 mem2mem device
++  int ret = !cpu_rotate && display.rotator_fd < 0 ? -errno : display_setup();
+   if (ret) display_close();
+   return ret;
+ }
+ 
++// 0 or a negative errno
++static int display_init(void) {
++  const char *cpu = getenv("RAYLIB_COMMA_CPU_ROTATE");
++  if (cpu && (strcmp(cpu, "1") == 0 || strcmp(cpu, "2") == 0)) {
++    TRACELOG(LOG_INFO, "COMMA: Rotating on the CPU (RAYLIB_COMMA_CPU_ROTATE=%s)", cpu);
++    int ret = display_open(true);
++    display.upside_down = ret == 0 && cpu[0] == '2';
++    return ret;
++  }
++  int ret = display_open(false);
++  if (ret) {
++    // the rotator doesn't work on every kernel (sde_smmu_attach fails on the comma three)
++    TRACELOG(LOG_WARNING, "COMMA: Failed to set up the rotator: %s, rotating on the CPU", strerror(-ret));
++    ret = display_open(true);
++  }
++  return ret;
++}
++
+ // the target to draw into, when it's width x height
+ static uint8_t *display_target(int width, int height) {
+   bool fits = width == platform.drm.mode.vdisplay && height == platform.drm.mode.hdisplay;
+@@ -186,8 +216,8 @@ static void rotator_restart(void) {
+   ioctl(display.rotator_fd, VIDIOC_STREAMON, &capture);
+ }
+ 
+-// rotate the target into the back panel buffer, and give its framebuffer to flip to. 0 or a negative errno
+-static int display_rotate(uint32_t *framebuffer) {
++// rotate the target into the back panel buffer with the rotator. 0 or a negative errno
++static int display_rotate_hw(void) {
+   struct ion_flush_data flush = {.handle = display.target.handle, .vaddr = display.target.map, .length = display.target.size};
+   struct ion_custom_data clean = {.cmd = ION_IOC_CLEAN_CACHES, .arg = (uintptr_t)&flush};
+   if (ioctl(display.ion_fd, ION_IOC_CUSTOM, &clean)) return -errno;
+@@ -196,10 +226,33 @@ static int display_rotate(uint32_t *framebuffer) {
+   if (!ret) ret = rotator_queue(V4L2_BUF_TYPE_VIDEO_CAPTURE, display.back, &display.panel[display.back]);
+   if (!ret) ret = rotator_wait(V4L2_BUF_TYPE_VIDEO_CAPTURE);
+   if (!ret) ret = rotator_wait(V4L2_BUF_TYPE_VIDEO_OUTPUT);
+-  if (ret) {
+-    rotator_restart();
+-    return ret;
++  if (ret) rotator_restart();
++  return ret;
++}
++
++// the rotator is no good: from now on rotate on the CPU
++static void display_use_cpu(int error) {
++  TRACELOG(LOG_WARNING, "COMMA: The rotator failed: %s, rotating on the CPU from now on", strerror(-error));
++  close(display.rotator_fd);
++  display.rotator_fd = -1;
++  display.cpu_rotate = true;
++}
++
++// rotate the target into the back panel buffer, and give its framebuffer to flip to. 0 or a negative errno
++static int display_rotate(uint32_t *framebuffer) {
++  if (!display.cpu_rotate) {
++    int ret = display_rotate_hw();
++    if (!ret) {
++      *framebuffer = display.framebuffers[display.back];
++      return 0;
++    }
++    display_use_cpu(ret);
+   }
++  // the target is in the CPU's cache, the panel buffer isn't cached
++  int width = platform.drm.mode.vdisplay;
++  int height = platform.drm.mode.hdisplay;
++  comma_rotate((const uint32_t *)display.target.map, (uint32_t *)display.panel[display.back].map, width, height,
++               platform.canonical_zero != display.upside_down);
+   *framebuffer = display.framebuffers[display.back];
+   return 0;
+ }
+diff --git a/src/platforms/rcore_comma_rotate.h b/src/platforms/rcore_comma_rotate.h
+new file mode 100644
+index 00000000..d24a521a
+--- /dev/null
++++ b/src/platforms/rcore_comma_rotate.h
+@@ -0,0 +1,80 @@
++// CPU rotation of the display's target to a panel buffer, for when the sde_rotator can't (see rcore_comma_display.c).
++// Produces what the rotator does with the rotation and vertical flip set in display_setup: the flip comes first.
++//   rotation 90:  panel[r][c] = target[c][r]                       (flipped, then turned clockwise: a transpose)
++//   rotation 270: panel[r][c] = target[h - 1 - c][w - 1 - r]
++// target is src_w x src_h (landscape), panel is src_h x src_w. Pixels are 4 bytes, rows are unpadded.
++#ifndef RCORE_COMMA_ROTATE_H
++#define RCORE_COMMA_ROTATE_H
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#if defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
++
++// plain tiles of 32x32 pixels, any size
++static void comma_rotate_scalar(const uint32_t *src, uint32_t *dst, int src_w, int src_h, bool rotate_270) {
++  // a panel row r reads the target's column r (90) or column w - 1 - r, upwards (270), one target row per panel pixel
++  const ptrdiff_t step = rotate_270 ? -(ptrdiff_t)src_w : (ptrdiff_t)src_w;
++  for (int r0 = 0; r0 < src_w; r0 += 32) {
++    int r1 = r0 + 32 < src_w ? r0 + 32 : src_w;
++    for (int c0 = 0; c0 < src_h; c0 += 32) {
++      int c1 = c0 + 32 < src_h ? c0 + 32 : src_h;
++      for (int r = r0; r < r1; r++) {
++        const uint32_t *s = rotate_270 ? src + (ptrdiff_t)(src_h - 1 - c0) * src_w + (src_w - 1 - r) : src + (ptrdiff_t)c0 * src_w + r;
++        uint32_t *d = dst + (ptrdiff_t)r * src_h + c0;
++        for (int c = c0; c < c1; c++, s += step) *d++ = *s;
++      }
++    }
++  }
++}
++
++#if defined(__ARM_NEON)
++// tiles of 16 target columns (a cache line) x 8 rows, in 4x4 NEON transposes. The target's rows are far apart, so each
++// tile's rows are prefetched one tile ahead: without that this is 4x slower on the comma three's cores
++static inline __attribute__((always_inline)) void comma_rotate_neon(const uint32_t *src, uint32_t *dst, int src_w, int src_h, const bool rotate_270) {
++  for (int r0 = 0; r0 < src_w; r0 += 16) {
++    for (int c0 = 0; c0 < src_h; c0 += 8) {
++      int next = c0 + 8;
++      if (next < src_h) {
++        for (int i = 0; i < 8; i++) {
++          const uint32_t *p = rotate_270 ? src + (ptrdiff_t)(src_h - 1 - next - i) * src_w + (src_w - 16 - r0) : src + (ptrdiff_t)(next + i) * src_w + r0;
++          __builtin_prefetch(p);
++        }
++      }
++      for (int r = r0; r < r0 + 16; r += 4) {
++        for (int c = c0; c < c0 + 8; c += 4) {
++          uint32x4_t v[4];
++          for (int i = 0; i < 4; i++) {
++            v[i] = rotate_270 ? vld1q_u32(src + (ptrdiff_t)(src_h - 1 - c - i) * src_w + (src_w - 4 - r))
++                              : vld1q_u32(src + (ptrdiff_t)(c + i) * src_w + r);
++          }
++          uint32x4x2_t a = vtrnq_u32(v[0], v[1]);
++          uint32x4x2_t b = vtrnq_u32(v[2], v[3]);
++          uint32x4_t t[4] = {vcombine_u32(vget_low_u32(a.val[0]), vget_low_u32(b.val[0])),
++                             vcombine_u32(vget_low_u32(a.val[1]), vget_low_u32(b.val[1])),
++                             vcombine_u32(vget_high_u32(a.val[0]), vget_high_u32(b.val[0])),
++                             vcombine_u32(vget_high_u32(a.val[1]), vget_high_u32(b.val[1]))};
++          uint32_t *d = dst + (ptrdiff_t)r * src_h + c;
++          // rotated by 270 the pixels of the 4x4 come in reverse
++          for (int k = 0; k < 4; k++) vst1q_u32(d + (ptrdiff_t)k * src_h, t[rotate_270 ? 3 - k : k]);
++        }
++      }
++    }
++  }
++}
++#endif
++
++static void comma_rotate(const uint32_t *src, uint32_t *dst, int src_w, int src_h, bool rotate_270) {
++#if defined(__ARM_NEON)
++  if (src_w % 16 == 0 && src_h % 8 == 0) {
++    // the direction is a constant in each, as the loops are hot
++    if (rotate_270) comma_rotate_neon(src, dst, src_w, src_h, true);
++    else comma_rotate_neon(src, dst, src_w, src_h, false);
++    return;
++  }
++#endif
++  comma_rotate_scalar(src, dst, src_w, src_h, rotate_270);
++}
++
++#endif

@@ -31,6 +31,7 @@ launch_chffrplus.sh
        ├─ comma three only (devicetree "comma tici"); anything else: "Not a comma three", nothing patched
        ├─ pycapnp 2.1.0 pin, cache symlinks
        ├─ venv_sync.py --runtime-only   (sync the AGNOS 12.8 venv to uv.lock)
+       ├─ raylib_patch.py               (CPU-rotating raylib comma backend into the venv)
        ├─ GPU/ION/DSP device permissions (kgsl-3d0 ...)
        ├─ stop/mask Weston, install weston-ready stub
        ├─ patch the openpilot tree (panda, pandad, spi, dfu, hardware, process_config)
@@ -157,6 +158,21 @@ framebuffer to DRM. There is no EGL/GLES any more, so the old Adreno-linked back
   fd from a broker (`magic`, `/tmp/drmfd.sock`, AGNOS 19) and otherwise opens `/dev/dri/card0` itself
   only when `NO_MASTER` is set. No broker on AGNOS 12.8. Touch is `/dev/input/event2` (Samsung
   Touchscreen here), backlight `panel0-backlight`, `som_id` 8 → 90° rotation.
+- **§2b screen library (`raylib_patch.py`, `raylib_cpu_rotate/`)** — the backend turns the landscape
+  frame into the portrait panel with the Qualcomm `sde_rotator` (`/dev/video2`), whose jobs all fail on
+  AGNOS 12.8 (`sde_smmu_attach ... err:-28`): with the wheel's library the screen stays on the boot
+  logo. `comma-cpu-rotate.patch` (commaai/raylib `eed0793`) rotates on the CPU instead (NEON, ~8 ms a
+  frame). The built `_raylib_comma.abi3.so` ships as `.xz` (`*.so` is in Git LFS here, and the release's
+  git bundle cannot carry LFS), with its sha256, the source patch and `build_c3.sh`. It is a modified
+  raylib (zlib licence; the wheel keeps the notices in `raylib_nb/licenses/`).
+  After every `venv_sync`, `raylib_patch.py` replaces the venv's file only when its sha256 is that of
+  the file in the `comma-deps-raylib` wheel pinned in `uv.lock` (`.orig.sha256`; `wheel.sha256` names
+  the wheel and a test compares it with catpilot's lock). Already patched: nothing happens, no
+  remount. Any other file, or none: one warning, left alone. The write is a copy next to the target,
+  read back, synced and renamed over it, with `/` rw only meanwhile and re-sealed also on failure.
+  A new raylib pin therefore needs a rebuild, or the screen stays blank and the log says why.
+- **`RAYLIB_COMMA_CPU_ROTATE=1`** — exported by `boot_patch.sh` on the comma three and inherited by the
+  manager: the patched library skips the rotator. `2` rotates the other way; a value already set wins.
 - **§5 Weston** — `systemctl stop weston` + `mask weston` so the UI can take DRM
   master. The stock `weston-ready.service` is replaced with a `oneshot` /
   `RemainAfterExit=yes` `/bin/true` stub: AGNOS `comma.sh` polls
@@ -417,6 +433,8 @@ c3_compat/
   plugin.json      # manifest: type=hook, device_filter=[tici], the hook table above
   boot_patch.sh    # all boot-time patches (sourced by launch_chffrplus.sh)
   venv_sync.py     # uv.lock → AGNOS 12.8 venv synchronizer
+  raylib_patch.py  # swaps the venv's raylib comma backend for the CPU-rotating one
+  raylib_cpu_rotate/  # that library (.xz), sha256 files, source patch, build_c3.sh
   compat.py        # device.health_check hook + startup logging + SSD state
   ssd_health.py    # SsdMonitor: SSD ok/down/absent from sysfs/procfs
   recording_filter.py  # selfdrived.not_running_filter callback
@@ -430,6 +448,7 @@ c3_compat/
   tests/test_compat.py
   tests/test_ssd_health.py, test_recording_filter.py, test_ssd_overlay.py
   tests/test_venv_sync.py, tests/test_boot_patch_v10.py
+  tests/test_boot_patch_system.py, tests/test_raylib_patch.py
   tests/test_health_f4.py   # host-compiles src/pandad/health_f4.h
 ```
 
@@ -445,7 +464,7 @@ runtime dir on every boot. Path resolution goes through `config.py`
 ## Device notes
 
 - **Root FS is sealed read-only.** Every venv write (venv_sync, pycapnp
-  downgrade) does `mount -o remount,rw /` … work …
+  downgrade, the screen library) does `mount -o remount,rw /` … work …
   `mount -o remount,ro /`, and re-seals in a `finally`/guard. The venv is
   root-owned, so installs go through `sudo`.
 - **Persistence.** The systemd changes (Weston mask, `weston-ready` stub) and the

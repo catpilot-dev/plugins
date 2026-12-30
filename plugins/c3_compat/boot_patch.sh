@@ -27,9 +27,16 @@ fi
 # that touches the device (sudo, mounts, systemd, /usr/local, /dev, venv) is skipped.
 _c3_system() { [ "${C3_COMPAT_TREE_ONLY:-0}" != "1" ]; }
 
+# the patched raylib (2b) rotates on the CPU: this kernel's sde_rotator fails. Read at window init.
+export RAYLIB_COMMA_CPU_ROTATE="${RAYLIB_COMMA_CPU_ROTATE:-1}"
+
 echo "[c3_compat] Applying AGNOS 12.8 patches to $OPENPILOT_DIR"
 
 if _c3_system; then
+# the venv python and the installed venv_sync.py (C3_COMPAT_* are test hooks)
+C3_PY="${C3_COMPAT_PYTHON:-/usr/local/venv/bin/python3}"
+VENV_SYNC="${C3_COMPAT_VENV_SYNC:-/data/plugins-runtime/c3_compat/venv_sync.py}"
+
 # 1b. pycapnp: downgrade 2.2.2 → 2.1.0 to fix memory leak on C3
 #     pycapnp 2.2.2 leaks ~6MB/s in Event.new_message() (666k objects/10s).
 #     On C3 with 3.6GB RAM this causes OOM + panda SOM reset in ~60s on-road.
@@ -65,9 +72,16 @@ done
 #    data/.venv_synced_hash. Offline at boot: pip fails, venv_sync stops at the first
 #    network error, logs it and boot continues; the next boot retries. It remounts / rw
 #    around the install and re-seals it itself.
-VENV_SYNC="${C3_COMPAT_VENV_SYNC:-/data/plugins-runtime/c3_compat/venv_sync.py}"
 if [ -f "$VENV_SYNC" ] && [ -f "$OPENPILOT_DIR/uv.lock" ]; then
-  PYTHONPATH="/data/plugins-runtime${PYTHONPATH:+:$PYTHONPATH}" /usr/local/venv/bin/python3 "$VENV_SYNC" --runtime-only 2>&1 | while IFS= read -r line; do
+  PYTHONPATH="/data/plugins-runtime${PYTHONPATH:+:$PYTHONPATH}" "$C3_PY" "$VENV_SYNC" --runtime-only 2>&1 | while IFS= read -r line; do
+    echo "[c3_compat] $line"
+  done
+fi
+
+# 2b. Screen: swap the wheel's raylib comma backend for the CPU-rotating one (raylib_cpu_rotate/).
+#     After venv_sync, so a reinstalled wheel is patched again on the same boot.
+if [ -f "$C3_COMPAT_DIR/raylib_patch.py" ]; then
+  "$C3_PY" "$C3_COMPAT_DIR/raylib_patch.py" 2>&1 | while IFS= read -r line; do
     echo "[c3_compat] $line"
   done
 fi
