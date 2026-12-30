@@ -241,10 +241,10 @@ def pinned(name):
 
 
 def test_shipped_library_matches_its_sha256():
-  assert pinned(f'{SO}.sha256').startswith('353c8de6')
+  assert pinned(f'{SO}.sha256').startswith('9640f4ec')
   assert sha(lzma.decompress((ASSETS / f'{SO}.xz').read_bytes())) == pinned(f'{SO}.sha256')
   assert pinned(f'{SO}.orig.sha256') != pinned(f'{SO}.sha256')
-  assert (ASSETS / 'comma-cpu-rotate.patch').is_file() and (ASSETS / 'build_c3.sh').is_file()
+  assert 'restore_brightness' in (ASSETS / 'comma-cpu-rotate.patch').read_text() and (ASSETS / 'build_c3.sh').is_file()
 
 
 def test_the_target_is_the_venvs_raylib_nb():

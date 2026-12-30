@@ -1,3 +1,47 @@
+diff --git a/src/platforms/rcore_comma.c b/src/platforms/rcore_comma.c
+index fb73e6ed..b51b5b9a 100644
+--- a/src/platforms/rcore_comma.c
++++ b/src/platforms/rcore_comma.c
+@@ -738,8 +738,23 @@ void DisableCursor(void) {
+   CORE.Input.Mouse.cursorHidden = true;
+ }
+ 
++// The panel comes up dark, and drops a brightness written while it was off, as turn_screen_on's is
++// when the previous client already closed the display: write the set brightness again.
++static void restore_brightness(void) {
++  unsigned long brightness = 0;
++  FILE *f = open_with_retry("/sys/class/backlight/panel0-backlight/brightness", "r+");
++  if (f) {
++    if (fscanf(f, "%lu", &brightness) == 1) {
++      rewind(f);
++      fprintf(f, "%lu", brightness);
++    }
++    fclose(f);
++  }
++}
++
+ // show a framebuffer at the next vblank, and wait for it
+ static bool present_framebuffer(uint32_t framebuffer) {
++  bool modeset = false;
+   // Closing another client's DRM file can remove the active framebuffer and
+   // disable the CRTC. Restore it when page flipping is no longer possible.
+   if (platform.drm.needs_modeset ||
+@@ -751,6 +766,7 @@ static bool present_framebuffer(uint32_t framebuffer) {
+       return false;
+     }
+     platform.drm.needs_modeset = false;
++    modeset = true;
+   }
+ 
+   static uint32_t vblank_id = 0;
+@@ -758,6 +774,7 @@ static bool present_framebuffer(uint32_t framebuffer) {
+   v.request.type = DRM_VBLANK_RELATIVE;
+   v.request.sequence = 1;
+   drmWaitVBlank(platform.drm.fd, &v);
++  if (modeset) restore_brightness();
+   if (platform.debug_mode) {
+     if ((v.reply.sequence - vblank_id) > 1) {
+       TRACELOG(LOG_WARNING, "%i FRAME(s) DROPPED!", (v.reply.sequence - vblank_id) - 1);
 diff --git a/src/platforms/rcore_comma_display.c b/src/platforms/rcore_comma_display.c
 index 19b32af3..494c3d6a 100644
 --- a/src/platforms/rcore_comma_display.c

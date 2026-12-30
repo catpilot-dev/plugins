@@ -32,8 +32,8 @@ no manual setup.
 Everything below is applied automatically at every boot:
 
 + the AGNOS 12.8 Python environment, kept in sync with whichever catpilot
-  version is installed. A release brings the packages with it, so no network is
-  needed at boot; on other branches an online boot is needed after an update that
+  version is installed. A release brings the packages with it, so nothing is
+  downloaded at boot; on other branches an online boot is needed after an update that
   adds packages (without it the boot continues and retries next time)
 + the display, drawn directly on the screen without the Wayland compositor
 + the cellular modem service, which openpilot 1.0 no longer starts on AGNOS 12.8

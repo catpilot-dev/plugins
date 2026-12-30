@@ -177,7 +177,9 @@ framebuffer to DRM.
   frame into the portrait panel with the Qualcomm `sde_rotator` (`/dev/video2`), whose jobs all fail on
   AGNOS 12.8 (`sde_smmu_attach ... err:-28`): with the wheel's library the screen stays on the boot
   logo. `comma-cpu-rotate.patch` (commaai/raylib `eed0793`) rotates on the CPU instead (NEON, ~8 ms a
-  frame). The built `_raylib_comma.abi3.so` ships as `.xz` (`*.so` is in Git LFS here, and the release's
+  frame). It also sets the brightness again after a modeset: the panel comes up at brightness 0 and
+  the kernel drops a value written while it was off, so every full-screen page after the first (build
+  error, device registration) was dark until something set the brightness. The built `_raylib_comma.abi3.so` ships as `.xz` (`*.so` is in Git LFS here, and the release's
   git bundle cannot carry LFS), with its sha256, the source patch and `build_c3.sh`. It is a modified
   raylib (zlib licence; the wheel keeps the notices in `raylib_nb/licenses/`).
   After every `venv_sync`, `raylib_patch.py` replaces the venv's file only when its sha256 is that of
