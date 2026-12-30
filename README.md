@@ -58,4 +58,5 @@ Want to build a plugin or understand the framework? Start with
 
 ## License
 
-MIT
+MIT, see [`LICENSE`](LICENSE). Files under another license say so next to them:
+`plugins/c3_compat` carries Linux kernel headers and stock raylib files.
