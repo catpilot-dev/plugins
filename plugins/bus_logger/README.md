@@ -4,8 +4,8 @@ Records logs and messages from plugins to rlog.
 
 ## What it does
 
-Several plugins (speedlimitd, bmw_e9x_e8x, and others) publish their internal
-state onto a lightweight local "plugin bus" — small JSON messages used for
+speedlimitd, bmw_e9x_e8x and plugind (the plugins' health checks) publish their
+internal state onto a lightweight local "plugin bus" — small JSON messages used for
 inter-plugin communication and on-screen overlays.
 
 This plugin watches the bus, buffers whatever passes through it, and every

@@ -9,7 +9,7 @@ a brief white flash confirms the capture.
 
 Offroad, the screenshot is saved immediately. Onroad, the screenshot appears
 automatically a few minutes after you park — named by the moment you tapped,
-in local time.
+in local time. A drive that never got a GPS fix gives no screenshot.
 
 It can be toggled ON/OFF in **Plugins → Screen Capture**.
 
@@ -21,5 +21,5 @@ screenshots.
 Or pull them off the device with:
 
 ```bash
-scp c3:/data/media/screenshots/*.png .
+scp 'comma@catpilot.local:/data/media/screenshots/*.png' .
 ```

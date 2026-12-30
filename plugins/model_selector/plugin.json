@@ -5,7 +5,7 @@
   "min_openpilot": "1.0.0",
   "max_openpilot": "1.0.99",
   "type": "hook",
-  "description": "Download and swap driving and DM models from openpilot GitHub commits",
+  "description": "Download and switch between driving and driver-monitoring models tested on this openpilot version",
   "hooks": {
     "ui.software_settings_extend": {
       "module": "ui",

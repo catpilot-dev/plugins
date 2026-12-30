@@ -4,7 +4,7 @@ Logos for displaying vehicle brand in catpilot UI.
 
 ## emblems/
 
-Color emblems matching real car badges. Flat style, 512px PNG + source SVG.
+Color emblems matching real car badges. Flat style, PNG (168 px wide, BMW 512 px) + source SVG.
 
 | Brand | Source |
 |-------|--------|
@@ -33,30 +33,11 @@ Colors: silver #A0A0A0 (most brands), Ford blue #003478, Chevrolet gold #C4A84D,
 
 ## icons/
 
-Monochrome icons for the Driving panel's vehicle heading. White on transparent.
+Monochrome icons for the Driving panel's vehicle heading and the emblem on the
+driving screen. White on transparent.
 
-| Brand | Source |
-|-------|--------|
-| acura | https://simpleicons.org/?q=acura |
-| audi | https://simpleicons.org/?q=audi |
-| bmw | https://simpleicons.org/?q=bmw |
-| chevrolet | https://simpleicons.org/?q=chevrolet |
-| chrysler | https://simpleicons.org/?q=chrysler |
-| citroen | https://www.svgrepo.com/show/446951/citroen.svg |
-| ford | https://simpleicons.org/?q=ford |
-| honda | https://simpleicons.org/?q=honda |
-| hyundai | https://simpleicons.org/?q=hyundai |
-| jeep | https://simpleicons.org/?q=jeep |
-| kia | https://simpleicons.org/?q=kia |
-| mazda | https://simpleicons.org/?q=mazda |
-| nissan | https://simpleicons.org/?q=nissan |
-| opel | https://simpleicons.org/?q=opel |
-| peugeot | https://simpleicons.org/?q=peugeot |
-| ram | https://simpleicons.org/?q=ram |
-| subaru | https://simpleicons.org/?q=subaru |
-| tesla | https://simpleicons.org/?q=tesla |
-| toyota | https://simpleicons.org/?q=toyota |
-| volkswagen | https://simpleicons.org/?q=volkswagen |
+They are white versions of the emblems above (same sources and licenses), except
+bmw and subaru, which are separate drawings; their source is not recorded.
 
 ## Disclaimer
 
@@ -64,6 +45,5 @@ All logos are trademarks of their respective owners and are used here for vehicl
 
 - **SVG Repo** icons are available under the [SVG Repo Logo License](https://www.svgrepo.com/page/licensing/) — free for personal and commercial use with no attribution required.
 - **Wikimedia Commons** files (audi, bmw, ford, kia, nissan) are available under their respective licenses as stated on each file page — typically Public Domain or CC BY-SA.
-- **Simple Icons** are released under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md).
 
 Refer to each source link above for the specific license of each asset.
