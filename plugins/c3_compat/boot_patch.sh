@@ -131,6 +131,26 @@ WESTONEOF
 fi
 fi
 
+# 5b. Uninstall: AGNOS's reset and setup screens need the Weston that §5 masks, so
+#     hardware.py's uninstall() runs stock_weston.sh before it reboots into them.
+HW_PY="$OPENPILOT_DIR/openpilot/common/hardware/comma/hardware.py"
+if [ -f "$HW_PY" ] && ! grep -q 'stock_weston.sh' "$HW_PY"; then
+  python3 - "$HW_PY" << 'PYEOF'
+import sys
+path = sys.argv[1]
+with open(path) as f:
+    s = f.read()
+old = '    Path("/data/__system_reset__").touch()\n'
+new = old + '    os.system("timeout 60 bash /data/plugins-runtime/c3_compat/stock_weston.sh")  # c3_compat: AGNOS screens need Weston\n'
+if s.count(old) == 1:
+    with open(path, 'w') as f:
+        f.write(s.replace(old, new, 1))
+    print("[c3_compat] Patched hardware.py: uninstall gives Weston back")
+else:
+    print("[c3_compat] WARNING hardware.py: uninstall() anchor not found, left untouched")
+PYEOF
+fi
+
 # 8. Panda: restore STM32F4 (Dos board) support for C3 internal panda
 #    v0.10.3 dropped F4 support — only H7 (red panda, tres, cuatro) remains
 #    C3 has HW_TYPE_DOS (0x06) with STM32F4 MCU

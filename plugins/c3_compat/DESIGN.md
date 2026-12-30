@@ -34,7 +34,7 @@ launch_chffrplus.sh
        ├─ raylib_patch.py               (CPU-rotating raylib comma backend into the venv)
        ├─ GPU/ION/DSP device permissions (kgsl-3d0 ...)
        ├─ stop/mask Weston, install weston-ready stub
-       ├─ patch the openpilot tree (panda, pandad, spi, dfu, hardware, process_config)
+       ├─ patch the openpilot tree (panda, pandad, spi, dfu, hardware, process_config, uninstall)
        ├─ copy src/ (AR0231 sensor, pandad USB transport, modem.py) into the tree + hook them in
        ├─ install the comma three kernel UAPI headers under /usr/local/include
        └─ disable SPI
@@ -189,6 +189,18 @@ framebuffer to DRM. There is no EGL/GLES any more, so the old Adreno-linked back
   `RemainAfterExit=yes` `/bin/true` stub: AGNOS `comma.sh` polls
   `systemctl is-active weston-ready` up to ~200×; a masked service stays
   "inactive" (28 s timeout), the stub reports "active" immediately (~1 s boot).
+- **§5b Uninstall (`stock_weston.sh`)** — AGNOS 12.8's own screens do need Weston: `comma.sh` waits
+  for `weston-ready` and runs `/usr/comma/reset` and `/usr/comma/setup`, Python apps on the venv's
+  `raylib` 5.5.0.2, a Wayland client. So `hardware.py`'s `uninstall()` is patched to run the script
+  after it sets `/data/__system_reset__`: unmask Weston, remove the stub, re-enable the stock
+  `weston` and `weston-ready` units, `/` re-sealed. A later catpilot boot (reset cancelled, or a
+  reinstall) masks them again.
+  **Limits.** (1) This gives back Weston only. The screens import `pyray` from `/usr/local/venv`,
+  which lives on the rootfs and survives the reset, and `comma-deps-raylib` (installed by
+  `venv_sync`) has overwritten the Python files of the stock `raylib` / `pyray` packages with its
+  own, which draw on DRM and not through Wayland: after uninstall the screens still cannot draw.
+  (2) A reset started at boot (more than 4 fingers on the screen, unmountable userdata) runs before
+  any catpilot code, with Weston masked.
 - `launch_env.sh` itself is no longer patched: it carries no Wayland block and exports `NO_MASTER`.
 
 ### Audio — no patch
@@ -446,6 +458,7 @@ c3_compat/
   venv_sync.py     # uv.lock → AGNOS 12.8 venv synchronizer
   raylib_patch.py  # swaps the venv's raylib comma backend for the CPU-rotating one
   raylib_cpu_rotate/  # that library (.xz), sha256 files, source patch, build_c3.sh
+  stock_weston.sh  # uninstall: unmask Weston and re-enable the stock units
   compat.py        # device.health_check hook + startup logging + SSD state
   ssd_health.py    # SsdMonitor: SSD ok/down/absent from sysfs/procfs
   recording_filter.py  # selfdrived.not_running_filter callback

@@ -117,3 +117,37 @@ def test_pycapnp_comes_from_the_payload_without_the_network(section):
 def test_pycapnp_already_pinned_touches_nothing(section):
   section.run('1b.', '1c.', CAPNP_PROBE_RC='1')
   assert section.calls() == []
+
+
+# --- stock_weston.sh: the uninstall path gives AGNOS its Weston back ---
+
+def _stock_weston(tmp_path, fail=''):
+  fake = tmp_path / 'bin'
+  fake.mkdir()
+  log = tmp_path / 'calls.log'
+  _script(fake / 'sudo', f'echo "$*" >> {log}\ncase "$*" in *"{fail or "no-such-command"}"*) exit 1;; esac\nexit 0')
+  subprocess.run(['bash', str(PLUGIN / 'stock_weston.sh')], env={'PATH': f'{fake}:{os.environ["PATH"]}'},
+                 cwd=tmp_path, capture_output=True, text=True, timeout=60)
+  return log.read_text().splitlines()
+
+
+def test_weston_is_unmasked_and_the_stock_units_enabled(tmp_path):
+  assert _stock_weston(tmp_path) == [
+    'mount -o remount,rw /',
+    'systemctl unmask weston',
+    'rm -f /etc/systemd/system/weston-ready.service',   # boot_patch's stub; the stock unit is in /usr/lib
+    'systemctl daemon-reload',
+    'systemctl reenable weston weston-ready',
+    'mount -o remount,ro /',
+  ]
+
+
+@pytest.mark.parametrize('fail', ['remount,rw', 'unmask', 'reenable'])
+def test_a_failing_step_still_reseals_the_rootfs(tmp_path, fail):
+  assert _stock_weston(tmp_path, fail)[-1] == 'mount -o remount,ro /'
+
+
+def test_the_next_catpilot_boot_masks_weston_again():
+  """§5 keys on its stub file, which stock_weston.sh removes."""
+  block = BOOT.read_text()
+  assert "if ! grep -q 'c3_compat' /etc/systemd/system/weston-ready.service" in block

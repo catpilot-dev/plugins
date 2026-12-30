@@ -6,6 +6,7 @@ a missing anchor must warn and leave its file byte-identical, the patched Python
 patched C++ must pass a syntax check. Nothing touches the device paths (the fake sudo log must stay empty).
 Skipped when the sibling catpilot checkout is not on openpilot 1.0.
 """
+import ast
 import hashlib
 import os
 import py_compile
@@ -63,6 +64,7 @@ EXPECTED_PATCHED = [
   'Patched loggerd.h: livestream size for tici',
   'Installed common/hardware/comma/modem.py',
   'Patched process_config.py: modem process',
+  'Patched hardware.py: uninstall gives Weston back',
 ]
 
 
@@ -159,7 +161,7 @@ def test_patched_python_compiles(env, tree, tmp_path):
   env.run(tree)
   for rel in ['openpilot/selfdrive/pandad/pandad.py', 'panda/python/__init__.py', 'panda/python/constants.py',
               'panda/python/spi.py', 'panda/python/dfu.py', 'openpilot/system/manager/process_config.py',
-              'openpilot/common/hardware/comma/modem.py']:
+              'openpilot/common/hardware/comma/modem.py', 'openpilot/common/hardware/comma/hardware.py']:
     py_compile.compile(str(tree / rel), cfile=str(tmp_path / 'x.pyc'), doraise=True)
 
 
@@ -203,6 +205,39 @@ def test_libusb_joins_the_vendored_packages(env, tree):
   assert "'libusb'" in line and 'c3_compat' in line and "'zstd'" in line
 
 
+def test_uninstall_hands_weston_back_before_the_reboot(env, tree):
+  env.run(tree)
+  src = (tree / 'openpilot/common/hardware/comma/hardware.py').read_text()
+  fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == 'uninstall')
+  calls = []
+
+  class Os:
+    def system(self, cmd):
+      calls.append(cmd)
+      return 1                                  # a failed restore never stops the uninstall
+
+    def sync(self):
+      calls.append('sync')
+
+  class Trigger:
+    def __init__(self, path):
+      self.path = path
+
+    def touch(self):
+      calls.append(f'touch {self.path}')
+
+  class Hw:
+    def reboot(self):
+      calls.append('reboot')
+
+  ns = {'os': Os(), 'Path': Trigger}
+  exec(compile(ast.Module(body=[fn], type_ignores=[]), 'hardware.py', 'exec'), ns)
+  ns['uninstall'](Hw())
+  assert calls == ['touch /data/__system_reset__',
+                   'timeout 60 bash /data/plugins-runtime/c3_compat/stock_weston.sh', 'sync', 'reboot']
+  assert (PLUGIN / 'stock_weston.sh').is_file()
+
+
 # --- a missing anchor warns, names the file, leaves it byte-identical and does not stop the others ---
 
 ANCHORS = [
@@ -218,6 +253,7 @@ ANCHORS = [
   ('openpilot/system/loggerd/encoder/v4l_encoder.cc', 'VIDIOC_QUERYCAP failed', 'v4l_encoder.cc'),
   ('openpilot/common/hardware/comma/hardware.h', '{"tizi",', 'hardware.h'),
   ('openpilot/system/manager/process_config.py', 'PythonProcess("hardwared"', 'process_config.py'),
+  ('openpilot/common/hardware/comma/hardware.py', 'Path("/data/__system_reset__").touch()', 'hardware.py'),
   ('panda/python/dfu.py', '    except PandaSpiException:\n      pass\n    return []', 'dfu.py'),
 ]
 
