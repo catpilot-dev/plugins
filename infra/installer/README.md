@@ -8,7 +8,7 @@ Serves the catpilot installer binary to comma devices, replacing
 |-----|----------|
 | `install.catpilot.dev` | latest stable release |
 | `install.catpilot.dev/dev` | dev branch |
-| `install.catpilot.dev/v0.11.1` | that specific release |
+| `install.catpilot.dev/v1.0` | that specific release (`/v1.0.1`, `/v0.11.2`, ...) |
 
 ## How it works
 
@@ -23,9 +23,11 @@ path (`/` resolves via the bundled `stable` pointer file).
 Error responses use HTTP 409 because the setup screen displays a 409 body
 verbatim to the user.
 
-Release branches are named `release-vX.Y.Z`; the bare `vX.Y.Z` name is reserved
-for the git tag, because a tag outranks a same-named branch in git's ref
-resolution. Users still type the version (`/v0.11.1`) — the Worker adds the
+A release version is `vX.Y` or `vX.Y.Z`, as upstream names it (`v1.0`, then
+`v1.0.1`). Release branches are named `release-<version>`; the bare version name
+is reserved for the git tag, because a tag outranks a same-named branch in git's
+ref resolution. Users still type the version (`/v1.0`) — the Worker adds the
+prefix. `/v1.0` and `/v1.0.1` are different releases; nothing is matched by
 prefix.
 
 ## Deploy
@@ -65,11 +67,11 @@ curl -s -o /dev/null -w '%{http_code}\n' https://install.catpilot.dev/v9.9.9   #
 
 ## Per release
 
-1. Push the release branch `release-vX.Y.Z` in the catpilot repo (and the matching
+1. Push the release branch `release-vX.Y[.Z]` in the catpilot repo (and the matching
    branch in the plugins repo; cut the COD GitHub release).
 2. Move the stable pointer and redeploy:
    ```bash
-   printf 'release-vX.Y.Z' > assets/stable
+   printf 'release-vX.Y[.Z]' > assets/stable
    wrangler deploy
    ```
 

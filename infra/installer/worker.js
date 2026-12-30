@@ -3,7 +3,8 @@
 // Paths:
 //   /            -> latest stable release (branch name read from the bundled asset "stable")
 //   /dev         -> dev branch
-//   /vX.Y.Z      -> branch release-vX.Y.Z (e.g. /v0.11.2 -> release-v0.11.2)
+//   /vX.Y[.Z]    -> branch release-vX.Y[.Z] (e.g. /v1.0 -> release-v1.0,
+//                   /v0.11.2 -> release-v0.11.2)
 //
 // Bundled static assets (assets/ directory, served via the ASSETS binding):
 //   installer-template         padded aarch64 ELF for current AGNOS (3X, comma four)
@@ -79,14 +80,14 @@ export default {
       if (!branch) return new Response("stable pointer not configured", { status: 500 });
     } else if (path === "/dev") {
       branch = "dev";
-    } else if (/^\/v\d+\.\d+\.\d+$/.test(path)) {
+    } else if (/^\/v\d+\.\d+(\.\d+)?$/.test(path)) {
       // Users type the version; the branch carries a release- prefix so the
-      // bare vX.Y.Z name can be a tag without shadowing it (a tag outranks a
+      // bare version name can be a tag without shadowing it (a tag outranks a
       // branch of the same name in git's ref resolution).
       branch = `release-${path.slice(1)}`;
     } else {
       // 409 bodies are displayed verbatim by the device's setup screen.
-      return new Response("Unknown catpilot channel. Use install.catpilot.dev, /dev, or /vX.Y.Z", { status: 409 });
+      return new Response("Unknown catpilot channel. Use install.catpilot.dev, /dev, or a version such as /v1.0 or /v1.0.1", { status: 409 });
     }
 
     if (!(await branchExists(branch))) {
