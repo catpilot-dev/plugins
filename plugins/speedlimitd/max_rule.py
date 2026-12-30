@@ -5,7 +5,7 @@ obeys: the road limit plus its comfort offset, the exit MAX, a curve cap, or the
 driver's manual set speed. This module holds the arithmetic; speedlimitd.py feeds it and
 publishes the result in speedLimitState (maxKph / maxLabel).
 
-Spec: docs/superpowers/specs/2026-12-17-speedlimitd-max-block-design.md
+Design: DESIGN.md "MAX rule (daemon)".
 """
 import math
 from collections import deque
@@ -99,8 +99,8 @@ class VisionHold:
   the applied limit above the raw guess for up to 16 s.)
 
   Lane-change release (user rule 2026-12-18): exits and ramps change the road name late, but the
-  driver signals first. While the guard holds, a lane change (blinker, either side, or laneChangeState
-  not off: the caller's `lane_change` flag) seen from LANE_CHANGE_WINDOW_S before the raw drop first
+  driver signals first. While the guard holds, a lane change (the caller's `lane_change` flag: the
+  exit-side blinker) seen from LANE_CHANGE_WINDOW_S before the raw drop first
   appeared until now releases it: the drop applies through the normal hold, whatever the name.
   last_release names why a drop was applied through the guard's release rules, for telemetry:
   'lane_change' | 'name_change' | 'empty_name' | 'expiry' ('' = the guard was not involved).

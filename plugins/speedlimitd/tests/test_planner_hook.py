@@ -1028,7 +1028,7 @@ class TestSafetyCapBoundsTheCappedPath:
   """A safety cap ABOVE a guessed limit (safetyCap > 0, not safetyCapped) also
   bounds the capped / not_binding path, as a visible minimum cap would
   (follow-up of 118e078, 2026-11-12). Only a held GAS floor may stay above it.
-  See DESIGN.md, the 2026-11-12 safety-cap bound paragraph.
+  See DESIGN.md, the "Safety-cap bound" paragraph.
   """
   _sm = TestCeilingInOnVCruise._sm
   _clock = TestCeilingInOnVCruise._clock

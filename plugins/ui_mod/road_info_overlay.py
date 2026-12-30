@@ -27,7 +27,7 @@ SYSTEM_FONT = '/usr/share/fonts/NotoSansSC-Regular.otf'   # full Noto Sans SC, p
 # that in Noto Sans SC and 0.826 in Inter, so the system font is drawn larger to
 # give the label the glyph size FONT_SIZE has in the UI font.
 SYSTEM_FONT_SCALE = 1.2
-ATLAS_SIZE = 96       # px the label's glyphs are rasterized at; drawn a little smaller, through mipmaps
+ATLAS_SIZE = 96       # px the label's glyphs are rasterized at; drawn a little smaller, bilinear
 MAX_LABEL_FONTS = 6   # recent labels whose glyphs stay loaded
 
 _sl_sub = None

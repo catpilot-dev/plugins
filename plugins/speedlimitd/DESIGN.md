@@ -37,13 +37,13 @@ modelV2 ─► infer_lane_count ─► lane_count_stable ─► lane_count_limit
 deviceMotion ─► measured a_y ─► reactive-a_y cap ─────────────────────────┤            │
         └► measured κ ─► curve-cap virtual apex point ────────────────┘            │
                                                                                    ▼
-                                          planner.v_cruise hook ─► cap cruise speed
+                                          planner.v_cruise hook ─► set cruise speed to MAX
                                           ui.hud_set_speed_override / ui.render_overlay ─► MAX block + label + tap
 ```
 
 The daemon never *is* the speed source in the controller; it publishes
 `speedLimitState`, and the planner hook (`planner_hook.on_v_cruise`) decides
-whether and how much to cap. The MAX-block overlay (`ui_overlay.py`) reads the same
+the cruise speed from it. The MAX-block overlay (`ui_overlay.py`) reads the same
 message, draws MAX and its source label, and handles the mode tap (see
 [MAX block (UI)](#max-block-ui)).
 
@@ -75,7 +75,7 @@ source — no real road is lower.
 `infer_lane_count(model_msg)` counts lane lines from `modelV2.laneLineProbs`
 (confidence > 0.3): 4 lines → base 4, 3 → 3, 2 → 2, else 1. Two corrections:
 
-- **Bounded-road demote (Fix G, 2026-08-05):** exactly 3 visible lines *and*
+- **Bounded-road demote (Fix G):** exactly 3 visible lines *and*
   both road edges "bounded" (each `roadEdgeStd < 0.9` and hugging its outermost
   line within 1.5 m at ~10 m) → force **2 lanes**. A physically closed 3-line
   road holds two lanes; construction squeezes and barriers read here too, which
@@ -93,7 +93,7 @@ with a 30 floor:
 | Stable lane count | Limit |
 |---|---|
 | 1 | **30** km/h (floored, not 20) |
-| 2 (or ≤2) | **40** km/h |
+| 2 | **40** km/h |
 | 3 | **60** km/h (`LANE_COUNT_LIMIT_3`) |
 | ≥4 | **80** km/h (`LANE_COUNT_LIMIT_4`) |
 
@@ -103,10 +103,11 @@ a link/ramp at ≤2 lanes.
 
 ### Narrow-road vision cap
 
-`vision_speed_cap` is a separate, stricter ≤2-lane cap for links/ramps: it
-requires the **inner** lane pair (indices 1,2) confident at > 0.6, counts the
-outer pair (0,3) only at > 0.5 (rejecting faint echoes of an adjacent main
-road), and returns **30 km/h for 1 visible lane, 40 for 2**. It is applied
+`vision_speed_cap` is a separate, stricter ≤2-lane cap for links/ramps. With
+both **inner** lane lines (indices 1, 2) above 0.6 and at most 2 visible lines
+it returns **40 km/h**; with one inner line above 0.6 and no other visible line,
+**30**. The outer lines (0, 3) count as visible only above 0.5, which rejects
+faint echoes of an adjacent main road. It is applied
 (as a further `min`) only when `lane_count_stable < 3`, so a genuinely
 multi-lane road whose outer line probability momentarily dips isn't capped —
 and never while OSM carries the base or G/S mode is held (see [Vision
@@ -118,8 +119,9 @@ On stacked/elevated geometry the matched OSM way churns (field-measured at
 ~37 flips in 8 min) while the vision lane count stays stable, so OSM road-type is trusted
 **only** for controlled-access expressways. A way is in **G/S mode** iff its ref
 matches the expressway grammar `^[GS](\d{1,2}|\d{4})$` (`is_gs_expressway_ref`
-— note 3-digit G312/S203 *surface* guodao/shengdao are excluded) **or** its OSM
-highway class is `motorway`.
+— note 3-digit G312/S203 *surface* guodao/shengdao are excluded; a joined ref
+such as `G312;S20` counts if any part matches) **or** its OSM highway class is
+`motorway`.
 
 In G/S mode the limit comes from the existing `infer_speed_from_road_type`
 promote (ref class × lane count, `lane_count_stable ≥ 3`). It is recomputed on
@@ -130,7 +132,10 @@ already read as narrow promotes from that count (→ 40). See the *Narrow sectio
 release below.
 
 - **G** ref → `motorway` → nonurban table → **120 km/h**
-- **S** ref → `trunk` → nonurban table → **100 km/h**
+- **S** ref with 1-2 digits → `trunk` → nonurban table → **100 km/h**
+- **S** ref with 4 digits (`S1501`), or a joined ref that starts with S
+  (`S20;G15`) → `trunk`, but `osm_query._is_expressway_ref` gives it city context
+  → urban table → **80 km/h**
 - ref-less `motorway` OSM class (urban elevated expressway, 中环路-style) has its
   context demoted freeway→city → **80 km/h** (trunk-grade), never 120.
 
@@ -142,9 +147,9 @@ transient). Release happens on **any** of:
 |---|---|---|
 | Absolute ceiling | `GS_STICKY_S = 30 s` | time since last G/S match |
 | Continuous absence | `GS_RELEASE_CONT_S = 10 s` | non-G/S matches unbroken this long (an alternating flicker keeps resetting it → stickiness preserved) |
-| Margin rule (path 1) | `GS_RELEASE_MARGIN_M = 8 m`, `GS_RELEASE_MARGIN_S = 5 s` | matched way is decisively closer than the held G/S way (or held ref absent → +inf) continuously for 5 s (time-based since 2026-08-18; equals the old 2-consecutive-query window at the former 5 s cadence). Uses `refDistances` from `osm_query`; an absolute distance gate on the held way was proven insufficient (held S1 only 13.5 m off at ramp entry) |
-| Lane-drop (path 2) | `GS_LANE_DROP_S = 1.5 s` | held ref absent **and** raw lane count ≤2 continuous — two independent exit signals, no OSM-distance dependence |
-| Narrow section | — | `lane_count_stable ≤ 2` **and** the tile reader no longer matching the G/S way (absence run active) releases immediately. Camera-only narrowing on a still-matched G/S way neither releases the hold nor takes a wide promote down, and the ≤2-lane vision cap is skipped in G/S mode (2026-11-09, route 534: 214 mid-road 100/120→40 flaps over 138 routes; on real exits the tile reader left a median ~4 s later, and planner_hook's same-road floor already waited for that before braking). A stretch entered narrow still promotes from the narrow count (40); `_gs_limit_kph` resets on release |
+| Margin rule (path 1) | `GS_RELEASE_MARGIN_M = 8 m`, `GS_RELEASE_MARGIN_S = 5 s` | matched way is decisively closer than the held G/S way (or held ref absent → +inf) continuously for 5 s. Uses `refDistances` from `osm_query`; an absolute distance gate on the held way is not enough (held S1 only 13.5 m off at ramp entry) |
+| Lane-drop (path 2) | `GS_LANE_DROP_S = 1.5 s` | matched way not G/S **and** raw lane count ≤2, continuous — two independent exit signals, no OSM-distance dependence |
+| Narrow section | — | `lane_count_stable ≤ 2` **and** the tile reader no longer matching the G/S way (absence run active) releases immediately. Camera-only narrowing on a still-matched G/S way neither releases the hold nor takes a wide promote down, and the ≤2-lane vision cap is skipped in G/S mode (route 534: camera-only release gives 214 mid-road 100/120→40 flaps over 138 routes; on real exits the tile reader leaves the G/S way a median ~4 s after the narrowing). A stretch entered narrow still promotes from the narrow count (40); `_gs_limit_kph` resets on release |
 
 `_eval_gs_margin_release` runs once per OSM query (in `_ingest_osm_result`); a
 genuine G/S re-match clears the force-release latch and re-establishes the held
@@ -197,24 +202,23 @@ Outside China, OSM replaces the base only when **all** of:
 - the toggle (`osm_integration_enabled`) is on,
 - `last_osm_speed_kph >= 30.0` — the same 30 km/h floor as `MIN_SPEED_LIMIT`,
   rejecting implausible tags,
-- `now - last_osm_speed_t <= OSM_SPEED_FRESH_S` (10 s, absolute; decoupled from
-  the query cadence on 2026-08-18, when queries moved 5 s → 1 s). A few
+- `now - last_osm_speed_t <= OSM_SPEED_FRESH_S` (10 s, absolute, independent of
+  the 1 s query cadence). A few
   missed/`None` queries keep the limit; no reading for more than 10 s falls
   back to vision.
 
 In China — and until the first GPS fix has *resolved* a country — two further
-conditions apply on top of these. All of it is now one predicate, `_osm_gate`;
-see the next section.
+conditions apply on top of these. All of it is one predicate, `_osm_gate`; see
+the next section.
 
-### OSM maxspeed gate (CN, 2026-08-10)
+### OSM maxspeed gate (CN)
 
 `_osm_gate(now, gs_mode) -> (trusted, reason)` is the single predicate deciding
 whether a posted OSM maxspeed replaces the base inference. It feeds arbitration,
 the ≤2-lane vision-cap bypass, display rounding and telemetry, so those four
 cannot drift apart.
 
-Outside China the gate is toggle + 30 km/h floor + 10 s freshness, exactly as
-shipped 2026-08-07. In China — and until the first GPS fix has resolved a
+Outside China the gate is toggle + 30 km/h floor + 10 s freshness. In China — and until the first GPS fix has resolved a
 country (`country_detected` still `False`), which fails safe rather than
 falling through to the permissive path — the posted value must additionally sit
 on a confirmed G/S expressway (`gs_mode` true **and**
@@ -223,14 +227,18 @@ on a confirmed G/S expressway (`gs_mode` true **and**
 
 **The test is `country_detected`, NOT `self.country` being non-empty** — do not
 "simplify" it back. `country_from_gps` only matches the bboxes it has tables for
-(`cn`, `de`, `au`), so a fix in the US, UK, France, Japan or Canada resolves to
+(`cn`, `de`, `au`), so a fix in the US, UK, France or Canada resolves to
 `country == ''` **permanently**, with `country_detected` `True`. Keying the
-permissive branch on the string being non-empty therefore applied the
-China-only G/S restriction to most of the world forever — no US/EU way ref
-matches `^[GS](\d{1,2}|\d{4})$`, so the gate never opened while the toggle still
-read as ON. A resolved-but-unmatched country is *definitively not China* (the CN
-bbox spans lat 18-54, lon 73-135) and takes the permissive path; only the
-genuinely unresolved boot window is strict.
+permissive branch on the string being non-empty would apply the China-only G/S
+restriction to most of the world forever — no US/EU way ref matches
+`^[GS](\d{1,2}|\d{4})$`, so the gate would never open while the toggle still
+reads as ON. A resolved-but-unmatched country is *definitively not China* and
+takes the permissive path; only the genuinely unresolved boot window is strict.
+
+The reverse does not hold. The CN box (lat 18-54, lon 73-135) is a rectangle and
+also covers Korea, Taiwan, western Japan, northern Vietnam and much of India:
+`country` is `cn` there, with everything that depends on it (this gate, the OFF
+default, the exit and ramp rules).
 
 `_osm_gate_ref` is a gate-scoped mirror of the matched way ref, not
 `last_way_ref` itself. It's written alongside `last_osm_speed_kph` in the same
@@ -289,8 +297,7 @@ The ≤2-lane `vision_cap_stable` cap is applied only when `not osm_base and
 not gs_mode and self.vision_cap_stable > 0 and self.lane_count_stable < 3`. An
 authoritative posted OSM limit is not overridden by the narrow-road heuristic —
 a legitimate 2-lane rural road is 90–100 km/h in the US/EU, well above the
-40 km/h the heuristic would otherwise impose. In G/S mode (since 2026-11-09,
-route 534) the held promote already carries 40 for a stretch entered narrow,
+40 km/h the heuristic would otherwise impose. In G/S mode (route 534) the held promote already carries 40 for a stretch entered narrow,
 and a wide promote must not be capped by a camera ≤2-lane reading on a way the
 tile reader still matches.
 
@@ -306,14 +313,13 @@ is OSM (`osm_display = osm_base and source == 2`):
 - **Published value** is the OSM speed rounded to the nearest 5 km/h
   (`round(speed_limit / 5.0) * 5`), not snapped to the ladder.
 - Every other source (lane-count, G-S, YOLO) keeps the CN-ladder snap.
-- Neither path shapes the *transition* any more — the value is published at
-  once and `planner_hook` ramps the enforced ceiling. See §Enforcement.
+- Neither path shapes the *transition* — the value is published at once and `planner_hook` ramps the enforced ceiling. See §Enforcement.
 
 ### Safety caps unchanged and always winning
 
 The proactive curvature cap and reactive measured-a_y cap are computed
 exactly as before and enter the same `candidates` `min()` (source 4) and the
-same post-transition immediate-clamp override, **regardless of `osm_base`**.
+same immediate clamp of the published limit, **regardless of `osm_base`**.
 OSM can lower the effective limit but can never raise a value past an active
 safety cap — an OSM-posted 100 km/h limit still yields to a 60 km/h curve cap.
 
@@ -321,28 +327,13 @@ safety cap — an OSM-posted 100 km/h limit still yields to a 60 km/h curve cap.
 
 `osm_query.OsmTileReader.tile_missing` is set True when a query finds
 no `offline_hw` tile file on disk for the current
-position (pfeifer's `offline/` tiles were dropped on 2026-12-11 and are never read) (distinct from "tile exists but is still loading in the background",
+position (distinct from "tile exists but is still loading in the background",
 which is *not* missing). On every OSM query cycle (1 Hz, gated on GPS
 validity — independent of the toggle), the daemon reads that flag and writes
 it to the `OsmTilesMissing` param (`'1'`/`'0'`) **only on the first query or
 when the value changes** (not every cycle, to avoid needless param-file
 churn). Nothing in speedlimitd itself reads this param back — it exists
 purely for ui_mod's Driving-panel warning (see `plugins/ui_mod/DESIGN.md`).
-
-### New publish fields
-
-`speedLimitState` gains telemetry fields, published every cycle regardless of
-toggle state:
-
-| Field | Meaning |
-|---|---|
-| `osmSpeedLimit` | `round(last_osm_speed_kph, 1)` — held OSM maxspeed in km/h, `0` when none/expired |
-| `osmTilesMissing` | last `OsmTileReader.tile_missing` reading |
-| `osmTrusted` | `_osm_gate`'s verdict (2026-08-10) — whether `osmSpeedLimit` is actually driving the base inference |
-| `osmRejectReason` | `''` when trusted, else the first failing gate condition: `disabled\|no_data\|stale\|not_gs\|low_value` |
-
-`inferenceMode` gains a third value, `'osm'` (OSM base active), alongside the
-existing `'gs_osm'` and `'lane_count'`.
 
 ## Curve caps
 
@@ -380,10 +371,10 @@ curve nears** instead of a last-second one-shot drop.
 
 **Why (2026-12-23, routes 5cb, 5e7, 5e9, 5eb, 5ef, Scarab).** Predicted / measured peak
 curvature was 0.88 at 1 s, 0.84 at 2 s, 0.76 at 3 s and 0.66 at 4 s (median, about 32 real
-curves with R < 167 m), and braking starts about 0.9 s after the ask; neither was in the
-formula, so curves were seen late and braked for hard. The target went from 1.5 to 1.8 / 2.0
-because the 1.5 cap was overridden with the gas on tight ramps (cap 30 at R 50 m, driven at
-37-45 km/h). A longer look-ahead or a looser confidence cut-off changed nothing. The table
+curves with R < 167 m), and braking starts about 0.9 s after the ask; without both in the
+formula, curves are seen late and braked for hard. The target is 1.8 / 2.0 because a cap at 1.5
+gets overridden with the gas on tight ramps (cap 30 at R 50 m, driven at 37-45 km/h). A longer
+look-ahead or a looser confidence cut-off changes nothing. The table
 is fitted on one driving model; another model may need another table. Known limits: the cap
 never exceeds about 88 km/h at the default target (80 at 1.5, 93 at 2.0), so above that speed
 it starts with a step, and a curve the model sees too late is still braked for hard.
@@ -401,19 +392,19 @@ points are skipped.
 **Hold and release.** A tighter, equal or first reading applies at once and refreshes a 3 s
 hold (`CURVE_HOLD_S`). After the hold the cap rises by 5 km/h per s (`CURVE_RELEASE_KPH_S`,
 tick length clamped to 0.5 s), never above a raw cap that is still there; with none it ends
-above 80 km/h. The rise replaced a ladder of standard speeds at the same average rate: a rung
-lifted the cap by up to 20 km/h in the middle of a long curve and the next reading dropped it
+above 80 km/h. The rise is linear because a ladder of standard speeds at the same average rate
+lifts the cap by up to 20 km/h in the middle of a long curve and the next reading drops it
 again (69 times in the five routes).
 
 ### Reactive: measured-a_y backstop (`_update_reactive_cap`)
 
 Proactive capping can't see late-appearing curves or plant amplification (a
 recorded curve measured 3.6 m/s² where vision capped nothing), and the BMW
-lateral controller no longer ISO-cancels in curves, so the **ISO 3.0 m/s²
+lateral controller does not ISO-cancel in curves, so the **ISO 3.0 m/s²
 defense lives here**. It low-passes measured `|a_y| = |v·yawRate|` from
 `deviceMotion` (`REACT_TAU = 0.3 s`). When it exceeds the threshold
 (`MapdReactLatAccel`, default 2.5, clamp [1.8,3.0], 0 disables) continuously for
-`REACT_ENGAGE_S = 0.5 s` and `v_ego ≥ REACT_MIN_SPEED (~29 km/h)`, it engages
+`REACT_ENGAGE_S = 0.5 s` and `v_ego ≥ REACT_MIN_SPEED (30 km/h)`, it engages
 `v = v_ego·sqrt(threshold/|a_y|) − REACT_HYST_MS (1 m/s)`. While engaged the cap
 only **moves down or holds** (never chases a_y up), floored at `REACT_MIN_SPEED`.
 Release ramps back up at `REACT_RELEASE_RATE = 1 m/s²` after
@@ -423,8 +414,8 @@ cap forever.
 
 Both curve caps enter the same `min()` as **safety-class** (source 4) sources:
 they inherit the planner hook's gas-suspend and are in the lead-override-
-protected class — a faster lead never lifts a curve cap (route 2fd). Since
-2026-11-12 the daemon also publishes `safetyCap`: the lowest safety-class candidate
+protected class — a faster lead never lifts a curve cap (route 2fd). The
+daemon also publishes `safetyCap`: the lowest safety-class candidate
 (curve cap ≥ 30, reactive cap when engaged), rounded half up to 1 km/h and **not
 snapped**, 0 when none, published **even when a guessed limit is lower than it**.
 `speedLimit` alone hides a cap above the guess, and a lead override of that guess would
@@ -432,11 +423,10 @@ lift it; the hook bounds its output by `safetyCap` (immediate) — see Lead over
 non-finite cap counts as none.
 
 **One number.** `safetyCap` is also the curve value in the [MAX rule](#max-rule-daemon), so
-the planner, the seeded set speed and the screen use the same exact cap. Until 2026-12-23
-it was snapped to 30/40/50/60/80 and a cap near the limit dropped the comfort offset at
-once (69 -> 60). The planner assigns a CURVE MAX directly and on the BMW it becomes the DCC
-setpoint, past the planner's own -0.5 m/s² floor, so each of those steps was a brake pulse of
-up to 2 m/s². Only the sign values `speedLimit` and `curvatureCap` are still snapped.
+the planner, the seeded set speed and the screen use the same exact cap. It is not snapped:
+the planner assigns a CURVE MAX directly and on the BMW it becomes the DCC setpoint, past the
+planner's own -0.5 m/s² floor, so each step between standard speeds (69 -> 60) would be a
+brake pulse of up to 2 m/s². Only the sign values `speedLimit` and `curvatureCap` are snapped.
 
 ## Slowing down for exits
 
@@ -469,7 +459,7 @@ does not normally signal when only passing an exit, so an exit-side blinker near
 earliest sign. In a closed-loop simulation on 26 signalled exits (2026-12-24, with 60 on the ramp) the median
 speed at the ramp's first curve is 59 km/h, the same as without the rule, but the hardest braking is -1.41
 instead of -2.00 m/s² and the highest a_y 2.38 instead of 3.29: the early easing on the main road keeps that
-gain. (With the first version's 46 on the ramp the median was 51 km/h and the hardest braking also -1.41.)
+gain.
 
 `ExitSlow` is pure (the clock is passed in) and returns an exit MAX (0 = none) and a descent rate.
 
@@ -482,7 +472,7 @@ gain. (With the first version's 46 on the ramp the median was 51 km/h and the ha
 - **Step 1 only eases.** 60 km/h at the ordinary comfort rate is what a wrong guess may cost: a lane
   change to the exit side within 300 m before a ramp looks the same as an exit (5ef: 89 -> 63 km/h,
   3.5 s lost). Accepted by the user.
-- **60 on the ramp** (`EXIT_KPH`, both steps; user 2026-12-24, before that 46 with two lanes or fewer).
+- **60 on the ramp** (`EXIT_KPH`, both steps; the user's choice).
   A lower road MAX still wins: 35 once a one-lane ramp's limit is 30. Curves are the curve cap's job.
 - **The camera start** covers exits the map does not know. Alone it is right for about 14 of 30 signals,
   so it never leads to step 2, and 5 s is enough for the normal road limit to follow (3 s hold). It
@@ -614,9 +604,8 @@ Vision is noisy, so nearly every input is debounced before it moves the limit:
   any raw ≤2 frame closes it, then it re-arms. Narrowing among wide counts
   (staying ≥3) keeps a directional debounce: **2 s window while curving, 5 s
   straight**. "Curving" = a raw curve cap within the last `CURVE_SEEN_S = 8 s`, not the held
-  cap: until 2026-12-23 it was the held cap, so changing the cap's release moved the road
-  limit (5e9 seg 38, 60 -> 40 for 2.4 s). Replayed on 172 segments, 4, 6, 8, 10 and 12 s all
-  give exactly the lane counts and road limits of before the release change.
+  cap, so the cap's release cannot move the road limit. Replayed on 172 segments, 4, 6, 8, 10
+  and 12 s all give the same lane counts and road limits.
 - **Leaky narrow-band (≤2) accumulator.** Demotion *into* the narrow band uses a
   leaky integrator, not a single timer: `+dt` while raw ≤2, bleed
   `NARROW_DECAY·dt (0.5)` while raw ≥3, clamped `[0, NARROW_ACCUM_CAP = 3]`.
@@ -629,9 +618,8 @@ Vision is noisy, so nearly every input is debounced before it moves the limit:
 - **No display ladder.** The published limit is the fused value, applied at
   once (CN-ladder snapped, or rounded to 5 km/h under an OSM base). Transition
   shaping lives in `planner_hook`, which ramps the *enforced* ceiling — see
-  below. The ladder that used to live here set the sign's step interval and the
-  brake schedule with one number; splitting them is what removed the brake
-  spikes. Safety caps still clamp the published limit down immediately.
+  below. One number for both the sign's step interval and the brake schedule
+  causes brake spikes. Safety caps clamp the published limit down immediately.
 
 ## MAX rule (daemon)
 
@@ -658,11 +646,11 @@ km/h, 0 = nothing to show, use the manual value), `maxLabel` (`OSM` / `VISION` /
   highest raw seen in that window is applied), a rise once continuously above (the
   lowest); a staircase 80 -> 70 -> 60 applies 3.0 s after it first went below, and a
   flicker back to the applied value restarts the wait. The first value ever seen applies
-  immediately. Sized on routes
-  5a0-5ba: 4.5 s removed 93 % of VISION flickers that returned within 5 s; the first drive
-  (5bb) found that slow, and 3.0 s with the same-name guard (below) gives the same false-drop
-  count on 5a0-5bb (hold 2.5 / 3.0 / 3.5 / 4.5 s without a guard: 43 / 38 / 30 / 24 false drops).
-- **Same-name guard** (5bb, 2026-12-17). A VISION *drop* is ignored while the matched road
+  immediately. A hold of
+  4.5 s removes 93 % of the VISION flickers that return within 5 s (routes 5a0-5ba) but is
+  slow on the road; 3.0 s with the same-name guard (below) gives the same false-drop count
+  as 4.5 s without it on 5a0-5bb (hold 2.5 / 3.0 / 3.5 / 4.5 s without a guard: 43 / 38 / 30 / 24 false drops).
+- **Same-name guard.** A VISION *drop* is ignored while the matched road
   name (`last_road_name` from the OSM tile reader's matched way, published as `roadName`;
   no new subscription) is unchanged since the current limit was last seen on it (the last non-empty name that stayed steady for the hold while raw equals the applied limit), for at most
   `NAME_GUARD_S = 15 s` of continuous raw drop; after that it applies through the normal
@@ -714,29 +702,29 @@ follows it. Key rules:
   card hook can never make the car speed up. A raise never exceeds the stock
   set-speed range (`RAISE_MAX_KPH = 145`).
 - **Jerk-limited ceiling.** The enforced target does not jump between limits.
-  `_ceiling_ms` slides toward `limit + offset` under a trapezoidal acceleration
+  `_ceiling_ms` slides toward MAX (`maxKph`) under a trapezoidal acceleration
   profile (`_advance_ceiling`), so both its value and its slope stay continuous
   and it arrives with zero slope. Descent `CEIL_A_DOWN = 0.5` m/s² at
   `CEIL_J_DOWN = 0.5` m/s³ (~24 s for 80 → 40). Setpoint *gap* is what drives
   DCC deceleration on this car (corr +0.746), so a step in the target is a
-  brake spike — the old 3 s ladder produced three of them per drop.
+  brake spike.
 
   **Only the descent is shaped.** A rising MAX is applied at once; DCC's own
   ~+0.5 m/s² envelope shapes the acceleration from there, and ramping the rise
-  only delayed it. A safety cap lifts on the tick the curve ends, instead of
+  would only delay it. A safety cap lifts on the tick the curve ends, instead of
   holding the car down while a ramp catches up.
 
   The stop budget is measured against the error remaining **after** the tick's
   travel (`|err| - |rate|·dt`). The textbook `sqrt(2·j·|err|)` is optimistic by
-  one tick and the shortfall compounds: measured on 88 → 46, the ceiling landed
+  one tick and the shortfall compounds: with it, on 88 → 46, the ceiling lands
   still carrying −0.15 m/s², a 6× jerk violation on the final tick — the same
   spike, relocated to the end of the ramp. On overshoot the value is pinned to
   the target and the slope bleeds out over the following ticks rather than
   being zeroed outright, for the same reason.
 
-  The ceiling is a **pure function of the limit history**: it never reads
-  `v_ego` or `v_cruise`, so a given limit change always produces the same
-  trajectory. It keeps advancing while the gas is pressed (the gas press only
+  Between anchors (below) the ceiling is a **pure function of the limit
+  history**: it does not read `v_ego` or `v_cruise`, so a given limit change
+  always produces the same trajectory. It keeps advancing while the gas is pressed (the gas press only
   suspends the output), and it survives a `road_id` change — resetting it
   there would reintroduce the jump. `_reset_all()` clears it, so the next valid
   limit is applied immediately rather than ramped from stale state.
@@ -754,18 +742,18 @@ follows it. Key rules:
   limit (0.6 s); the output guard allows for the ceiling's own slope, or it would take that as a step and make the
   car's deceleration dip to 0.3.
 
-  The descent rate is the comfort knob. It started at 0.8 (= `COMFORT_BRAKE`)
-  and was lowered to 0.5 after route 45f, where the ramp was confirmed binding
-  on real drops. The cost is overspeed distance: 80 → 40 takes ~24 s / ~410 m,
-  and a 120 → 40 drop takes ~49 s / ~1 km. Do not lower it further without
-  weighing that.
+  The descent rate is the comfort knob: 0.8 (= `COMFORT_BRAKE`) is too firm for
+  an ordinary drop, and on route 45f the ramp is binding on real drops. The cost
+  of 0.5 is overspeed distance: 80 → 40 (MAX 88 → 46) takes ~24 s / ~450 m, and
+  120 → 40 (132 → 46) ~49 s / ~1.2 km. Do not lower it further without weighing
+  that.
 
   **Descent anchor.** On the tick the target *drops*, the ceiling is clamped to
-  `min(ceiling, max(v_ego, target))`. Without it every descent began at the old
-  limit + offset, so the ceiling spent seconds in dead air above the car before
-  the cap reached it and anything happened — measured on route 45f, an 80 → 40
-  at 55 km/h gave ~20 s and ~300 m inside the 40 zone with the car untouched,
-  and 100 → 30 at 48 km/h gave ~35 s.
+  `min(ceiling, max(v_ego, target))`. Without it every descent begins at the old
+  MAX, and the ceiling spends seconds in dead air above the car before the cap
+  reaches it and anything happens — on route 45f, ~20 s and ~300 m inside the 40
+  zone with the car untouched for 80 → 40 at 55 km/h, and ~35 s for 100 → 30 at
+  48 km/h.
 
   This is a step in the **cap**, not in the setpoint **gap**: clamping 88 → 55
   while the car is doing 55 leaves zero error, so there is nothing for DCC to
@@ -773,10 +761,10 @@ follows it. Key rules:
   holding them there; `min` keeps it from ever handing out a *higher* cap.
 
   It fires only on the tick the target drops. Re-anchoring every tick would
-  ratchet the cap down with a decelerating car. So the ceiling's pure-function
-  property is given up at exactly one instant, and the ramp is a pure function
-  of the limit from there on. Bite delay across the real route-45f drops went
-  from 3.7–22.2 s to one tick.
+  ratchet the cap down with a decelerating car. The pure-function property is
+  given up only at the anchors: a fresh drop, a gas release, a switch from
+  manual and a lead release. The bite delay on the route-45f drops is one tick,
+  against 3.7–22.2 s without the anchor.
 
   **Gas release.** The ceiling keeps descending under the pedal. On the tick the
   pedal is released above the ceiling there is no hold floor: the ceiling
@@ -788,10 +776,7 @@ follows it. Key rules:
   applied by the daemon (`max_rule.offset_percent`), not here. A CURVE MAX or a
   `safetyCapped` tick is assigned directly, immediately, with no ramp.
 - **Gas override.** `carState.gasPressed` suspends enforcement (all sources, incl.
-  safety caps) and returns the set speed unchanged. There is no hold floor, no
-  road-continuity baseline floor and no exit-intent release: those were retired
-  with the MAX block (VISION changes are steadied by the daemon's 3.0 s hold
-  instead, and the descent is the shaped −0.5 m/s² ramp).
+  safety caps) and returns the set speed unchanged.
 - **Lead override (VISION only).** A faster car ahead is a hint that a guessed
   limit is too low. When the MAX label is `VISION` (not a safety cap) and the lead
   is above MAX (enter at ×1.05, stay at ×1.00), the car may follow it above MAX —
@@ -820,7 +805,7 @@ follows it. Key rules:
   stock box would show MAX as set) and not when cruise is unavailable; only a set speed
   inside the stock range counts as a driver change (DSC off sets 255).
 
-**Safety-cap bound (2026-11-12, kept).** The daemon publishes `safetyCap`, the
+**Safety-cap bound.** The daemon publishes `safetyCap`, the
 lowest safety-class candidate, even when a guessed limit is lower than it. With
 `safetyCap` > 0 the ceiling is clamped to it once (`_ceiling_ms = cap`, rate 0)
 and the output never exceeds it (immediately), including on the lead
@@ -829,11 +814,9 @@ leaves the path unchanged (the override still fails closed).
 
 ### Enforcement telemetry (`speedLimitEnforce` topic)
 
-`speedLimitState` describes what the **limit** is. The enforcement side — the
-ceiling, the anchor, whether the cap even bound — used to be
-invisible, so a drive could only be analysed by inferring the cap from
-`longitudinalPlan.aTarget`, which is the MPC output with lead-following mixed
-in. `on_v_cruise` therefore publishes one sample per tick on **every** path
+`speedLimitState` describes what the **limit** is, not what the planner does
+with it (the ceiling, the anchor, whether the cap even bound), and
+`longitudinalPlan.aTarget` has lead-following mixed in. `on_v_cruise` therefore publishes one sample per tick on **every** path
 (no gaps in the series), best-effort — a publish failure can never disturb
 enforcement.
 
@@ -843,8 +826,8 @@ enforcement.
 | `safetyBound` | True on a tick where the safety-cap bound moved the ceiling or lowered the output (False on every other tick, incl. gas / no_data); also True on `lead_override` / `lead_hold` ticks whose output the cap lowered below `v_cruise` |
 | `leadKph` | `leadOne.vLead` in km/h when `present`, else 0.0 |
 | `vEgo`, `vCruiseIn`, `vCruiseOut` | km/h; `capActive` = did the hook actually lower it |
-| `limit`, `source`, `safetyCapped`, `safetyCap` | echo of the driving `speedLimitState` sample, so the series is self-contained |
-| `target` | MAX (limit + offset, curve cap or manual), km/h — the ramp's destination |
+| `limit`, `source`, `safetyCapped`, `safetyCap` | echo of the driving `speedLimitState` sample, so the series is self-contained (`safetyCapped` and `safetyCap` in speedlimitd mode only) |
+| `target` | `maxKph` in speedlimitd mode, km/h — the ramp's destination; 0 in `manual`, `no_limit`, `stale` and `no_data` |
 | `ceiling`, `ceilingRate` | the ramped cap (km/h) and its slope (m/s²) — jerk compliance is directly measurable |
 | `anchored`, `anchorFrom`, `anchorTo` | one-tick anchor event; invisible otherwise |
 | `maxKph`, `maxLabel`, `mode`, `raiseAllowed` | echo of the MAX the hook followed, and whether the card-hook heartbeat allowed a raise |
@@ -871,7 +854,7 @@ The process itself (`speedlimitd`, `only_onroad`) is declared under
 
 ## MAX block (UI)
 
-The round sign is gone; the stock MAX box is the one speed block. `ui_overlay.py`:
+The stock MAX box is the one speed block. `ui_overlay.py`:
 
 - **Number.** `ui.hud_set_speed_override` (called by the HUD only while cruise is set)
   returns `set_speed_text` = `maxKph` in display units (km/h, or mph converted and
@@ -933,7 +916,7 @@ declare it, so it is not injected and slot 0 is free.
 | `confidence` | winning candidate's confidence (0–1) |
 | `inferenceMode` | `'osm'` (OSM maxspeed base), `'gs_osm'` (expressway promote), or `'lane_count'` |
 | `yoloSpeed` | YOLO reading (km/h; placeholder, 0) |
-| `inferredSpeed` | base lane-count/G-S limit before caps (km/h) |
+| `inferredSpeed` | base limit (OSM, G/S or lane count, after the ≤2-lane cap), before the curve caps (km/h) |
 | `highwayType` | ref-derived class (`motorway`/`trunk`/`''`) |
 | `osmHwType` | OSM `highway=*` class from offline_hw tiles |
 | `wayRef` | matched OSM ref (e.g. `G2`) |
@@ -945,7 +928,7 @@ declare it, so it is not injected and slot 0 is free.
 | `reactCapEngaged` | reactive a_y cap engaged |
 | `reactCap` | reactive cap value (km/h, 0 = off) |
 | `reactLatAccel` | filtered measured `|a_y|` (m/s²) |
-| `osmSpeedLimit` | held OSM maxspeed (km/h, 0 = none/expired) |
+| `osmSpeedLimit` | held OSM maxspeed (km/h, 0 = none held), published every tick whatever the toggle; not cleared when it goes stale, see `osmRejectReason` |
 | `osmTilesMissing` | no offline_hw tile file for the current area |
 | `osmTrusted` | `_osm_gate` verdict — whether `osmSpeedLimit` is driving the base inference |
 | `osmRejectReason` | `''｜disabled｜no_data｜stale｜not_gs｜low_value` — why the gate rejected it, when it did |
@@ -960,11 +943,12 @@ restart.
 
 | Param | Default | Note |
 |---|---|---|
-| `MapdCurveTargetLatAccel` | `1.8` (also for a stored `0`) | Proactive vision curve-cap target a_y (m/s²), clamp [1.0, 3.0]; up to 0.2 more on tighter curves, see [Curve caps](#curve-caps) |
-| `MapdReactLatAccel` | `2.5` | Reactive measured-a_y threshold (m/s²), clamp [1.8, 3.0]; **0 disables** the reactive cap |
+| `MapdCurveTargetLatAccel` | `1.8` (also for a stored `0`) | Proactive vision curve-cap target a_y (m/s²), clamp [1.0, 3.0]; up to 0.2 more on tighter curves, see [Curve caps](#curve-caps). Set by Connect-on-Device's "Curve Comfort" tile (1.5 / 1.8 / 2.0) |
+| `MapdReactLatAccel` | `2.5` | Reactive measured-a_y threshold (m/s²), clamp [1.8, 3.0]; **0 disables** the reactive cap. No UI |
 | `CurveSpeedEnabled` | `1` (only an explicit `0` is off) | Driving-panel toggle "Curve Speed (speedlimitd)" (openpilot 1.0): ON = both curve caps run and upstream's CurveSpeed is neutralised; OFF = both caps off, upstream CurveSpeed is the only curve slow-down. See [Curve speed ownership on 1.0](#curve-speed-ownership-on-10) |
 | `OsmDataIntegration` | `'0'` (China) / `'1'` (elsewhere), region-resolved once on first GPS fix | Use OSM `maxspeed` as the base speed source when fresh — see [OSM Data Integration](#osm-data-integration-opportunistic-base-source) |
 | `OsmTilesMissing` | daemon-written only, no default file | Last `OsmTileReader.tile_missing` reading; consumed by ui_mod's Driving-panel warning, not read back by speedlimitd |
+| `SessionMode` | daemon-written only, no default file | JSON `{session, mode}`: the mode of this onroad session, so that a daemon restart keeps it |
 
 The two lateral-accel params keep a legacy `Mapd` prefix: they tune the vision
 and reactive curve caps only, and renaming them would orphan the values already
@@ -977,29 +961,37 @@ toggle), not a param.
 
 `speed_tables/*.toml` — `cn` (China, GB 5768), `de` (Germany, StVO), `au`
 (Australia). Selected by GPS `bbox` (`country_from_gps`); default is China. Each
-holds `urban`/`nonurban` road-class → `{multi, single}` limits, a
-`default_fallback` and the country `bbox`. Adding a country is a new TOML, no code change.
+holds `urban`/`nonurban` road-class → `{multi, single}` limits (`single` is not
+read), a `default_fallback` and the country `bbox`.
 
-Only `cn` is road-validated (Shanghai). `de` and `au` ship as reasonable
-table values but have never been driven — treat them as starting points, not
-tuned configurations, and say so if anyone reports behavior there.
+**The tables alone do not make another country work.** They are read only in G/S
+mode, and the rest of the logic is Chinese everywhere: the lane-count ladder
+(30/40/60/80), the display ladder and the G/S ref grammar. Outside China a
+`motorway` way gets city context, so its limit is the urban `trunk` value (a
+German A9 with four lanes: 70, published as 60), and without tiles, which are
+published for China only, every road gets the lane-count ladder, at most 80. Only
+a posted OSM limit gives the right number there. A new country needs a TOML and
+these parts made country-dependent.
+
+Only `cn` is road-validated (Shanghai). `de` and `au` have never been driven —
+treat them as starting points, not tuned configurations, and say so if anyone
+reports behavior there.
 
 ## Known modelV2 limitations
 
 - **Ghost lane lines on parallel carriageways.** On roads running beside a
   parallel carriageway the model can hallucinate extra lane lines, over-counting
   lanes and briefly showing a too-high limit (false 80s). These are accepted
-  modelV2 artifacts pending a better model — the post-narrow ceiling that once
-  guarded against them (Fix F) was removed 2026-08-05 because its exit-release
-  hold cost outweighed the protection.
+  modelV2 artifacts pending a better model: a post-narrow ceiling would guard
+  against them, but it holds the limit down after real exits.
 - **Edge-lane vs middle-lane counts.** From an edge lane the far side of the
   road is hard to see, so the raw count under-reads; the edge boost compensates
   but only from a base of 3 lines, so a sustained edge-lane misread (base 2 for
   ≥3 s) on an ordinary wide road still gives a spurious 40 — an accepted trade
   for the counter reporting what vision actually sees on narrow roads, damped by
-  the 3 s narrow accumulator and the VISION hold. On an expressway it no longer
-  releases a 100/120 G/S hold while the tile reader still matches the G/S way
-  (2026-11-09, see *Narrow section* above).
+  the 3 s narrow accumulator and the VISION hold. On an expressway it does not
+  release a 100/120 G/S hold while the tile reader still matches the G/S way
+  (see *Narrow section* above).
 - **Stacked/elevated OSM geometry.** Offline tiles carry no layer/bridge/
   altitude, so the matched way flickers among vertically-stacked roads; this is
   exactly why ordinary-road inference is lane-count-first and OSM road-type is

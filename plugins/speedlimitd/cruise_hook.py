@@ -17,8 +17,7 @@ Plugin-bus topics (one publisher process per topic): this card process publishes
 `speedlimit_mode_cmd_car` and `speedlimit_seed_alive` and nothing else.
 All plugin-bus imports are lazy.
 
-Spec: docs/superpowers/specs/2026-12-17-speedlimitd-max-block-design.md
-Plan: docs/superpowers/plans/2026-12-17-speedlimitd-max-block.md (Task 3)
+Design: DESIGN.md "Enforcement" (Mode) and "Hooks".
 """
 import time
 
